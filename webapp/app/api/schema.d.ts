@@ -2212,6 +2212,13 @@ export interface components {
             image?: string | null;
             /** Note */
             note?: string | null;
+            /**
+             * Entries
+             * @description A composed environment's flagged entries (`updates` in the manifest) moved to another commit, by entry id: a full commit on the repository's default branch, or the branch's name for its head (`updates: main`); a release tag or its commit (`updates: tags`). Checked with GitHub; docs/plan-entry-updates.md
+             */
+            entries?: {
+                [key: string]: string;
+            };
         };
         /**
          * NoTaskAccepted
@@ -4422,7 +4429,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
-            /** @description A user version: GitHub, the image registry or Sigstore could not be asked; nothing was recorded */
+            /** @description GitHub, the image registry or Sigstore could not be asked (a user version's provenance, or a moved entry's commit); nothing was recorded */
             502: {
                 headers: {
                     [name: string]: unknown;

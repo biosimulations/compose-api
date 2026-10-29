@@ -491,7 +491,10 @@ async def _may_make_versions(name: str, caller: OptionalCaller) -> Caller:
             UnprocessableError,
         ),
         429: error("A user version: too many of the caller's versions are building"),
-        502: error("A user version: GitHub, the image registry or Sigstore could not be asked; nothing was recorded"),
+        502: error(
+            "GitHub, the image registry or Sigstore could not be asked (a user version's provenance, or a moved entry's"
+            " commit); nothing was recorded"
+        ),
         503: error("Its private repositories cannot be read now; nothing was recorded"),
     },
 )
@@ -534,6 +537,8 @@ async def create_environment_version(
         raise HTTPException(status_code=422, detail=str(e)) from e
     except SourceCredentialsError as e:
         raise HTTPException(status_code=503, detail=f"its private repositories cannot be read now: {e}") from e
+    except environment_service.UpstreamCheckError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
     version = await _build_if_needed(version, created, response, background_tasks)
     logger.info(f"{version.label} {'created' if created else 'requested again'} by {admin.subject}")
     return version
