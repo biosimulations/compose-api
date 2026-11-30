@@ -49,7 +49,7 @@ def test_registry_env_becomes_a_pixi_workspace_pinned_to_releases_and_commits() 
     assert 'exclude-newer = "2026-10-25T22:00:05Z"' in toml  # nothing newer than the resolution date, to the second
     assert 'platforms = ["linux-64"]' in toml
     assert '"python" = "3.12.*"' in toml and '"readdy" = "==2.0.13"' in toml  # conda-forge
-    assert '"process-bigraph" = "==1.11.1"' in toml and '"bigraph-schema" = "==1.8.3"' in toml  # the common core
+    assert '"process-bigraph" = "==1.11.2"' in toml and '"bigraph-schema" = "==1.8.4"' in toml  # the common core
     pbsim = next(e for e in load_manifest().entries if e.id == "pbsim-common").install
     assert pbsim is not None and pbsim.commit is not None
     assert (
@@ -89,7 +89,7 @@ def test_a_tool_an_entry_installs_itself_is_not_overridden() -> None:
 def test_a_spec_records_its_entries_and_the_runner_types_they_declare() -> None:
     spec = _registry_env()
     recorded = spec.as_json()
-    assert recorded["core"] == {"bigraph-schema": "1.8.3", "process-bigraph": "1.11.1"}
+    assert recorded["core"] == {"bigraph-schema": "1.8.4", "process-bigraph": "1.11.2"}
     assert recorded["types"] == ["pbsim_common:standard_types"]
     by_id = {e["id"]: e for e in recorded["entries"]}
     assert by_id["readdy"] == {"id": "readdy", "install": None, "conda": {"readdy": "==2.0.13"}}
