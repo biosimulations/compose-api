@@ -177,6 +177,14 @@ under **Runs**, **⬇ Raw data**. Runs started before 14:20 EST on 25 November 2
 started since then save as above. If you set this up before 25 November 2026 (evening), run `git pull` and then
 `uv sync --extra report` in your `v2ecoli` folder to get the version that loads stopped runs.
 
+**Just after you cancel a run,** compose-api can take up to about a minute to list the files it kept (between 0 and 55
+seconds in the three v2ecoli cancels we timed). The workbench waits for them, up to 2½ minutes, so the card shows
+**Running…** a little longer and then **■ stopped — partial results kept**. If nothing is listed in that time (a run
+cancelled before it started kept nothing), the card shows **Run failed**. A workbench set up before the evening of 29
+November 2026 does not wait: if the files are not listed yet when it looks, it shows **Run failed**, although they
+were saved a moment later. Run `git pull` and then `uv sync --extra report` in your `v2ecoli` folder to get the version
+that waits.
+
 **If the workbench marks a long run failed** with a message ending "(the run was sent: it is compose-NNNNN on
 compose-api, which may finish it all the same)", the workbench lost touch with the run, but compose-api may still finish
 it. The workbench can't load that run's results afterwards: they stay on compose-api under that run number. Tell Alex
