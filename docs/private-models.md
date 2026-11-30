@@ -168,6 +168,15 @@ their id, with:
 **Several seeds:** run once per seed. Before **▶ Run**, set the card's **seed** field to a different number for each
 run, and download each run's results.
 
+**To cancel a run,** press **■ Stop** on the card while you are signed in. The workbench asks compose-api to cancel the
+run and keeps the results saved so far: the card shows **Stopping…**, then **■ stopped — partial results kept**, with
+the rows and a download. A run still waiting in the queue is stopped at once. A run that had started but not yet
+produced anything can leave nothing to keep, and the card then shows **Run failed** after up to 2½ minutes. If the
+workbench cannot ask compose-api (you are signed out, for example), it still stops its own runner and the card still
+says stopped, but the run can keep going on the cluster, and the card does not tell you. This needs workbench 0.6.8: if
+you set up before 11:23 EST on 30 November 2026, run `git pull` and then `uv sync --extra report` in your `v2ecoli`
+folder.
+
 **If a run stops before the end:** compose-api saves a run's results every 5 minutes, and once more when you cancel
 it (if that save finishes in the few seconds SLURM allows), so a cancelled run keeps everything up to the cancel. A run
 that is killed outright keeps its last 5-minute save if it got one: a run killed in its first 5 minutes keeps nothing.
@@ -179,8 +188,8 @@ started since then save as above. If you set this up before 25 November 2026 (ev
 
 **Just after you cancel a run,** compose-api can take up to about a minute to list the files it kept (between 0 and 55
 seconds in the three v2ecoli cancels we timed). The workbench waits for them, up to 2½ minutes, so the card shows
-**Running…** a little longer and then **■ stopped — partial results kept**. If nothing is listed in that time (a run
-cancelled before it started kept nothing), the card shows **Run failed**. A workbench set up before the evening of 29
+**Running…** a little longer and then **■ stopped — partial results kept**. If nothing is listed in that time, the card
+shows **Run failed**. A workbench set up before the evening of 29
 November 2026 does not wait: if the files are not listed yet when it looks, it shows **Run failed**, although they
 were saved a moment later. Run `git pull` and then `uv sync --extra report` in your `v2ecoli` folder to get the version
 that waits.
