@@ -567,8 +567,8 @@ entries:
   - id: process-bigraph-emitters
     kind: core
     package: process-bigraph
-    source: https://pypi.org/project/process-bigraph/1.11.1/
-    version: "1.11.1"
+    source: https://pypi.org/project/process-bigraph/1.11.2/
+    version: "1.11.2"
     module_roots:
       - process_bigraph.emitter
     # the engine registers these under their class name too, so `local:RAMEmitter` (process-bigraph's own default)
