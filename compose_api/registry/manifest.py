@@ -139,6 +139,10 @@ class RegistryEntry(BaseModel):
     conda: dict[str, str] = Field(default_factory=dict)
     # type tables the runner registers before a run, `module:attribute` (pbsim_common:standard_types)
     types: list[str] = Field(default_factory=list)
+    # prefixes of the environment variables a document may set for its run (its top-level `environment` mapping): the
+    # runner applies only names starting with one of these, before the model is imported. A component whose settings
+    # are read from the environment (v2ecoli's DnaA switches) names them here; nothing else is ever set from a document
+    run_environment: list[str] = Field(default_factory=list)
     # the library entries a component needs installed beside it (an engine its package does not declare), which join
     # the entries a document is inferred to need (docs/plan-environment-composition.md, D7.2)
     requires: list[str] = Field(default_factory=list)

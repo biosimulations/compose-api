@@ -199,6 +199,31 @@ compose-api, which may finish it all the same)", the workbench lost touch with t
 it. The workbench can't load that run's results afterwards: they stay on compose-api under that run number. Tell Alex
 the number: Alex can get them for you.
 
+## 7. Settings the model reads from the environment
+
+Some of v2ecoli's DnaA and replication-initiation settings are environment variables read when the model is imported
+(`V2ECOLI_DNAA_*`, `RIDA_*`, `DDAH_*`, `DARS1_*`, `DARS2_*`, `DNAA_AUTOREG_*`, `V2ECOLI_SATURATION_*`,
+`V2ECOLI_ECLIPSE_S`, `V2ECOLI_INIT_ASSEMBLY_DELAY_S`). A run cannot pass an environment, so a document carries them in
+a top-level `environment` mapping, beside `state`:
+
+```json
+{
+  "state": { "...": "the document as before" },
+  "environment": {
+    "V2ECOLI_DNAA_WIRING": true,
+    "V2ECOLI_DNAA_NUCLEOTIDE_STEP": true,
+    "RIDA_RATE_MULTIPLIER": 0.5,
+    "DNAA_AUTOREG_SIGNAL": "atp"
+  }
+}
+```
+
+The runner sets them before the model is imported, exactly as `env VAR=value python ...` does locally. A value is a
+string, a number or a boolean (`true` is `1`, `false` is `0`). Only the prefixes the environment's registry entry
+declares (`run_environment` in `manifest.yaml`) are accepted; any other name, `V2ECOLI_TRUST_DOCUMENT_FILES` included,
+fails the run before it starts, with the name in the error. The mapping is not part of the model: it is not in the
+saved state. One document is one run, so a sweep is one document per parameter set.
+
 ## Help
 
 - Questions, or something didn't work: ask Alex Patrie on Slack, or open an issue at

@@ -156,7 +156,9 @@ async def resolve_composed(
         await environments_db.set_failure(version.database_id, failure)
         return None
     types = list(recorded.get("types", []))
-    definition = pixi.definition_of(recorded["pixi_toml"], types, lock, recorded["pixi_image"], runner)
+    definition = pixi.definition_of(
+        recorded["pixi_toml"], types, lock, recorded["pixi_image"], runner, list(recorded.get("run_environment", []))
+    )
     simulator = await builds.simulator_for(database_service.get_simulator_db(), definition)
     repeated = await environments_db.set_resolved(version.database_id, simulator.database_id, lock.text, lock.sha256)
     if repeated is not None:

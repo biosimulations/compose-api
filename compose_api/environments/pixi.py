@@ -83,6 +83,11 @@ class ComposedSpec:
         """The type tables the runner registers, from every entry, in order."""
         return [t for entry in self.entries for t in entry.types]
 
+    @property
+    def run_environment(self) -> list[str]:
+        """The environment-variable prefixes a document may set, from every entry, in order, once each."""
+        return list(dict.fromkeys(p for entry in self.entries for p in entry.run_environment))
+
     def as_json(self) -> dict[str, Any]:
         """The spec as a version records it. A private repository's entry also records its role, so the Jobs that
         fetch it, later as well, know to (``source_credentials.private_sources``)."""
@@ -103,6 +108,8 @@ class ComposedSpec:
             "platform": self.platform,
             "python": self.python_version,
             "types": self.types,
+            # only when an entry declares some, so every other version's record is as it was
+            **({"run_environment": self.run_environment} if self.run_environment else {}),
         }
 
 
@@ -196,7 +203,7 @@ rm -rf /root/.cache/rattler /root/.cache/uv
 
 %environment
 export COMPOSE_RUNNER_TYPES={types}
-# wheels that link libpython (libroadrunner) find conda-forge's here: the wheel carries no rpath to it
+{run_environment}# wheels that link libpython (libroadrunner) find conda-forge's here: the wheel carries no rpath to it
 export LD_LIBRARY_PATH={workspace}/.pixi/envs/default/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}
 # the image is read-only under --compat: caches and temporary files go to /tmp
 export TMPDIR=/tmp MPLCONFIGDIR=/tmp XDG_CACHE_HOME=/tmp
@@ -258,11 +265,11 @@ def composed_files(toml: str, lock: PixiLock, runner: str) -> dict[str, str]:
 
 def composed_definition(spec: ComposedSpec, lock: PixiLock, pixi_image: str) -> ContainerizationFileRepr:
     """The definition of a composed version made from ``spec`` and locked as ``lock``, built from ``pixi_image``."""
-    return definition_of(pixi_toml(spec), spec.types, lock, pixi_image, runner_source())
+    return definition_of(pixi_toml(spec), spec.types, lock, pixi_image, runner_source(), spec.run_environment)
 
 
 def definition_of(
-    toml: str, types: list[str], lock: PixiLock, pixi_image: str, runner: str
+    toml: str, types: list[str], lock: PixiLock, pixi_image: str, runner: str, run_environment: list[str] | None = None
 ) -> ContainerizationFileRepr:
     """The definition from what a composed version records: its workspace, its runner types, its lock, its image, and
     the runner it was made with (its files are built beside it: ``composed_files``)."""
@@ -280,6 +287,10 @@ def definition_of(
         shell_hook=SHELL_HOOK,
         runner=RUNNER,
         types=json.dumps(",".join(types)),
+        # a line only for an environment that declares prefixes, so every other definition is byte for byte as it was
+        run_environment=(
+            f"export COMPOSE_RUNNER_ENV_PREFIXES={json.dumps(','.join(run_environment))}\n" if run_environment else ""
+        ),
         url_checks=_url_checks(lock),
     )
     return ContainerizationFileRepr(
