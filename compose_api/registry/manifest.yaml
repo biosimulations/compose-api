@@ -618,11 +618,11 @@ entries:
     # (branch compose-api-pin/lineage-on-f86adf05), so a run can follow one lineage through the generations. It stayed
     # off v2ecoli's main while main needed bigraph-schema 1.8.4 and compose-api's core had 1.8.3; the core moved to
     # 1.8.4 in 0.7.111, and main has EcoliWCM's `lineage` option (v2ecoli #976 and after), so the pin now follows main.
-    source: https://github.com/vivarium-collective/v2ecoli/tree/6058e982c88734320d7bca7d190f1bf03f0bbf19
-    commit: 6058e982c88734320d7bca7d190f1bf03f0bbf19
+    source: https://github.com/vivarium-collective/v2ecoli/tree/7f1bd850d89e3e6cacf33d71fb4249055a219229
+    commit: 7f1bd850d89e3e6cacf33d71fb4249055a219229
     install:
       git: https://github.com/vivarium-collective/v2ecoli
-      commit: 6058e982c88734320d7bca7d190f1bf03f0bbf19
+      commit: 7f1bd850d89e3e6cacf33d71fb4249055a219229
     access_role: repo-v2ecoli
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
@@ -678,6 +678,15 @@ entries:
         `structural` extra's ImportError escape from `inspect.getmembers`. v2ecoli #1022 (6b6239f, after ad1c717e) raises
         AttributeError there instead, which the scan skips. A version at 6058e982 is made after this release; nothing
         here says its cases have passed.
+      - >-
+        Moved on 2026-12-01 to 7f1bd850 (branch feat/dnaa-switches-as-config of vivarium-collective/v2ecoli,
+        a pull request into #1009's branch `dnaa-hydrolysis-own-step`, which is main's 6058e982 merged in): DnaA
+        intrinsic hydrolysis as its own step, and a `dnaa` config on EcoliWCM that sets the nucleotide-state switches
+        a run could not otherwise set (no environment can be passed to a run). This is NOT a commit of v2ecoli's main:
+        it is here so a student's work in progress can run on the cluster, and it goes back to a main commit once
+        #1009 merges. Its dynamics differ from main's by design, so this entry's compliance case, whose bands are seed
+        0 at an earlier commit, may fail on values at this commit until it is re-baselined from a run here; nothing
+        says it has passed.
 
   - id: viva-biogears
     package: viva-biogears
