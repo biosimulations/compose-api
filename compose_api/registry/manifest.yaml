@@ -615,13 +615,14 @@ entries:
     # A private repository (docs/plan-private-repo-usage.md, P5): only callers holding repo-v2ecoli see or use it, or
     # anything made of it. Pinned to tag compose-api-pin-lineage-1: f86adf05 (#972, a serialized `method` value imports
     # its module only on the owner's opt-in, on main after #970, #971 and #942) plus EcoliWCM's `lineage` option
-    # (branch compose-api-pin/lineage-on-f86adf05), so a run can follow one lineage through the generations. It stays
-    # off v2ecoli's main, which needs bigraph-schema 1.8.4 where compose-api's core has 1.8.3.
-    source: https://github.com/vivarium-collective/v2ecoli/tree/8cd3f12819787791733ed84680dd62e8dde41d5e
-    commit: 8cd3f12819787791733ed84680dd62e8dde41d5e
+    # (branch compose-api-pin/lineage-on-f86adf05), so a run can follow one lineage through the generations. It stayed
+    # off v2ecoli's main while main needed bigraph-schema 1.8.4 and compose-api's core had 1.8.3; the core moved to
+    # 1.8.4 in 0.7.111, and main has EcoliWCM's `lineage` option (v2ecoli #976 and after), so the pin now follows main.
+    source: https://github.com/vivarium-collective/v2ecoli/tree/ad1c717ea9c94b959fd169b5a011905a124ab5d6
+    commit: ad1c717ea9c94b959fd169b5a011905a124ab5d6
     install:
       git: https://github.com/vivarium-collective/v2ecoli
-      commit: 8cd3f12819787791733ed84680dd62e8dde41d5e
+      commit: ad1c717ea9c94b959fd169b5a011905a124ab5d6
     access_role: repo-v2ecoli
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
@@ -663,6 +664,13 @@ entries:
         default, both daughters continue, as before) or 'first' (daughter 0 only, which inherits it), so a long run
         follows one lineage at the cost of one cell instead of a colony that doubles each generation. Its requirements
         are f86adf05's (bigraph-schema>=1.8.3), so the core is unchanged.
+      - >-
+        Moved on 2026-11-30 to ad1c717e, the head of v2ecoli's main, now that the core is process-bigraph 1.11.2 and
+        bigraph-schema 1.8.4 (0.7.111, #593) and main's requirements (bigraph-schema>=1.8.4, process-bigraph>=1.11.0)
+        can be installed. Main has EcoliWCM's `lineage` option. On 2026-11-30 a version of this entry's mash-up made
+        on the new core at the OLD pin 8cd3f128 passed its compliance case through the service on the cluster
+        (single-cell-growth, simulation 12975). A version at ad1c717e is made after this release and its own cases
+        decide its standing; nothing here says they have passed.
 
   - id: viva-biogears
     package: viva-biogears
