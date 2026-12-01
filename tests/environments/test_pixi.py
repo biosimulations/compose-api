@@ -118,6 +118,44 @@ def test_a_mash_up_names_its_own_entries_and_an_unknown_one_is_refused() -> None
         ComposedSpec.of(spec, manifest, COMPOSITION, WHEN, entries=["ghost"])
 
 
+def test_an_entrys_run_environment_prefixes_reach_the_record_and_the_image_and_no_other_definition_changes() -> None:
+    """A component that reads its settings from the environment declares the prefixes a document may set; the image
+    carries them for the runner. An environment declaring none records and defines exactly what it did before."""
+    environments = load_environments()
+    spec = next(e for e in environments.environments if e.name == "registry_env")
+    plain = _registry_env()
+    assert "run_environment" not in plain.as_json()
+    assert (
+        "COMPOSE_RUNNER_ENV_PREFIXES"
+        not in composed_definition(plain, PixiLock("l\n"), COMPOSITION.pixi_image).representation
+    )
+    manifest = Manifest(
+        entries=[
+            RegistryEntry.model_validate({
+                "id": "model",
+                "package": "model",
+                "source": "https://example.org",
+                "version": "1.0.0",
+                "module_roots": ["model"],
+                "level": "tested",
+                "install": {"pypi": "model", "version": "1.0.0"},
+                "run_environment": ["MODEL_A_", "MODEL_B_"],
+            })
+        ]
+    )
+    declaring = ComposedSpec.of(spec, manifest, COMPOSITION, WHEN, entries=["model"])
+    assert declaring.as_json()["run_environment"] == ["MODEL_A_", "MODEL_B_"]
+    definition = composed_definition(declaring, PixiLock("l\n"), COMPOSITION.pixi_image).representation
+    assert 'export COMPOSE_RUNNER_ENV_PREFIXES="MODEL_A_,MODEL_B_"\n' in definition
+
+
+def test_v2ecoli_declares_the_dnaa_settings_a_run_may_set_and_not_the_trust_switch() -> None:
+    entry = next(e for e in load_manifest().entries if e.id == "v2ecoli")
+    assert "DNAA_" in entry.run_environment and "V2ECOLI_DNAA_" in entry.run_environment
+    for name in ("V2ECOLI_TRUST_DOCUMENT_FILES", "V2ECOLI_SKIP_CACHE_VERIFY", "PATH", "LD_PRELOAD"):
+        assert not name.startswith(tuple(entry.run_environment)), name
+
+
 def test_the_definition_copies_its_files_in_records_their_hashes_and_installs_the_lock_frozen() -> None:
     """The lock and the runner are files beside the definition, not in it: Apptainer reads a definition one section
     at a time and refuses a section past 64 KiB (registry_env@3's %post, holding a 124 KB lock, failed so). The

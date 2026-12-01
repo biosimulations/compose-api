@@ -21,6 +21,11 @@ And, after viva-pde-particle's runner, on an engine that has process-bigraph's e
 ``COMPOSE_RUNNER_TYPES`` names the type tables to register, ``module:attribute`` separated by commas (for example
 ``pbsim_common:standard_types``); the image sets it from its entries.
 
+``COMPOSE_RUNNER_ENV_PREFIXES`` (the image sets it from its entries' ``run_environment``) names the environment-variable
+prefixes a document may set: its top-level ``environment`` mapping (beside ``state``) is applied to the process before
+the model is imported, for a component that reads its settings from the environment (v2ecoli's DnaA switches). A name
+outside the prefixes, or a mapping where an image declares none, fails the run before anything else happens.
+
 ``COMPOSE_CHECKPOINT_SECONDS``, above 0 (compose-api's job sets it from its ``checkpoint_seconds``), keeps what a
 stopped run had: every that many seconds, and once more on SIGTERM (a time limit, ``scancel``), the rows each emitter
 keeps in memory (RAMEmitter's ``history``) are written to the results file, which the finished run replaces with its
@@ -53,6 +58,8 @@ from typing import Any, Protocol
 
 TYPES_ENV = "COMPOSE_RUNNER_TYPES"
 CHECKPOINT_ENV = "COMPOSE_CHECKPOINT_SECONDS"
+ENV_PREFIXES_ENV = "COMPOSE_RUNNER_ENV_PREFIXES"
+_ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 COMPONENT = "compose_api.runner"
 EMITTER = "process_bigraph.emitter.Emitter"
 
@@ -110,6 +117,36 @@ def load_document(path: Path, workdir: Path) -> dict[str, Any]:
     else:
         raise ValueError(f"expected an .omex or a .pbg, not {path.name}")
     return document if "state" in document else {"state": document}
+
+
+def apply_environment(document: dict[str, Any], environ: dict[str, str] | None = None) -> None:
+    """Set the variables the document's top-level ``environment`` mapping names, and take it out of the document.
+
+    Only names starting with a prefix the image declares (``COMPOSE_RUNNER_ENV_PREFIXES``) are accepted; a value is a
+    string, a number or a boolean (true is "1", false is "0", the forms the components read). Anything else raises
+    ValueError (a TypeError for a value or mapping of the wrong kind), so a run never starts with settings it only half
+    applied."""
+    target = os.environ if environ is None else environ
+    mapping = document.pop("environment", None)
+    if mapping is None:
+        return
+    prefixes = tuple(filter(None, (p.strip() for p in os.environ.get(ENV_PREFIXES_ENV, "").split(","))))
+    if not isinstance(mapping, dict):
+        raise TypeError("the document's `environment` must be a mapping of variable names to values")
+    values: dict[str, str] = {}
+    for name, value in mapping.items():
+        if not isinstance(name, str) or not _ENV_NAME.fullmatch(name):
+            raise ValueError(f"`environment` name {name!r} is not an upper-case variable name")
+        if not name.startswith(prefixes):  # () matches nothing: an image that declares none takes none
+            allowed = ", ".join(prefixes) or "none"
+            raise ValueError(f"`environment` name {name} is not allowed in this environment (prefixes: {allowed})")
+        if isinstance(value, bool):
+            values[name] = "1" if value else "0"
+        elif isinstance(value, str | int | float):
+            values[name] = str(value)
+        else:
+            raise TypeError(f"`environment` value of {name} must be a string, number or boolean")
+    target.update(values)
 
 
 def build_core() -> object:
@@ -241,6 +278,7 @@ def run(path: Path, output: Path, interval: float) -> Path | None:
     with _span(emitter, "task", document=path.name, interval=interval), tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         document = load_document(path, workdir)
+        apply_environment(document)  # before anything imports the model: its settings are read when it is imported
         composite = Composite(document, core=build_core())
         with _checkpoints(composite, output) as checkpoint_file:
             composite.run(interval)

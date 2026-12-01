@@ -618,11 +618,11 @@ entries:
     # (branch compose-api-pin/lineage-on-f86adf05), so a run can follow one lineage through the generations. It stayed
     # off v2ecoli's main while main needed bigraph-schema 1.8.4 and compose-api's core had 1.8.3; the core moved to
     # 1.8.4 in 0.7.111, and main has EcoliWCM's `lineage` option (v2ecoli #976 and after), so the pin now follows main.
-    source: https://github.com/vivarium-collective/v2ecoli/tree/388b00c4c4ce3618322b9b4846124950c87d8667
-    commit: 388b00c4c4ce3618322b9b4846124950c87d8667
+    source: https://github.com/vivarium-collective/v2ecoli/tree/0820695610e3c7c55a9bb498f38d54f9b384d511
+    commit: 0820695610e3c7c55a9bb498f38d54f9b384d511
     install:
       git: https://github.com/vivarium-collective/v2ecoli
-      commit: 388b00c4c4ce3618322b9b4846124950c87d8667
+      commit: 0820695610e3c7c55a9bb498f38d54f9b384d511
     access_role: repo-v2ecoli
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
@@ -638,6 +638,21 @@ entries:
     # a module to import. Since #972 that import needs the owner's opt-in, which compose-api never sets.
     types:
       - v2ecoli.types:ECOLI_WCM_TYPES
+    # The model reads its DnaA / replication-initiation settings from the environment when it is imported (about 60 of
+    # them: V2ECOLI_DNAA_*, RIDA_/DDAH_/DARS1_/DARS2_*, DNAA_AUTOREG_*, V2ECOLI_SATURATION_*, V2ECOLI_ECLIPSE_S,
+    # V2ECOLI_INIT_ASSEMBLY_DELAY_S), and a run cannot pass a container environment. A document's top-level
+    # `environment` mapping may set these and nothing else: not V2ECOLI_TRUST_DOCUMENT_FILES (bridge.py's opt-in to
+    # unpickling a document's files), not V2ECOLI_SKIP_CACHE_VERIFY.
+    run_environment:
+      - V2ECOLI_DNAA_
+      - V2ECOLI_SATURATION_
+      - V2ECOLI_ECLIPSE_
+      - V2ECOLI_INIT_ASSEMBLY_
+      - DNAA_
+      - RIDA_
+      - DDAH_
+      - DARS1_
+      - DARS2_
     level: tested
     evidence:
       - >-
@@ -695,6 +710,16 @@ entries:
         the compliance run at main's 6058e982 (simulation 14301) failed with `UnpicklingError: invalid load key, 'v'`
         (7f1bd850 holds the same pointer). Any commit of v2ecoli main from #1023 on cannot run here until the
         fixture is shipped in a form a git install gets, or this service's clone step fetches LFS.
+      - >-
+        Moved on 2026-12-01 to 08206956, the head of `investigation/dnaa-replication-v4` of vivarium-collective/v2ecoli
+        (the draft pull request #245): the DnaA / replication-initiation investigation of the student who runs it
+        (parameter sweeps over RIDA / DDAH / DARS rates, hold sweeps and the first-passage-time switches, 3 to 6
+        parameter sets, 1 to 3 seeds, 8 to 16 generations of up to 200 simulated minutes). It is NOT a commit of main
+        (67 commits behind 6058e982 at this pin, 2729 ahead): a pin branch, so the entry's default version stays on the
+        earlier one until this one passes its case and is made the default. Its parca_state.pkl.gz is a plain blob
+        (its base predates the LFS change). Its settings are environment variables, which a document's `environment`
+        mapping now sets (the runner applies them before the model is imported). Nothing here says its compliance case
+        has passed.
 
   - id: viva-biogears
     package: viva-biogears

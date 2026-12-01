@@ -119,6 +119,103 @@ def test_a_document_is_found_by_name_without_partial_replacements(tmp_path: Path
         runner.load_document(tmp_path / "a.sedml", unpacked)
 
 
+ENV_AT_IMPORT = """\
+import os
+
+from process_bigraph import Process
+
+RATE = float(os.environ.get("SWEEP_RATE", "1.0"))  # read when imported, as v2ecoli's DnaA switches are
+
+
+class Counter(Process):
+    config_schema = {"rate": "float", "data": "string"}
+
+    def inputs(self):
+        return {"count": "float"}
+
+    def outputs(self):
+        return {"count": "float"}
+
+    def update(self, state, interval):
+        return {"count": RATE * interval}
+"""
+
+
+def test_a_documents_environment_reaches_a_model_that_reads_it_when_imported(workdir: Path) -> None:
+    """The model is imported by the run, after the runner applied the document's `environment`: a component that reads
+    its settings from environment variables (v2ecoli) gets them with no other way to pass them."""
+    (workdir / "counter_mod.py").write_text(ENV_AT_IMPORT)
+    document = {"state": _document(), "environment": {"SWEEP_RATE": 3.0}}
+    (workdir / "doc.pbg").write_text(json.dumps(document))
+    _run([sys.executable], workdir, "run", "doc.pbg", "-o", "out", "-n", "2", env={runner.ENV_PREFIXES_ENV: "SWEEP_"})
+    assert _counts(workdir / "out") == [0.0, 3.0, 6.0]
+    (state_file,) = (workdir / "out").glob("state_*.pbg")
+    assert "environment" not in json.loads(state_file.read_text())  # the mapping is the run's, not part of the model
+
+
+def test_a_documents_environment_outside_the_declared_prefixes_fails_the_run(workdir: Path) -> None:
+    (workdir / "doc.pbg").write_text(json.dumps({"state": _document(), "environment": {"LD_PRELOAD": "x"}}))
+    result = subprocess.run(  # noqa: S603 the runner, as an image runs it
+        [sys.executable, str(RUNNER), "run", "doc.pbg", "-o", "out", "-n", "1"], cwd=workdir, capture_output=True,
+        text=True, check=False, env={**os.environ, "PYTHONPATH": str(workdir), runner.ENV_PREFIXES_ENV: "SWEEP_"},
+    )  # fmt: skip
+    assert result.returncode != 0
+    assert "LD_PRELOAD is not allowed" in result.stderr
+    assert not list((workdir / "out").glob("*"))  # refused before anything ran: no results, no state
+
+
+def test_apply_environment_takes_declared_names_in_the_forms_components_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(runner.ENV_PREFIXES_ENV, "V2ECOLI_DNAA_, RIDA_")
+    target: dict[str, str] = {}
+    document: dict[str, Any] = {
+        "state": {},
+        "environment": {"V2ECOLI_DNAA_WIRING": True, "V2ECOLI_DNAA_RIDA": False, "RIDA_RATE_PER_MIN": 20.0, "X": None},
+    }
+    with pytest.raises(ValueError, match="X is not allowed"):
+        runner.apply_environment(document, target)
+    assert target == {}  # nothing half applied
+    document = {
+        "state": {},
+        "environment": {
+            "V2ECOLI_DNAA_WIRING": True,
+            "V2ECOLI_DNAA_RIDA": False,
+            "RIDA_RATE_PER_MIN": 20.0,
+            "V2ECOLI_DNAA_KD": "3",
+        },
+    }
+    runner.apply_environment(document, target)
+    assert target == {
+        "V2ECOLI_DNAA_WIRING": "1", "V2ECOLI_DNAA_RIDA": "0", "RIDA_RATE_PER_MIN": "20.0", "V2ECOLI_DNAA_KD": "3",
+    }  # fmt: skip
+    assert "environment" not in document
+
+
+@pytest.mark.parametrize(
+    ("declared", "mapping", "message"),
+    [
+        ("", {"RIDA_X": "1"}, "not allowed in this environment \\(prefixes: none\\)"),
+        ("RIDA_", {"rida_x": "1"}, "not an upper-case variable name"),
+        ("RIDA_", {"RIDA_X": [1]}, "must be a string, number or boolean"),
+        ("RIDA_", ["RIDA_X"], "must be a mapping"),
+        ("V2ECOLI_DNAA_", {"V2ECOLI_TRUST_DOCUMENT_FILES": "1"}, "V2ECOLI_TRUST_DOCUMENT_FILES is not allowed"),
+    ],
+)
+def test_apply_environment_refuses_what_an_image_did_not_declare(
+    monkeypatch: pytest.MonkeyPatch, declared: str, mapping: object, message: str
+) -> None:
+    monkeypatch.setenv(runner.ENV_PREFIXES_ENV, declared)
+    target: dict[str, str] = {}
+    with pytest.raises((ValueError, TypeError), match=message):
+        runner.apply_environment({"state": {}, "environment": mapping}, target)
+    assert target == {}
+
+
+def test_a_document_without_an_environment_changes_nothing() -> None:
+    target: dict[str, str] = {}
+    runner.apply_environment({"state": {}}, target)
+    assert target == {}
+
+
 def test_type_tables_are_registered_from_the_environment(tmp_path: Path) -> None:
     """In a subprocess: building a core discovers every installed package, which in a composed image includes
     pbsim-common's COPASI, which sets the process's locale to C (and would set this process's reads to ASCII)."""

@@ -265,6 +265,9 @@
    - **The generic checks** run at read-back. The read-back now also prints the image's type tables (`types.json`,
      from `COMPOSE_RUNNER_TYPES`), and their findings are kept on the version (`findings`, migration
      `e5a8b3d1f926`). The report lists the refused components.
+   - **A run's environment variables:** an entry's `run_environment` lists the variable-name prefixes a document may
+     set through its top-level `environment` mapping; the image carries them (`COMPOSE_RUNNER_ENV_PREFIXES`) and the
+     runner applies the mapping before the model is imported (`docs/private-models.md` §7). Nothing else is set.
    - **Running them again:** `POST …/compliance` (admin) runs a ready composed version's cases again. The client
      sends it once and never retries it, since it submits runs.
    - **CLI:** `environments compliance NAME N [--run]`.
