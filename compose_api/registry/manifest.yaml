@@ -618,11 +618,11 @@ entries:
     # (branch compose-api-pin/lineage-on-f86adf05), so a run can follow one lineage through the generations. It stayed
     # off v2ecoli's main while main needed bigraph-schema 1.8.4 and compose-api's core had 1.8.3; the core moved to
     # 1.8.4 in 0.7.111, and main has EcoliWCM's `lineage` option (v2ecoli #976 and after), so the pin now follows main.
-    source: https://github.com/vivarium-collective/v2ecoli/tree/0820695610e3c7c55a9bb498f38d54f9b384d511
-    commit: 0820695610e3c7c55a9bb498f38d54f9b384d511
+    source: https://github.com/vivarium-collective/v2ecoli/tree/47cb08abb139cc20d532361cbbedbce958ad1f6b
+    commit: 47cb08abb139cc20d532361cbbedbce958ad1f6b
     install:
       git: https://github.com/vivarium-collective/v2ecoli
-      commit: 0820695610e3c7c55a9bb498f38d54f9b384d511
+      commit: 47cb08abb139cc20d532361cbbedbce958ad1f6b
     access_role: repo-v2ecoli
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
@@ -633,6 +633,7 @@ entries:
     # reviewed for that.
     module_roots:
       - v2ecoli.bridge
+      - v2ecoli.steps.batch_baseline_runner
     # Every type EcoliWCM's ports name (v2ecoli/types: ECOLI_WCM_TYPES), not the full ECOLI_TYPES. That doesn't keep
     # v2ecoli's `method` type out: bigraph-schema's discovery registers it in any core, and a serialized method names
     # a module to import. Since #972 that import needs the owner's opt-in, which compose-api never sets.
@@ -643,6 +644,10 @@ entries:
     # V2ECOLI_INIT_ASSEMBLY_DELAY_S), and a run cannot pass a container environment. A document's top-level
     # `environment` mapping may set these and nothing else: not V2ECOLI_TRUST_DOCUMENT_FILES (bridge.py's opt-in to
     # unpickling a document's files), not V2ECOLI_SKIP_CACHE_VERIFY.
+    # BatchBaselineRunner (the study Run button's composite: seeds x generations in one go) is admitted with the pin's
+    # V2ECOLI_UNTRUSTED_DOCUMENTS, set for every run by the image: it then loads nothing a document names (v2ecoli #1030).
+    image_environment:
+      V2ECOLI_UNTRUSTED_DOCUMENTS: "1"
     run_environment:
       - V2ECOLI_DNAA_
       - V2ECOLI_SATURATION_
@@ -720,6 +725,14 @@ entries:
         (its base predates the LFS change). Its settings are environment variables, which a document's `environment`
         mapping now sets (the runner applies them before the model is imported). Nothing here says its compliance case
         has passed.
+      - >-
+        Moved on 2026-12-01 to 47cb08ab, `compose-api-pin/batch-runner-guard` of vivarium-collective/v2ecoli: the head of
+        `investigation/dnaa-replication-v4` plus one commit (v2ecoli #1030) that makes BatchBaselineRunner, in a process
+        running documents it did not write (V2ECOLI_UNTRUSTED_DOCUMENTS=1, which this entry's image sets), build its
+        simulation input from the shipped ParCa state and refuse any cache directory, carry or founder file, output
+        directory, or config override map a document names. `v2ecoli.steps.batch_baseline_runner` is added to the module
+        roots so the study Run button's composite is admitted. The step's other surface was read, not exercised; nothing
+        here says a batch has run on the cluster.
 
   - id: viva-biogears
     package: viva-biogears

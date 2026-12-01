@@ -88,6 +88,11 @@ class ComposedSpec:
         """The environment-variable prefixes a document may set, from every entry, in order, once each."""
         return list(dict.fromkeys(p for entry in self.entries for p in entry.run_environment))
 
+    @property
+    def image_environment(self) -> dict[str, str]:
+        """The variables the image sets for every run, from every entry."""
+        return {name: text for entry in self.entries for name, text in entry.image_environment.items()}
+
     def as_json(self) -> dict[str, Any]:
         """The spec as a version records it. A private repository's entry also records its role, so the Jobs that
         fetch it, later as well, know to (``source_credentials.private_sources``)."""
@@ -110,6 +115,7 @@ class ComposedSpec:
             "types": self.types,
             # only when an entry declares some, so every other version's record is as it was
             **({"run_environment": self.run_environment} if self.run_environment else {}),
+            **({"image_environment": self.image_environment} if self.image_environment else {}),
         }
 
 
@@ -265,15 +271,27 @@ def composed_files(toml: str, lock: PixiLock, runner: str) -> dict[str, str]:
 
 def composed_definition(spec: ComposedSpec, lock: PixiLock, pixi_image: str) -> ContainerizationFileRepr:
     """The definition of a composed version made from ``spec`` and locked as ``lock``, built from ``pixi_image``."""
-    return definition_of(pixi_toml(spec), spec.types, lock, pixi_image, runner_source(), spec.run_environment)
+    return definition_of(
+        pixi_toml(spec), spec.types, lock, pixi_image, runner_source(), spec.run_environment, spec.image_environment
+    )
 
 
 def definition_of(
-    toml: str, types: list[str], lock: PixiLock, pixi_image: str, runner: str, run_environment: list[str] | None = None
+    toml: str,
+    types: list[str],
+    lock: PixiLock,
+    pixi_image: str,
+    runner: str,
+    run_environment: list[str] | None = None,
+    image_environment: dict[str, str] | None = None,
 ) -> ContainerizationFileRepr:
     """The definition from what a composed version records: its workspace, its runner types, its lock, its image, and
     the runner it was made with (its files are built beside it: ``composed_files``)."""
     files = composed_files(toml, lock, runner)
+    prefix_line = (
+        f"export COMPOSE_RUNNER_ENV_PREFIXES={json.dumps(','.join(run_environment))}\n" if run_environment else ""
+    )
+    variable_lines = "".join(f"export {n}={json.dumps(v)}\n" for n, v in (image_environment or {}).items())
     representation = _TEMPLATE.format(
         pixi_image=pixi_image,
         toml_sha256=_sha256(files[TOML_FILE]),
@@ -287,10 +305,9 @@ def definition_of(
         shell_hook=SHELL_HOOK,
         runner=RUNNER,
         types=json.dumps(",".join(types)),
-        # a line only for an environment that declares prefixes, so every other definition is byte for byte as it was
-        run_environment=(
-            f"export COMPOSE_RUNNER_ENV_PREFIXES={json.dumps(','.join(run_environment))}\n" if run_environment else ""
-        ),
+        # lines only for an environment that declares prefixes or variables, so every other definition is byte for
+        # byte as it was
+        run_environment=prefix_line + variable_lines,
         url_checks=_url_checks(lock),
     )
     return ContainerizationFileRepr(

@@ -224,6 +224,15 @@ declares (`run_environment` in `manifest.yaml`) are accepted; any other name, `V
 fails the run before it starts, with the name in the error. The mapping is not part of the model: it is not in the
 saved state. One document is one run, so a sweep is one document per parameter set.
 
+### A study's Run button: the batch composite
+
+A study's composite built from `BatchBaselineRunner` (seeds by generations in one run, with the analyses) is admitted
+beside `EcoliWCM`. The environment's image sets `V2ECOLI_UNTRUSTED_DOCUMENTS=1` for every run, and with it the batch
+step runs from the simulation input v2ecoli ships and refuses what a document could use to load files: a `cache_dir`
+other than the shipped one (leave it unset, or `packaged`), `initial_carry_state_path`, `founder_sim_data`,
+`daughter_state_out_path`, `out_dir`, and non-empty `base_config_overrides`, `injected_processes` and `variants`. Its
+sweep is written into the run's results. A study that needs one of those refused settings does not run on the service.
+
 ## Help
 
 - Questions, or something didn't work: ask Alex Patrie on Slack, or open an issue at
