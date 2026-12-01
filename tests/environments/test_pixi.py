@@ -169,6 +169,7 @@ def test_v2ecoli_runs_its_batch_step_only_with_the_untrusted_documents_setting_i
     entry = next(e for e in load_manifest().entries if e.id == "v2ecoli")
     assert "v2ecoli.steps.batch_baseline_runner" in entry.module_roots
     assert entry.image_environment == {"V2ECOLI_UNTRUSTED_DOCUMENTS": "1"}
+    assert "v2ecoli.types:ECOLI_BATCH_TYPES" in entry.types  # the batch step's inplace_dict port
     assert not any(
         "V2ECOLI_UNTRUSTED_DOCUMENTS".startswith(p) for p in entry.run_environment
     )  # a document cannot unset it
