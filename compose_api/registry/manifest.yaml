@@ -618,11 +618,11 @@ entries:
     # (branch compose-api-pin/lineage-on-f86adf05), so a run can follow one lineage through the generations. It stayed
     # off v2ecoli's main while main needed bigraph-schema 1.8.4 and compose-api's core had 1.8.3; the core moved to
     # 1.8.4 in 0.7.111, and main has EcoliWCM's `lineage` option (v2ecoli #976 and after), so the pin now follows main.
-    source: https://github.com/vivarium-collective/v2ecoli/tree/47cb08abb139cc20d532361cbbedbce958ad1f6b
-    commit: 47cb08abb139cc20d532361cbbedbce958ad1f6b
+    source: https://github.com/vivarium-collective/v2ecoli/tree/f5ef3b29527d84e5f1475e8bd41af6206520558a
+    commit: f5ef3b29527d84e5f1475e8bd41af6206520558a
     install:
       git: https://github.com/vivarium-collective/v2ecoli
-      commit: 47cb08abb139cc20d532361cbbedbce958ad1f6b
+      commit: f5ef3b29527d84e5f1475e8bd41af6206520558a
     access_role: repo-v2ecoli
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
@@ -639,6 +639,8 @@ entries:
     # a module to import. Since #972 that import needs the owner's opt-in, which compose-api never sets.
     types:
       - v2ecoli.types:ECOLI_WCM_TYPES
+      # the one type BatchBaselineRunner's `batch` port names (inplace_dict), with no `method`: v2ecoli #1030
+      - v2ecoli.types:ECOLI_BATCH_TYPES
     # The model reads its DnaA / replication-initiation settings from the environment when it is imported (about 60 of
     # them: V2ECOLI_DNAA_*, RIDA_/DDAH_/DARS1_/DARS2_*, DNAA_AUTOREG_*, V2ECOLI_SATURATION_*, V2ECOLI_ECLIPSE_S,
     # V2ECOLI_INIT_ASSEMBLY_DELAY_S), and a run cannot pass a container environment. A document's top-level
@@ -733,6 +735,11 @@ entries:
         directory, or config override map a document names. `v2ecoli.steps.batch_baseline_runner` is added to the module
         roots so the study Run button's composite is admitted. The step's other surface was read, not exercised; nothing
         here says a batch has run on the cluster.
+      - >-
+        Moved on 2026-12-01 to f5ef3b29: 47cb08ab plus `ECOLI_BATCH_TYPES` (v2ecoli #1030), the type table this entry
+        also registers. A version at 47cb08ab (simulation 14310 passed its compliance case) admitted the step, and a batch
+        document then failed to build in the image: BatchBaselineRunner's `batch` port is an inplace_dict, which the
+        entry's types (ECOLI_WCM_TYPES) did not hold (simulations 14311 and 14312). Nothing here says a batch has run.
 
   - id: viva-biogears
     package: viva-biogears
