@@ -618,11 +618,11 @@ entries:
     # (branch compose-api-pin/lineage-on-f86adf05), so a run can follow one lineage through the generations. It stayed
     # off v2ecoli's main while main needed bigraph-schema 1.8.4 and compose-api's core had 1.8.3; the core moved to
     # 1.8.4 in 0.7.111, and main has EcoliWCM's `lineage` option (v2ecoli #976 and after), so the pin now follows main.
-    source: https://github.com/vivarium-collective/v2ecoli/tree/7f1bd850d89e3e6cacf33d71fb4249055a219229
-    commit: 7f1bd850d89e3e6cacf33d71fb4249055a219229
+    source: https://github.com/vivarium-collective/v2ecoli/tree/388b00c4c4ce3618322b9b4846124950c87d8667
+    commit: 388b00c4c4ce3618322b9b4846124950c87d8667
     install:
       git: https://github.com/vivarium-collective/v2ecoli
-      commit: 7f1bd850d89e3e6cacf33d71fb4249055a219229
+      commit: 388b00c4c4ce3618322b9b4846124950c87d8667
     access_role: repo-v2ecoli
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
@@ -687,6 +687,14 @@ entries:
         #1009 merges. Its dynamics differ from main's by design, so this entry's compliance case, whose bands are seed
         0 at an earlier commit, may fail on values at this commit until it is re-baselined from a run here; nothing
         says it has passed.
+      - >-
+        Pin branch, not main: 388b00c4 is `compose-api-pin/dnaa-step-plain-fixture` of vivarium-collective/v2ecoli,
+        7f1bd850 plus two commits that store models/parca/parca_state.pkl.gz as a plain blob (the same 41559083
+        bytes, sha256 fded4b31...63bf). Since v2ecoli #1023 (2026-11-30) that file is in Git LFS, and a git install (which
+        is how a composed environment installs v2ecoli) fetches no LFS content, so the pointer text reached the run:
+        the compliance run at main's 6058e982 (simulation 14301) failed with `UnpicklingError: invalid load key, 'v'`
+        (7f1bd850 holds the same pointer). Any commit of v2ecoli main from #1023 on cannot run here until the
+        fixture is shipped in a form a git install gets, or this service's clone step fetches LFS.
 
   - id: viva-biogears
     package: viva-biogears
