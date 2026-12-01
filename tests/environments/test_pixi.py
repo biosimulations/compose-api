@@ -149,6 +149,31 @@ def test_an_entrys_run_environment_prefixes_reach_the_record_and_the_image_and_n
     assert 'export COMPOSE_RUNNER_ENV_PREFIXES="MODEL_A_,MODEL_B_"\n' in definition
 
 
+def test_an_entrys_image_environment_is_exported_by_the_image_and_must_be_plain_words() -> None:
+    environments = load_environments()
+    spec = next(e for e in environments.environments if e.name == "registry_env")
+    base = {"package": "model", "source": "https://example.org", "version": "1.0.0", "module_roots": ["model"],
+            "level": "tested", "install": {"pypi": "model", "version": "1.0.0"}}  # fmt: skip
+    entry = RegistryEntry.model_validate({"id": "model", **base, "image_environment": {"MODEL_UNTRUSTED": "1"}})
+    declaring = ComposedSpec.of(spec, Manifest(entries=[entry]), COMPOSITION, WHEN, entries=["model"])
+    assert declaring.as_json()["image_environment"] == {"MODEL_UNTRUSTED": "1"}
+    definition = composed_definition(declaring, PixiLock("l\n"), COMPOSITION.pixi_image).representation
+    assert 'export MODEL_UNTRUSTED="1"\n' in definition
+    assert "image_environment" not in _registry_env().as_json()
+    for name, text in (("lower", "1"), ("MODEL_X", "$(id)"), ("MODEL_X", 'a"b'), ("MODEL_X", "a b")):
+        with pytest.raises(ValueError, match="image_environment"):
+            RegistryEntry.model_validate({"id": "model", **base, "image_environment": {name: text}})
+
+
+def test_v2ecoli_runs_its_batch_step_only_with_the_untrusted_documents_setting_its_image_exports() -> None:
+    entry = next(e for e in load_manifest().entries if e.id == "v2ecoli")
+    assert "v2ecoli.steps.batch_baseline_runner" in entry.module_roots
+    assert entry.image_environment == {"V2ECOLI_UNTRUSTED_DOCUMENTS": "1"}
+    assert not any(
+        "V2ECOLI_UNTRUSTED_DOCUMENTS".startswith(p) for p in entry.run_environment
+    )  # a document cannot unset it
+
+
 def test_v2ecoli_declares_the_dnaa_settings_a_run_may_set_and_not_the_trust_switch() -> None:
     entry = next(e for e in load_manifest().entries if e.id == "v2ecoli")
     assert "DNAA_" in entry.run_environment and "V2ECOLI_DNAA_" in entry.run_environment

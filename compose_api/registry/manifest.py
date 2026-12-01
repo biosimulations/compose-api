@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from compose_api.config import DEFAULT_ROLE
 
@@ -143,6 +143,19 @@ class RegistryEntry(BaseModel):
     # runner applies only names starting with one of these, before the model is imported. A component whose settings
     # are read from the environment (v2ecoli's DnaA switches) names them here; nothing else is ever set from a document
     run_environment: list[str] = Field(default_factory=list)
+    # variables the entry's image sets for every run, whatever the document says (a document cannot set them: they are
+    # not under a `run_environment` prefix). v2ecoli's V2ECOLI_UNTRUSTED_DOCUMENTS makes its batch step load nothing a
+    # document names. Values are plain words, so the definition can quote them without expansion
+    image_environment: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("image_environment")
+    @classmethod
+    def _image_environment_is_plain(cls, value: dict[str, str]) -> dict[str, str]:
+        for name, text in value.items():
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or not re.fullmatch(r"[A-Za-z0-9_./:-]*", text):
+                raise ValueError(f"image_environment {name}={text!r}: an upper-case name and a plain value")
+        return value
+
     # the library entries a component needs installed beside it (an engine its package does not declare), which join
     # the entries a document is inferred to need (docs/plan-environment-composition.md, D7.2)
     requires: list[str] = Field(default_factory=list)

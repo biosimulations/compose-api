@@ -153,6 +153,39 @@ def test_a_documents_environment_reaches_a_model_that_reads_it_when_imported(wor
     assert "environment" not in json.loads(state_file.read_text())  # the mapping is the run's, not part of the model
 
 
+WRITES_A_SWEEP = """\
+import os
+from pathlib import Path
+
+from process_bigraph import Process
+
+
+class Counter(Process):
+    config_schema = {"rate": "float", "data": "string"}
+
+    def inputs(self):
+        return {"count": "float"}
+
+    def outputs(self):
+        return {"count": "float"}
+
+    def update(self, state, interval):
+        sweep = Path(os.environ["PBG_RESULTS_DIR"]) / "sweep"
+        sweep.mkdir(exist_ok=True)
+        (sweep / "part.txt").write_text("rows")
+        return {"count": 1.0}
+"""
+
+
+def test_a_component_that_writes_a_sweep_under_the_results_directory_has_it_in_the_output(workdir: Path) -> None:
+    """v2ecoli's batch step writes its sweep under PBG_RESULTS_DIR, which the run's working directory answers: what
+    is written there is copied into the output, so it is a dataset of the run."""
+    (workdir / "counter_mod.py").write_text(WRITES_A_SWEEP)
+    (workdir / "doc.pbg").write_text(json.dumps({"state": _document()}))
+    _run([sys.executable], workdir, "run", "doc.pbg", "-o", "out", "-n", "1")
+    assert (workdir / "out" / "sweep" / "part.txt").read_text() == "rows"
+
+
 def test_a_documents_environment_outside_the_declared_prefixes_fails_the_run(workdir: Path) -> None:
     (workdir / "doc.pbg").write_text(json.dumps({"state": _document(), "environment": {"LD_PRELOAD": "x"}}))
     result = subprocess.run(  # noqa: S603 the runner, as an image runs it

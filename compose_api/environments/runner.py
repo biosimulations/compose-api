@@ -279,6 +279,10 @@ def run(path: Path, output: Path, interval: float) -> Path | None:
         workdir = Path(tmp)
         document = load_document(path, workdir)
         apply_environment(document)  # before anything imports the model: its settings are read when it is imported
+        # A component that writes a sweep of its own (v2ecoli's batch step) writes it under the results directory it is
+        # given: here the working directory, which is copied into the output when the run ends. Not a name a document
+        # may set (the declared prefixes are an image's own).
+        os.environ.setdefault("PBG_RESULTS_DIR", str(workdir))
         composite = Composite(document, core=build_core())
         with _checkpoints(composite, output) as checkpoint_file:
             composite.run(interval)
