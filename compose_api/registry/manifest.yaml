@@ -751,6 +751,16 @@ entries:
         (dry-mass gain 4.347 at 60 s, against 4.321 for f5ef3b29 on the same machine). A document with 34 DnaA settings
         in its `environment` applied them (4.308), and ecoli_lineage with those settings ran 2,800 s and divided at
         2,527 s, following one daughter. Nothing here says a version at this commit has passed its compliance case.
+      - >-
+        On 2026-12-02 mash-f3ae3f0e91@11 (this commit) first failed its compliance case against the values of f5ef3b29
+        (simulation 14318: dry-mass gain 1.8645 in row 30, expected 2.0052), so the cell changed with the pin; nothing
+        separates the ParCa fixture from the 71 commits of v2ecoli code between the two. compose-api 0.7.121 took the case
+        to that run's values, and a fresh run passed it (simulation 14319, results byte-identical to 14318's). In that
+        version on the cluster, ecoli_lineage with 34 DnaA settings in its `environment` ran 2,800 s and divided at
+        2,527 s, following one daughter (simulation 14320), and the compliance document with those settings gives 3.875
+        dry-mass gain at 60 s against 3.982 without (simulation 14321), so the settings reach the cell. Nothing here says
+        each of the 34 applies on its own. @11 became the default that day, in place of @7; a run naming no version
+        reproduced simulation 14318's results exactly (simulation 14322).
 
   - id: viva-biogears
     package: viva-biogears
