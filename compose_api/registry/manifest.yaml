@@ -618,11 +618,11 @@ entries:
     # (branch compose-api-pin/lineage-on-f86adf05), so a run can follow one lineage through the generations. It stayed
     # off v2ecoli's main while main needed bigraph-schema 1.8.4 and compose-api's core had 1.8.3; the core moved to
     # 1.8.4 in 0.7.111, and main has EcoliWCM's `lineage` option (v2ecoli #976 and after), so the pin now follows main.
-    source: https://github.com/vivarium-collective/v2ecoli/tree/f5ef3b29527d84e5f1475e8bd41af6206520558a
-    commit: f5ef3b29527d84e5f1475e8bd41af6206520558a
+    source: https://github.com/vivarium-collective/v2ecoli/tree/1ca0888bd60d8b8b24824aaa880d48285b795a07
+    commit: 1ca0888bd60d8b8b24824aaa880d48285b795a07
     install:
       git: https://github.com/vivarium-collective/v2ecoli
-      commit: f5ef3b29527d84e5f1475e8bd41af6206520558a
+      commit: 1ca0888bd60d8b8b24824aaa880d48285b795a07
     access_role: repo-v2ecoli
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
@@ -740,6 +740,17 @@ entries:
         also registers. A version at 47cb08ab (simulation 14310 passed its compliance case) admitted the step, and a batch
         document then failed to build in the image: BatchBaselineRunner's `batch` port is an inplace_dict, which the
         entry's types (ECOLI_WCM_TYPES) did not hold (simulations 14311 and 14312). Nothing here says a batch has run.
+      - >-
+        Moved on 2026-12-01 to 1ca0888b (branch compose-api-pin/dnaa-v4-main-batch), so the workbench can run the DnaA
+        investigation: f5ef3b29 merged onto v2ecoli #1031 (main 6058e982 merged into investigation/dnaa-replication-v4).
+        It adds main's ecoli_single_cell and ecoli_lineage composites and EcoliWCM's `lineage` option, and keeps #1030's
+        batch guard and ECOLI_BATCH_TYPES. The ParCa fixture is stored as a plain blob (41553567 bytes, sha256
+        77d147a4..., the LFS object main points to), since a git install fetches no LFS content (v2ecoli #1029).
+        Locally, on arm64 macOS (whose stochastic path differs from the case's linux-64 values), v2ecoli installed from
+        git at this commit carries the real fixture, and through this runner the compliance case completed with 61 rows
+        (dry-mass gain 4.347 at 60 s, against 4.321 for f5ef3b29 on the same machine). A document with 34 DnaA settings
+        in its `environment` applied them (4.308), and ecoli_lineage with those settings ran 2,800 s and divided at
+        2,527 s, following one daughter. Nothing here says a version at this commit has passed its compliance case.
 
   - id: viva-biogears
     package: viva-biogears
