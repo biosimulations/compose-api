@@ -127,7 +127,7 @@ A `Content-Security-Policy` with:
 | Directive | Value |
 |---|---|
 | `default-src` | `'self'` |
-| `connect-src` | `'self' https://<AUTH0_DOMAIN>` |
+| `connect-src` | `'self' https://<AUTH0_DOMAIN>`, and the origins in `WEBAPP_DOCUMENT_ORIGINS` ([webapp.md](webapp.md), "Re-run links") |
 | `frame-src` | `https://<AUTH0_DOMAIN>` |
 | `img-src` | `'self' data: https:` (profile pictures) |
 | `object-src` | `'none'` |
