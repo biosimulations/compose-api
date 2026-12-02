@@ -63,10 +63,25 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 409:
+        response_409 = ErrorDetail.from_dict(response.json())
+
+        return response_409
+
     if response.status_code == 422:
         response_422 = UnprocessableError.from_dict(response.json())
 
         return response_422
+
+    if response.status_code == 429:
+        response_429 = ErrorDetail.from_dict(response.json())
+
+        return response_429
+
+    if response.status_code == 502:
+        response_502 = ErrorDetail.from_dict(response.json())
+
+        return response_502
 
     if response.status_code == 503:
         response_503 = ErrorDetail.from_dict(response.json())
@@ -106,6 +121,16 @@ def sync_detailed(
     does not
     resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md,
     step 4).
+
+    An environment administrator makes any version. Anyone else signed in may make a **user version** of
+    a prebuilt
+    environment that declares `user_builds`, while the service allows them (`user_image_versions`): an
+    image that
+    environment's repository's CI built, as its signed build provenance and its revision label both
+    prove. It is
+    runnable, and visible, by its creator alone (and administrators) until an administrator makes it the
+    default
+    (docs/plan-environment-versions.md, "User versions").
 
     Args:
         name (str):
@@ -153,6 +178,16 @@ def sync(
     resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md,
     step 4).
 
+    An environment administrator makes any version. Anyone else signed in may make a **user version** of
+    a prebuilt
+    environment that declares `user_builds`, while the service allows them (`user_image_versions`): an
+    image that
+    environment's repository's CI built, as its signed build provenance and its revision label both
+    prove. It is
+    runnable, and visible, by its creator alone (and administrators) until an administrator makes it the
+    default
+    (docs/plan-environment-versions.md, "User versions").
+
     Args:
         name (str):
         body (NewEnvironmentVersion): What to make a version from. A composed environment (one
@@ -193,6 +228,16 @@ async def asyncio_detailed(
     does not
     resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md,
     step 4).
+
+    An environment administrator makes any version. Anyone else signed in may make a **user version** of
+    a prebuilt
+    environment that declares `user_builds`, while the service allows them (`user_image_versions`): an
+    image that
+    environment's repository's CI built, as its signed build provenance and its revision label both
+    prove. It is
+    runnable, and visible, by its creator alone (and administrators) until an administrator makes it the
+    default
+    (docs/plan-environment-versions.md, "User versions").
 
     Args:
         name (str):
@@ -237,6 +282,16 @@ async def asyncio(
     does not
     resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md,
     step 4).
+
+    An environment administrator makes any version. Anyone else signed in may make a **user version** of
+    a prebuilt
+    environment that declares `user_builds`, while the service allows them (`user_image_versions`): an
+    image that
+    environment's repository's CI built, as its signed build provenance and its revision label both
+    prove. It is
+    runnable, and visible, by its creator alone (and administrators) until an administrator makes it the
+    default
+    (docs/plan-environment-versions.md, "User versions").
 
     Args:
         name (str):

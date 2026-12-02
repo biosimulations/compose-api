@@ -112,10 +112,18 @@ def may_run_long(caller: Caller | None) -> bool:
     return not configured or configured in caller.roles
 
 
+def may_register_own_versions(caller: Caller | None) -> bool:
+    """Whether the caller may register user versions (docs/plan-environment-versions.md, "User versions"): anyone
+    signed in, while the service allows them; each environment must also declare ``user_builds``, and the image prove
+    its provenance (compose_api/api/routers/registry.py)."""
+    return caller is not None and get_settings().user_image_versions
+
+
 #: what a caller may do, by name, as ``GET /auth/me`` reports it (docs/plan-webapp-admin.md, A1); each is the check
 #: that enforces it, so the two cannot disagree
 CAPABILITIES = {
     "environments:admin": is_environment_admin,
+    "environments:register-own": may_register_own_versions,
     "suites:curate": is_suite_curator,
     "simulations:read-all": _is_admin,
     "simulations:long-runs": may_run_long,

@@ -527,6 +527,12 @@ export interface paths {
          *     become the default: runs get it once an administrator makes it so (`PUT …/default`). A composed environment's
          *     version is `resolving` first, while its entries are locked together in a Job of their own; one that does not
          *     resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md, step 4).
+         *
+         *     An environment administrator makes any version. Anyone else signed in may make a **user version** of a prebuilt
+         *     environment that declares `user_builds`, while the service allows them (`user_image_versions`): an image that
+         *     environment's repository's CI built, as its signed build provenance and its revision label both prove. It is
+         *     runnable, and visible, by its creator alone (and administrators) until an administrator makes it the default
+         *     (docs/plan-environment-versions.md, "User versions").
          */
         post: operations["create-environment-version"];
         delete?: never;
@@ -634,7 +640,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Retire a version: it refuses new runs, and its images are kept for the runs that used it */
+        /**
+         * Retire a version: it refuses new runs, and its images are kept for the runs that used it
+         * @description An environment administrator retires any version but the default; the creator of a user version retires their
+         *     own, once it is no longer building (docs/plan-environment-versions.md, "User versions").
+         */
         post: operations["retire-environment-version"];
         delete?: never;
         options?: never;
@@ -1772,6 +1782,11 @@ export interface components {
             runtime_contract: number;
             /** Created By */
             created_by?: string | null;
+            /**
+             * Restricted To
+             * @description A user version's creator, the only caller who may run it (and see it, besides administrators) until an administrator makes it the default (docs/plan-environment-versions.md, User versions)
+             */
+            restricted_to?: string | null;
             /** Created At */
             created_at?: string | null;
             /** Note */
@@ -1840,6 +1855,11 @@ export interface components {
             runtime_contract: number;
             /** Created By */
             created_by?: string | null;
+            /**
+             * Restricted To
+             * @description A user version's creator, the only caller who may run it (and see it, besides administrators) until an administrator makes it the default (docs/plan-environment-versions.md, User versions)
+             */
+            restricted_to?: string | null;
             /** Created At */
             created_at?: string | null;
             /** Note */
@@ -4357,7 +4377,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
-            /** @description Not an environment administrator, or environment administration is not configured */
+            /** @description Not an environment administrator, and the environment takes no user versions (or the service allows none) */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4375,13 +4395,40 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
-            /** @description The request cannot make a version of this environment */
+            /** @description A user version: the image is another user's version already */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description The request cannot make a version of this environment; for a user version, the image's provenance is not proven */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["UnprocessableError"];
+                };
+            };
+            /** @description A user version: too many of the caller's versions are building */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description A user version: GitHub, the image registry or Sigstore could not be asked; nothing was recorded */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
             /** @description Its private repositories cannot be read now; nothing was recorded */
@@ -4779,7 +4826,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
-            /** @description Not an environment administrator, or environment administration is not configured */
+            /** @description Not an environment administrator, nor the creator of this user version */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4797,7 +4844,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
-            /** @description It is the default; make another the default first */
+            /** @description It is the default (make another the default first); or a user version its creator retires while it is building */
             409: {
                 headers: {
                     [name: string]: unknown;

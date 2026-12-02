@@ -75,10 +75,71 @@ version's inputs came from:
 | **Refresh**: the same spec, resolved today (the libvcell case) | registry-derived, new transitive code | **admin** |
 | **Custom libraries**, not derived from the registry (`origin = custom`) | unreviewed | **admin only, and only on the privileged builder.** Offering it to users needs an unprivileged builder (rootless Apptainer, or CI); out of scope |
 | **Register a prebuilt image** (replaces the `api.env` PR) | an arbitrary image | **admin** |
-| **Set the default; retire a version** | | **admin** |
+| **Register a user version**: an image the environment's own repository's CI built from a commit on any branch | unreviewed, its provenance proven | **anyone signed in**, for an environment that declares `user_builds`, while `user_image_versions` is on; runnable by its creator alone until an admin makes it the default ([User versions](#user-versions)) |
+| **Set the default; retire a version** | | **admin**; a user version's creator may retire it |
 
 *Admin* is a new setting, `environment_admin_role`, matched against `principal.roles`; the role must exist in the
 Auth0 tenant (auth0-pulumi). Until it is set, the admin actions answer 403 and the service behaves as today.
+
+## User versions
+
+**Status (2026-12-02): built, off until a release sets `USER_IMAGE_VERSIONS=true`.** The unprivileged builder the
+custom-libraries row asks for is the environment's own CI: a user who changes a workspace's model on a branch gets an
+image of that commit without an administrator, and runs it here without waiting for one
+(vivarium-workbench's "Commit and build"). Nothing about it runs privileged here: a prebuilt version's definition is
+just `Bootstrap: docker` / `From: <image>` (`simulation/prebuilt.py`), and the read-back Job is unprivileged
+(`simulation/build_k8s.py`).
+
+- **Which environments.** A prebuilt environment opts in, reviewed, in `registry/environments.yaml`:
+  `user_builds: {repository: <owner>/<repo>, workflow: .github/workflows/compose-image.yml, image: ghcr.io/<owner>/<image>}`
+  (`workflow` is that by default).
+- **The request** is the one an administrator makes, `POST /registry/environments/{name}/versions {image, note?}`,
+  the image by digest in `user_builds.image`. An administrator's request is unchanged: it is not looked up.
+- **The proof** (`environments/provenance.py`); both, or 422 with the reason:
+  1. the image's `org.opencontainers.image.revision` label (an index: its linux/amd64 image's), read anonymously from
+     ghcr.io, every manifest and config checked against its digest, is a full commit;
+  2. GitHub's attestations of the digest (`GET /repos/{repository}/attestations/sha256:…`) include SLSA build
+     provenance v1 whose subject is `user_builds.image` at the digest, signed with a certificate Sigstore issued to
+     GitHub Actions, on a GitHub-hosted runner, for `repository`'s `workflow` (the workflow that ran: a reusable one's
+     caller) at that commit. sigstore-python verifies it against Sigstore's public-good trust root, read from
+     Sigstore's TUF repository at most once a day, so a key rotation needs no upgrade here.
+
+  When GitHub, ghcr.io or Sigstore's TUF repository cannot be asked, 502. Either way nothing is recorded.
+- **What it proves is provenance, not review**: the image was pushed and attested by a run, on GitHub's runners, of
+  that workflow file as it stood at that commit of that repository. It proves neither review nor what the workflow
+  did: anyone who can push a branch to the repository can change the workflow on that branch and make such an image.
+  The trust is in who may push there. So a user version is **`restricted_to` its creator** (a column on
+  `environment_version`). To anyone else it does not exist: every route that names it, or the simulator it is (its
+  image, build, build status and log), answers 404 as for one never made; it is not listed (versions, simulators,
+  the runs filter); and a run that names it is refused with "there is no version". Administrators see and run it. A
+  run that names no version never gets it, because it is never a default.
+- **The same image again:** its creator's request answers their version (200), and starts its pull again if it
+  failed. Another user's version of it is a 409. A version that is everyone's already is answered as it is (200),
+  with nothing started in it.
+- **Making it everyone's:** an administrator's `PUT …/default` clears `restricted_to`. Until then its creator may
+  retire it, once it is not building.
+- **Cap:** at most `user_versions_building_max` (2) of a caller's versions are building at once. A request that would
+  start a pull (a new version, or the caller's failed one) is refused with 429 until one is ready or failed. It is
+  counted before GitHub is asked, and again as the version is made or started, under a lock on the caller, so
+  requests at the same moment cannot pass it together. Retiring a building version would not stop its pull, so its
+  creator cannot retire it while it builds.
+- **Runs** name it: `environment=<name>&environment_version=<n>`, also while the environment has no default (one
+  only users' versions have reached). They are a prebuilt image's: no compliance cases, and its classes are not
+  looked up in the registry. A run its creator makes public shows the version's number in its
+  `environment_version` label; the version itself stays theirs.
+- **`GET /auth/me`** reports `environments:register-own` to a signed-in caller while user versions are on.
+- **Turning it off:** `USER_IMAGE_VERSIONS=false` in `kustomize/config/compose-api-rke/api.env`, released. Callers
+  who are not administrators are then answered 401/403, as before, and before their request's body is read. Versions
+  already made stay their creators' (administrators can retire or promote them). Removing an environment's
+  `user_builds` stops new ones for it alone.
+- **Limits:** public repositories and images only. A private repository's attestations need GitHub Enterprise Cloud
+  and GitHub's own Sigstore instance, and its image a registry credential this service does not hold. The repository
+  is matched by the name its certificate records, as `environments.yaml` names it; a renamed repository needs its
+  `user_builds` changed with it.
+- **What the workspace's workflow does** (viva-template ships one): on a GitHub-hosted runner, build linux/amd64 with
+  `org.opencontainers.image.revision=${{ github.sha }}`, push to `user_builds.image`, and run `actions/attest`
+  (v4; SLSA build provenance is what it makes when given no predicate) with `subject-name: <user_builds.image>` and
+  `subject-digest:` the pushed digest (`id-token: write`, `attestations: write`, `packages: write`).
 
 ## The model
 
@@ -90,7 +151,8 @@ environment_version  environment, number, state (resolving | building | ready | 
                                lock (text), lock_sha256 (the identity)
                      prebuilt: image (ref@sha256)
                      installed (text), interfaces (pbg-interfaces/1), runtime_contract,
-                     created_by, created_at, note
+                     created_by, created_at, note,
+                     restricted_to (a user version's creator: whom it is runnable by, until it is a default)
 simulation           + environment_version   (and the label environment_version)
 suite_run            + environment_versions  {environment: version}
 ```
@@ -106,8 +168,9 @@ suite_run            + environment_versions  {environment: version}
     the image's `python` with the describe script.
 - `GET /registry/environments/{name}/versions[/{n}]`: state, lock, installed packages, interfaces, and a package
   diff (`?against=<n>`).
-- `PUT /registry/environments/{name}/default` and `POST …/versions/{n}/retire` (admin). A retired version refuses new
-  runs; its images are kept (E4).
+- `PUT /registry/environments/{name}/default` and `POST …/versions/{n}/retire` (admin; a user version's creator may
+  retire it once it is not building). A retired version refuses new runs; its images are kept (E4).
+- A **user version** is made by the same `POST …/versions`, by anyone signed in ([User versions](#user-versions)).
 - The existing `…/build` and `…/images` act on the default version.
 - **Runs:** `/simulation/run` and `/sedml/run` take an optional `environment_version` (`registry_env@2` or an id);
   `POST /suites/{name}/run` requires `environment_versions`. A SED-ML solver maps to its environment

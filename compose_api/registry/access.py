@@ -18,6 +18,7 @@ from compose_api.registry.environments import EnvironmentsFile, EnvironmentSpec,
 from compose_api.registry.manifest import Manifest, RegistryEntry, load_manifest
 
 if TYPE_CHECKING:
+    from compose_api.authorization import Caller
     from compose_api.db.database_service import DatabaseService
 
 # what a private entry's compliance case may hold in this public repository: its document, not data (decision 2)
@@ -98,19 +99,32 @@ async def hidden_environments(
     return frozenset(hidden)
 
 
-async def hidden_simulators(database_service: "DatabaseService | None", hidden: frozenset[str]) -> frozenset[int]:
-    """The simulators that are a version of an environment in ``hidden``."""
-    if not hidden or database_service is None:
+async def hidden_simulators(
+    database_service: "DatabaseService | None", hidden: frozenset[str], caller: "Caller | None"
+) -> frozenset[int]:
+    """The simulators hidden from ``caller``: a version of an environment in ``hidden``, or only of user versions
+    another caller made (docs/plan-environment-versions.md, "User versions"; environments/versions.py, may_see)."""
+    from compose_api.environments.versions import may_see
+
+    if database_service is None:
         return frozenset()
-    links = await database_service.get_environments_db().version_links()
-    return frozenset(link.simulator_id for link in links if link.simulator_id and link.ref.environment in hidden)
+    found: set[int] = set()
+    seen: dict[int, bool] = {}  # each simulator that is a version: whether one of its versions is visible
+    for link in await database_service.get_environments_db().version_links():
+        if not link.simulator_id:
+            continue
+        if link.ref.environment in hidden:
+            found.add(link.simulator_id)
+        seen[link.simulator_id] = seen.get(link.simulator_id, False) or may_see(link.restricted_to, caller)
+    return frozenset(found | {simulator for simulator, visible in seen.items() if not visible})
 
 
 async def simulators_hidden_from(
-    database_service: "DatabaseService | None", caller_roles: frozenset[str]
+    database_service: "DatabaseService | None", caller_roles: frozenset[str], caller: "Caller | None"
 ) -> frozenset[int]:
-    """The simulators a caller may not see: the versions of the environments hidden from them."""
-    return await hidden_simulators(database_service, await hidden_environments(database_service, caller_roles))
+    """The simulators a caller may not see: the versions of the environments hidden from them, and other callers'
+    user versions."""
+    return await hidden_simulators(database_service, await hidden_environments(database_service, caller_roles), caller)
 
 
 def _entry_problems(entry: RegistryEntry, manifest: Manifest) -> list[str]:

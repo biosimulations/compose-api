@@ -229,6 +229,11 @@ class EnvironmentVersion(BaseModel):
     lock_sha256: str | None = None
     runtime_contract: int = 1
     created_by: str | None = None
+    restricted_to: str | None = Field(
+        default=None,
+        description="A user version's creator, the only caller who may run it (and see it, besides administrators)"
+        " until an administrator makes it the default (docs/plan-environment-versions.md, User versions)",
+    )
     created_at: datetime.datetime | None = None
     note: str | None = None
     failure: str | None = Field(default=None, description="Why it failed: for a composed version, its lock's conflict")

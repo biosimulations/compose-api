@@ -15,7 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, U
 
 from compose_api.api.errors import SEDML_REFUSED, NoTaskAccepted, Rejection
 from compose_api.authentication import OptionalPrincipal, describe_caller, get_optional_principal
-from compose_api.authorization import RequestedVisibility, ownership_at_submit
+from compose_api.authorization import Caller, RequestedVisibility, ownership_at_submit
 from compose_api.common.gateway.models import RouterConfig
 from compose_api.dependencies import get_required_database_service
 from compose_api.environments.versions import VersionUnavailableError, resolve_versions
@@ -126,7 +126,7 @@ async def run_sedml(
     tolerances = Tolerances(rel_tol=rel_tol, abs_tol_min=abs_tol_min, abs_tol_scale=abs_tol_scale)
     return await run_archive(
         source, None, solvers, task, tags, description, tolerances, background_tasks,
-        environment_versions=environment_version, ownership=ownership,
+        environment_versions=environment_version, ownership=ownership, caller=principal,
     )  # fmt: skip
 
 
@@ -142,6 +142,8 @@ async def run_archive(
     references: dict[str, dict[str, dict[str, list[float]]]] | None = None,
     environment_versions: list[str] | None = None,
     ownership: Ownership | None = None,
+    *,
+    caller: Caller | None,
 ) -> SedmlRunResult:
     """Translate, submit one run per accepted task and solver, and answer with the comparisons (`/sedml/run`, and the
     source shortcuts in sources.py). `source_label` defaults to `upload:<file name>`. `environment_versions` names
@@ -153,7 +155,11 @@ async def run_archive(
     translation, chosen = await _translate(source, solver_ids)
     try:
         versions = await resolve_versions(
-            get_required_database_service(), environment_versions, {s.environment for s in chosen}, require_all=False
+            get_required_database_service(),
+            environment_versions,
+            {s.environment for s in chosen},
+            require_all=False,
+            caller=caller,
         )
     except (VersionUnavailableError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

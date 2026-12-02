@@ -173,7 +173,7 @@ async def get_simulator_build_status(caller: OptionalCaller, simulator_id: int =
     db_service = get_database_service()
     if db_service is None:
         raise HTTPException(status_code=500, detail="Database service is not initialized")
-    if simulator_id in await simulators_hidden_from(db_service, roles_of(caller)):  # a private repository's
+    if simulator_id in await simulators_hidden_from(db_service, roles_of(caller), caller):  # private, or not theirs
         # as for a simulator with no build (get_hpc_run_status): one hidden from the caller is unknown to them
         raise HTTPException(status_code=404, detail=f"{JobType.BUILD_CONTAINER} with id {simulator_id} not found.")
     return await get_hpc_run_status(db_service=db_service, ref_id=simulator_id, job_type=JobType.BUILD_CONTAINER)
@@ -190,7 +190,7 @@ async def get_simulator_build_status(caller: OptionalCaller, simulator_id: int =
 async def get_simulator_build_log(caller: OptionalCaller, simulator_id: int = Query(...)) -> PlainTextResponse:
     database_service = get_required_database_service()
     simulator = await database_service.get_simulator_db().get_simulator(simulator_id)
-    if simulator is None or simulator_id in await simulators_hidden_from(database_service, roles_of(caller)):
+    if simulator is None or simulator_id in await simulators_hidden_from(database_service, roles_of(caller), caller):
         raise HTTPException(status_code=404, detail=f"Simulator {simulator_id} not found.")
     settings = get_settings()
     build = (

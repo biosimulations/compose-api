@@ -5,6 +5,7 @@ role; this module decides what a request means."""
 import datetime
 import logging
 import re
+from typing import Any
 
 from compose_api.db.database_service import DatabaseService
 from compose_api.db.services.environments_db import VersionSource
@@ -37,15 +38,9 @@ def environment_spec(name: str) -> EnvironmentSpec | None:
     return next((e for e in load_environments().environments if e.name == name), None)
 
 
-async def create(
-    database_service: DatabaseService,
-    environment: EnvironmentSpec,
-    request: NewEnvironmentVersion,
-    created_by: str | None,
-) -> tuple[EnvironmentVersion, bool]:
-    """A prebuilt environment's version ``request`` describes, its image by digest: new and `building` (True), or the
-    existing one with the same image. Its image is not started here. A composed environment's versions are made by
-    ``create_composed`` (the shared uv path is retired: docs/plan-environment-composition.md, D8.5)."""
+def check_prebuilt(environment: EnvironmentSpec, request: NewEnvironmentVersion) -> str:
+    """The image ``request`` makes a version of the prebuilt ``environment`` from, by digest; `VersionRequestError`
+    when it cannot make one."""
     if is_composed(environment):
         raise VersionRequestError(f"{environment.name} is composed: its versions are made by create_composed")
     if environment.kind != "prebuilt":
@@ -54,10 +49,36 @@ async def create(
         raise VersionRequestError(f"{environment.name} is prebuilt: a version is an image, given by digest")
     if request.image is None or not _DIGEST.match(request.image):
         raise VersionRequestError("a prebuilt version needs its image by digest: <repository>@sha256:<64 hex>")
-    simulator = await builds.simulator_for(database_service.get_simulator_db(), prebuilt_definition(request.image))
-    source = VersionSource(image=request.image, created_by=created_by, note=request.note)
+    return request.image
+
+
+async def create(
+    database_service: DatabaseService,
+    environment: EnvironmentSpec,
+    request: NewEnvironmentVersion,
+    created_by: str | None,
+    *,
+    restricted_to: str | None = None,
+    provenance: dict[str, Any] | None = None,
+    building_cap: int | None = None,
+) -> tuple[EnvironmentVersion, bool]:
+    """A prebuilt environment's version ``request`` describes, its image by digest: new and `building` (True), or the
+    existing one with the same image. Its image is not started here. A composed environment's versions are made by
+    ``create_composed`` (the shared uv path is retired: docs/plan-environment-composition.md, D8.5). A user version
+    (docs/plan-environment-versions.md, "User versions") is ``restricted_to`` its creator, records its verified
+    ``provenance`` as what it was made from, and is refused while ``building_cap`` of its creator's versions are
+    building (`TooManyBuildingError`)."""
+    image = check_prebuilt(environment, request)
+    simulator = await builds.simulator_for(database_service.get_simulator_db(), prebuilt_definition(image))
+    source = VersionSource(
+        image=image,
+        created_by=created_by,
+        note=request.note,
+        restricted_to=restricted_to,
+        spec={"provenance": provenance} if provenance is not None else None,
+    )
     return await database_service.get_environments_db().create_version(
-        environment.name, environment.kind, simulator.database_id, source
+        environment.name, environment.kind, simulator.database_id, source, building_cap=building_cap
     )
 
 

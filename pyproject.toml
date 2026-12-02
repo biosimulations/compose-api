@@ -36,6 +36,8 @@ dependencies = [
     "python-libsbml>=5.20.5",
     "pyjwt[crypto]>=2.15.0,<3",
     "kubernetes>=31",
+    "sigstore>=4.6,<5",
+    "cramjam>=2.14,<3",
 ]
 
 [project.urls]
