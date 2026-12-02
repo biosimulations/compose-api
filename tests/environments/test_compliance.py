@@ -177,6 +177,52 @@ def test_viva_biogears_case_holds_its_cluster_run_and_fails_a_change(field: str,
     assert not evaluate(case, {"emitter": results["emitter"][:10]}).passed
 
 
+V2ECOLI_RUN = Path(__file__).parents[1] / "fixtures" / "resources" / "v2ecoli-single-cell-growth-1ca0888b.pber"
+V2ECOLI_PREVIOUS_RUN = Path(__file__).parents[1] / "fixtures" / "resources" / "v2ecoli-single-cell-growth-f5ef3b29.pber"
+
+
+def _v2ecoli_case() -> Case:
+    (case,) = [c for c in load_cases("v2ecoli") if c.name == "single-cell-growth"]
+    return case
+
+
+def test_v2ecoli_case_holds_its_cluster_run_and_fails_the_cell_it_replaced() -> None:
+    """The case's values are run 14318's (mash-f3ae3f0e91@11, v2ecoli 1ca0888b): its results pass, which shows only that
+    they were transcribed, because that run is where they came from. What discriminates is the rest: run 14313 (@10,
+    f5ef3b29, the cell the case held before) fails at row 30 and nowhere else, a cell that does not grow fails, and a
+    run one row short fails."""
+    case = _v2ecoli_case()
+    results = compliance.results_of(V2ECOLI_RUN.read_text())
+    assert evaluate(case, results).passed
+    previous = evaluate(case, compliance.results_of(V2ECOLI_PREVIOUS_RUN.read_text()))
+    assert not previous.passed
+    assert len(previous.failures) == 1
+    assert "dry_mass_gain in row 30" in previous.failures[0]
+    flat = json.loads(json.dumps(results))
+    for row in flat["emitter"]:
+        row["dry_mass_gain"] = 0.0
+    assert not evaluate(case, flat).passed
+    assert not evaluate(case, {"emitter": results["emitter"][:60]}).passed
+
+
+@pytest.mark.parametrize(
+    ("field", "row", "value"),
+    [
+        ("global_time", -1, 59.0),
+        ("dry_mass_gain", 30, 1.8645209954510165 * 1.10),
+        ("dry_mass_gain", 30, math.nan),
+        ("dry_mass_gain", -1, 3.9822930135759407 * 0.90),
+        ("length", -1, 1.8131819399536837 * 1.01),
+    ],
+)
+def test_v2ecoli_case_fails_a_value_moved_past_its_band(field: str, row: int, value: float) -> None:
+    """Each asserted value moved well past its band (10 % on the gains, 1 % on length, which is five times its band),
+    or made NaN, or the clock stopped early, fails the case."""
+    results = compliance.results_of(V2ECOLI_RUN.read_text())
+    results["emitter"][row][field] = value
+    assert not evaluate(_v2ecoli_case(), results).passed
+
+
 def _result(scale: float = 1.0) -> dict[str, object]:
     return {
         "emitter": [
