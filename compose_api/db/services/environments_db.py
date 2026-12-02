@@ -369,6 +369,7 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                 runtime_contract=source.runtime_contract,
                 created_by=source.created_by,
                 note=source.note,
+                restricted_to=source.restricted_to,
             )
             session.add(version)
             await session.flush()
