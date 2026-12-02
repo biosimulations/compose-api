@@ -3,16 +3,17 @@
 ## Context
 
 Goal: `cd <workspace> && uv run vivarium-workbench serve --backend-base-url https://compose.cam.uchc.edu/`, then run
-and dispatch as normal, with compose-api as the backend in place of viva-api, which is being archived. compose-api
-goal **G7** (one execution backend) names this convergence.
+and dispatch as normal, with compose-api as the backend in place of viva-api, which the Stanford deployments still
+use (its retirement waits on Jim, 2026-11-11). compose-api goal **G7** (one execution backend) names this convergence.
 
 Decisions already made by Alex (2026-10-22):
 1. **Workspace code runs via owner-published images first.** Each workspace image is listed by digest in
    `PREBUILT_SIMULATORS`. Per-run repo install comes as a second compose-api phase, and **jcschaff reviews that
    choice before it is built**.
 2. **PRs to vivarium-workbench are in scope**, overriding strategy.md's "vivarium-collective is read-only".
-3. **compose-api becomes the default backend.** The viva-api code stays in place, inert. A removal plan for the
-   SMS-only flows is written now and executed only when Alex asks.
+3. **compose-api becomes the default backend.** The viva-api code stays in place, in use on the Stanford
+   deployments; removal waits on Jim (jcschaff, 2026-11-11). A removal plan for the SMS-only flows is written now and
+   executed only when Jim says viva-api is retired.
 
 ## Verified findings that shape the plan
 
@@ -123,7 +124,7 @@ Sketch only, to be revised after review:
 - The G6 trust change is recorded as a dated strategy decision.
 - The workbench then sends `repo@HEAD` (the clean-and-pushed preflight already exists) in place of `simulator=`.
 
-## Phase 4 (written now, executed only on request): remove viva-api from the workbench
+## Phase 4 (written now, held until Jim says viva-api is retired): remove viva-api from the workbench
 
 1. Delete the dispatch modes `legacy` and `viva-v1-document`: `remote_run_viva_v1.py`, the `/viva/v1` and
    `/compose/v1` parts of `sms_api_client.py`, and the `resolve_path` spellings.
