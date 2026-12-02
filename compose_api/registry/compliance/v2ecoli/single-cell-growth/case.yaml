@@ -5,19 +5,21 @@ description: >-
   that float stores add: dry_mass_gain sums each tick's dry-mass increase (a tick that loses mass adds nothing, as
   EcoliWCM clips it at zero), and length, seeded at EcoliWCM's starting 2.0 um, is the capsule length from the cell
   volume. A cell that cannot be built fails the run, and a tick whose inner model fails returns zero increments, so
-  the positive gains are what show the model ran. The expected values are seed 0 in this entry's composed environment
-  (v2ecoli bdc1eee5 and f86adf05, process-bigraph 1.11.1, bigraph-schema 1.8.3, linux-64), run on 2026-11-24 through
-  compose-api's own lock, build and job-script line; every run, at both commits, wrote byte-identical results. At
-  8cd3f128 (EcoliWCM's `lineage` option, default 'all') they are identical too: mash-f3ae3f0e91@2's compliance run
-  12953 (2026-11-25). The bands (5 % on the gains, 0.2 % on
-  length) leave room for floating-point drift when the environment's next version re-resolves its dependencies, and
-  still fail a cell that does not grow. They are not wide enough for another platform: on arm64 macOS the same seed
-  took a different stochastic path, 6 % apart at t = 30 s.
+  the positive gains are what show the model ran. The expected values are package output, not an independent reference:
+  seed 0 in this entry's composed environment at v2ecoli 1ca0888b (the DnaA investigation as merged with main;
+  process-bigraph 1.11.2, bigraph-schema 1.8.4, linux-64), from mash-f3ae3f0e91@11's compliance run 14318 (2026-12-02),
+  a single run. They replace the values of f5ef3b29 (dry-mass gain 2.0052 at t = 30 s and 4.0933 at 60 s, length
+  1.8122), which run 14313 (mash-f3ae3f0e91@10) reproduced to the last digit. At 1ca0888b the package ships main's
+  regenerated ParCa fixture (models/parca/parca_state.pkl.gz, 41553567 bytes, against 38038445 at f5ef3b29), which
+  builds a different starting cell: dry-mass gain is 7.0 % lower at t = 30 s and 2.7 % lower at 60 s, and length 0.05 %
+  higher. The bands (5 % on the gains, 0.2 % on length) leave room for floating-point drift when the environment's next
+  version re-resolves its dependencies, and still fail a cell that does not grow. They are not wide enough for another
+  platform: on arm64 macOS the same seed took a different stochastic path, 6 % from the earlier values at t = 30 s.
 document: document.pbg
 interval: 60
 expect:
   - {kind: rows, emitter: emitter, min: 61}
   - {kind: scalar, emitter: emitter, field: global_time, expected: 60.0}
-  - {kind: scalar, emitter: emitter, field: dry_mass_gain, row: 30, expected: 2.0051911292789555, rel: 0.05}
-  - {kind: scalar, emitter: emitter, field: dry_mass_gain, expected: 4.093320134707483, rel: 0.05}
-  - {kind: scalar, emitter: emitter, field: length, expected: 1.8122170568651454, rel: 0.002}
+  - {kind: scalar, emitter: emitter, field: dry_mass_gain, row: 30, expected: 1.8645209954510165, rel: 0.05}
+  - {kind: scalar, emitter: emitter, field: dry_mass_gain, expected: 3.9822930135759407, rel: 0.05}
+  - {kind: scalar, emitter: emitter, field: length, expected: 1.8131819399536837, rel: 0.002}
