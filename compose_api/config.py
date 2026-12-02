@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -9,6 +10,12 @@ from typing import Annotated, Any, Literal, Self
 from dotenv import load_dotenv
 from pydantic import Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
+
+# One exact https origin: a lower-case host and an optional port, and nothing else. A CSP source list is split on
+# spaces and `;`, so anything looser (a space, `;`, a quote, a wildcard) could name more than the one host.
+DOCUMENT_ORIGIN = re.compile(
+    r"https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:(?P<port>[1-9][0-9]{0,4}))?"
+)
 
 KV_DRIVER = Literal["file", "s3", "gcs"]
 TS_DRIVER = Literal["zarr", "n5", "zarr3"]
@@ -212,6 +219,13 @@ class Settings(BaseSettings):
     # Enforce the UI's Content-Security-Policy (compose_api/api/webapp.py) instead of only reporting violations to
     # /webapp/csp-report. Production turns it on (kustomize/config/compose-api-rke/api.env).
     webapp_csp_enforce: bool = False
+    # Origins the UI's run page may fetch a published study's re-run document from (webapp/app/utils/rerun.ts;
+    # docs/webapp.md, "Re-run links"). They are added to the policy's connect-src, which otherwise allows only the
+    # UI's own origin and the Auth0 tenant. Exact `https://host` origins, as a JSON list (`[]` for none, so a re-run
+    # link's document cannot be fetched). connect-src is one way out for a script's data (img-src already allows any
+    # https host), so this is not the control against exfiltration; it is kept to named hosts so the page's
+    # own fetches stay inside what the project hosts.
+    webapp_document_origins: list[str] = []
 
     @model_validator(mode="after")
     def _run_limits_are_ordered(self) -> Self:
@@ -221,6 +235,19 @@ class Settings(BaseSettings):
         if self.slurm_max_time_limit_minutes < self.slurm_time_limit_minutes:
             raise ValueError("SLURM_MAX_TIME_LIMIT_MINUTES must not be below SLURM_TIME_LIMIT_MINUTES")
         return self
+
+    @field_validator("webapp_document_origins")
+    @classmethod
+    def _document_origins_are_exact(cls, value: list[str]) -> list[str]:
+        # Fails the deployment at startup rather than widening the policy past the hosts that were named.
+        for origin in value:
+            match = DOCUMENT_ORIGIN.fullmatch(origin)
+            if not match or int(match["port"] or 0) > 65535:
+                raise ValueError(
+                    f"WEBAPP_DOCUMENT_ORIGINS must hold exact https origins (lower-case https://host or"
+                    f" https://host:port, no path, wildcard, user name or space); {origin!r} is not one"
+                )
+        return value
 
     @field_validator("admin_role", "environment_admin_role", "suite_curator_role")
     @classmethod

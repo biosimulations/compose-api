@@ -6,8 +6,10 @@ from pathlib import Path
 import httpx
 import pytest
 import pytest_asyncio
+from dotenv import dotenv_values
 from fastapi import FastAPI
 from httpx import ASGITransport
+from pydantic import ValidationError
 
 from compose_api.api.main import app as main_app
 from compose_api.api.webapp import (
@@ -17,12 +19,13 @@ from compose_api.api.webapp import (
     inline_script_hashes,
     mount_webapp,
 )
-from compose_api.config import get_settings, override_settings
+from compose_api.config import Settings, get_settings, override_settings
 from compose_api.db.database_service import DatabaseService
 from compose_api.observability.datasets import DATASET_KINDS
 from tests.fixtures.postgres_fixtures import register_prebuilt
 
 SHELL = "<html>spa shell</html>"
+RKE_ENV = Path(__file__).parents[2] / "kustomize" / "config" / "compose-api-rke" / "api.env"
 
 
 @pytest_asyncio.fixture
@@ -126,6 +129,110 @@ def test_the_policy_names_only_this_origin_and_the_tenant() -> None:
     assert policy["report-uri"] == "/webapp/csp-report"
     # Without a tenant there is nothing to sign in with, and nothing to frame.
     assert content_security_policy("", []).count("https://") == 0
+
+
+def _policy(*origins: str) -> dict[str, str]:
+    text = content_security_policy("tenant.auth0.com", ["'sha256-x'"], origins)
+    return dict(part.split(" ", 1) for part in text.split("; "))
+
+
+def test_the_policy_lets_connections_reach_the_named_document_origins_and_nothing_else() -> None:
+    named = _policy("https://org.github.io", "https://docs.example:8443")
+    assert named["connect-src"] == "'self' https://tenant.auth0.com https://org.github.io https://docs.example:8443"
+    # an origin to read a document from is not one to run scripts from, frame, or load anything else from
+    assert {k: v for k, v in named.items() if k != "connect-src"} == {
+        k: v for k, v in _policy().items() if k != "connect-src"
+    }
+    assert "github.io" not in " ".join(v for k, v in named.items() if k != "connect-src")
+    assert _policy()["connect-src"] == "'self' https://tenant.auth0.com"
+
+
+@pytest.mark.asyncio
+async def test_the_served_policy_carries_the_configured_document_origins(webapp_client: httpx.AsyncClient) -> None:
+    with override_settings(webapp_csp_enforce=True, webapp_document_origins=["https://org.github.io"]):
+        policy = (await webapp_client.get("/ui/")).headers["content-security-policy"]
+    assert "connect-src 'self'" in policy
+    assert " https://org.github.io;" in policy
+
+
+@pytest.mark.asyncio
+async def test_the_report_only_policy_carries_the_document_origins_too(webapp_client: httpx.AsyncClient) -> None:
+    # Before the policy is enforced, the reports must be measured against the policy that will be.
+    with override_settings(webapp_csp_enforce=False, webapp_document_origins=["https://org.github.io"]):
+        headers = (await webapp_client.get("/ui/")).headers
+    assert " https://org.github.io;" in headers["content-security-policy-report-only"]
+    assert "content-security-policy" not in headers
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://*.github.io",
+        "https://org.github.io/",
+        "https://org.github.io/pages",
+        "https://org.github.io?x=1",
+        "https://user@org.github.io",
+        "http://org.github.io",
+        "org.github.io",
+        "https://",
+        "*",
+        "",
+        # a source list is split on spaces and `;`, so each of these names more than one host or another directive
+        "https://org.github.io https:",
+        "https://org.github.io 'unsafe-eval'",
+        "https://org.github.io;base-uri https:",
+        "https://org.github.io ",
+        "https://org.github.io;",
+        "https://org.github.io'",
+        'https://org.github.io"',
+        "https://org.github.io,",
+        # inside the host, where a rule about the last character would not look
+        "https://org;base-uri.github.io",
+        "https://org's.github.io",
+        'https://org"x.github.io',
+        "https://org,x.github.io",
+        "https://org x.github.io",
+        "https://org_x.github.io",
+        "https://org.github.io\n",
+        "https://org.github.io\x00",
+        # not a host a browser would send as an origin
+        "https://ORG.github.io",
+        "https://%2a.github.io",
+        "https://-org.github.io",
+        "https://org..github.io",
+        "https://[::1]",
+        "https://org.github.io:",
+        "https://org.github.io:abc",
+        "https://org.github.io:0",
+        "https://org.github.io:65536",
+        "https://org.github.io:443:80",
+    ],
+)
+def test_a_document_origin_that_is_not_one_exact_https_origin_is_refused(origin: str) -> None:
+    # A wildcard, a path or a plain-http origin would widen what the UI's scripts can send to, so the deployment fails
+    # to start rather than serve it.
+    with pytest.raises(ValidationError, match="WEBAPP_DOCUMENT_ORIGINS must hold exact https origins"):
+        Settings(webapp_document_origins=[origin])
+
+
+def test_the_production_document_origins_load_as_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The value the production overlay sets, parsed from that file as the deployment's environment gives it.
+    value = dotenv_values(RKE_ENV)["WEBAPP_DOCUMENT_ORIGINS"]
+    assert value
+    monkeypatch.setenv("WEBAPP_DOCUMENT_ORIGINS", value)
+    assert Settings().webapp_document_origins == ["https://vivarium-collective.github.io"]
+
+
+def test_no_document_origin_is_named_by_default() -> None:
+    # the declared default, not whatever this machine's env files say
+    assert Settings.model_fields["webapp_document_origins"].default == []
+
+
+@pytest.mark.parametrize(
+    "origin", ["https://vivarium-collective.github.io", "https://docs.example:8443", "https://x:65535"]
+)
+def test_an_exact_https_origin_is_taken(origin: str) -> None:
+    assert Settings(webapp_document_origins=[origin]).webapp_document_origins == [origin]
 
 
 @pytest.mark.asyncio

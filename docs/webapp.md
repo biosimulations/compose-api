@@ -11,7 +11,7 @@ serves it at **`/ui`** on the same host, and `/` redirects there.
 |---|---|
 | `/ui/` dashboard: counts by status, recent runs | `list-simulations`, `/version` |
 | `/ui/simulations`: paged and filterable by status, simulator, date, labels (`key:value`) and tags; label and tag chips filter the list; where each run ran ("Ran in"), and the runs of one environment, version or simulator (linked from their pages); download `results.zip` | `list-simulations`, `get-simulation-results-file` |
-| `/ui/simulations/new`: upload a `.pbg`, `.omex` or `.sbml`, or a curated COPASI/Tellurium time course from SBML. Registry rejections are listed address by address | `run-simulation`, `run-copasi`, `run-tellurium` |
+| `/ui/simulations/new`: upload a `.pbg`, `.omex` or `.sbml`, or a curated COPASI/Tellurium time course from SBML. Registry rejections are listed address by address. Opened from a published study's Re-run button, it arrives filled in ([Re-run links](#re-run-links)) | `run-simulation`, `run-copasi`, `run-tellurium` |
 | `/ui/simulations/{id}`: where it ran (its environment version, or its simulator for a run from before versions), status (polled until terminal), SLURM and container-build details, live event log, span tree and Chrome trace (for Perfetto), datasets with inline previews (images, CSV/TSV plotted with Plotly, JSON, text) | `get-simulation`, `get-simulation-status`, `get-simulator-build-status`, `get-simulation-events`, `get-simulation-trace`, `get-simulation-trace-chrome`, `list-datasets`, `get-dataset-content`, `get-simulation-results-file` |
 | `/ui/datasets`: every run's files | `list-datasets`, `get-dataset-content` |
 | `/ui/datasets/{id}`: one dataset full width in its viewers (a results bundle file by file) | `get-dataset`, `get-dataset-content`, `get-dataset-file` |
@@ -71,6 +71,52 @@ re-fetches while any row is still running.
   file is stale. Never hand-edit it.
 - There is no ingress change: the existing `/` → `api:8000` rule already covers `/ui`.
 
+## Re-run links
+
+A published study can offer a Re-run button for a run it was built from. The button opens this page with a **re-run
+link**, and the page does the rest: it fills the form and attaches the document. The reader looks at the settings and
+presses Submit, so the run is theirs, owned and private if they are signed in
+(the page warns when they are not: an anonymous run is public and belongs to no one).
+
+```
+/ui/simulations/new?document=<https address>&sha256=<64 hex digits>&environment=<name>&environment_version=<n>
+                   &interval_time=<seconds>&tags=<tag>&tags=<tag>&description=<text>
+```
+
+| Parameter | Meaning |
+|---|---|
+| `document` | required; an `https` address of a `.pbg` or `.omex` file, with no user name or password |
+| `sha256` | required; the document's SHA-256. The page loads the file only when its bytes hash to this |
+| `environment`, `environment_version` | the environment (and its version, a whole number from 1) the study's run used; the version needs the environment. Left out, the service picks as it does for any upload |
+| `interval_time`, `tags`, `description` | as `POST /simulation/run` takes them (at most 20 tags and 2000 characters of description, as there) |
+
+The names are the API's own, so a link reads as the request it will become. A link the page cannot use (a bad
+parameter, a failed fetch, a digest that does not match) is explained at the top of the page, and the ordinary upload
+below it still works. A link whose interval is longer than the reader's account may ask for says so and does not raise
+the limit: longer runs need the `long-runs` role as ever ([authentication](authentication.md)).
+
+**What the link does and does not vouch for.** The digest ties the file to the link, not the link to the study: a link
+is as trustworthy as the page it came from. The page fetches the document without credentials and without a referrer.
+Whatever it loads is submitted through the same `/simulation/run` as any upload, so
+the registry's check of every process address ([strategy](strategy.md), decision 5) still applies, and a link cannot
+widen what the service runs, with one exception a link can bring about by naming a prebuilt environment: it runs in that
+image, whose classes the registry does not look up (as for any upload to it). The page says so, and the environment
+is on its review step.
+
+**Where the document may come from.** The Content-Security-Policy below allows the page to connect only to this
+origin and the Auth0 tenant, plus each origin in `WEBAPP_DOCUMENT_ORIGINS`: a JSON list (`[]` for none; an empty
+string is refused) of exact origins, each a lower-case `https://host` or `https://host:port`. Anything else (a
+wildcard, a path, a user name, a space, an uppercase letter) is refused when the service starts. Production lists
+`https://vivarium-collective.github.io`, where the studies publish; the host must answer cross-origin reads (GitHub
+Pages does). A document from any other host fails to load, and the page says so. So does an address that
+redirects (a Pages address without its trailing slash, or any address of a repository with a custom domain): link the
+final address.
+
+That origin is the organization's whole Pages host, so a script running in `/ui` could send to any page on it, not
+only a study's. `connect-src` is not what stops data leaving the page, though: the policy guards the loading of code
+(scripts only from this origin and the build's hashes), and `img-src` already allows any https host for profile
+pictures. The list is kept to hosts the project controls so the page's own fetches stay inside what it hosts.
+
 ## Sign-in
 
 The API accepts anonymous calls ([Authentication](authentication.md)), so the UI works without signing in. The UI
@@ -102,8 +148,8 @@ The token is kept in the browser's local storage, with rotating refresh tokens, 
 response carries these security headers:
 
 - A `Content-Security-Policy` that allows scripts only from this origin, plus the hashes of the build's inline
-  scripts, which the API computes from the files it serves. Connections are allowed only to this origin and the Auth0
-  tenant. The page cannot be framed. Production enforces it (`WEBAPP_CSP_ENFORCE=true`); without that setting it only reports. Browsers post violations
+  scripts, which the API computes from the files it serves. Connections are allowed only to this origin, the Auth0
+  tenant and the document origins a deployment lists (`WEBAPP_DOCUMENT_ORIGINS`, [Re-run links](#re-run-links)). The page cannot be framed. Production enforces it (`WEBAPP_CSP_ENFORCE=true`); without that setting it only reports. Browsers post violations
   to `POST /webapp/csp-report`, which the API logs as `CSP violation report`.
 - `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
 
