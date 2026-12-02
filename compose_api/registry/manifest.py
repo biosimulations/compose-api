@@ -177,8 +177,11 @@ class RegistryEntry(BaseModel):
     accepted_findings: list[AcceptedFinding] = Field(default_factory=list)
     # whose commit an environment administrator may move by making a version, without a pull request
     # (docs/plan-entry-updates.md, E2): any commit on the repository's default branch (`main`), or only one a release
-    # tag points at (`tags`). Only a git install can move; its compliance cases are what certify the new commit
-    updates: Literal["main", "tags"] | None = None
+    # tag points at (`tags`). Only a git install can move; its compliance cases are what certify the new commit.
+    # `branches`: a commit on any branch of the repository, for a version only its maker and the other environment
+    # administrators run until an administrator makes it the default (docs/plan-entry-updates.md, "A commit on any
+    # branch")
+    updates: Literal["main", "tags", "branches"] | None = None
 
     @model_validator(mode="after")
     def _pinned(self) -> "RegistryEntry":

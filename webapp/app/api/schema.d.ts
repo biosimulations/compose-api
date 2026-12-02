@@ -527,6 +527,9 @@ export interface paths {
          *     become the default: runs get it once an administrator makes it so (`PUT …/default`). A composed environment's
          *     version is `resolving` first, while its entries are locked together in a Job of their own; one that does not
          *     resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md, step 4).
+         *     `entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default branch's, or a tag's,
+         *     for `updates: main|tags`; a full commit of any branch for `updates: branches`, which makes a version **runnable
+         *     only by you and the other environment administrators** until one makes it the default.
          *
          *     An environment administrator makes any version. Anyone else signed in may make a **user version** of a prebuilt
          *     environment that declares `user_builds`, while the service allows them (`user_image_versions`): an image that
@@ -587,6 +590,35 @@ export interface paths {
         put?: never;
         /** Run a version's compliance cases again (its entries' cases, as committed now) */
         post: operations["run-environment-version-compliance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/registry/mash-ups/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make a version of the mash-up of exactly these entries, some at a commit of any branch
+         * @description The mash-up of exactly `entries` and `with` (named by its set, made if it does not exist), with each of
+         *     `entries` at its commit. This version is **runnable by you and the other environment administrators** until an
+         *     administrator makes it the default (`PUT …/default`), whatever the flag of its entries: no run is given it before.
+         *     A commit of any branch of an entry's repository needs `updates: branches` in the manifest, and a full commit (the
+         *     name `main` is not taken for it). It is `resolving`, then `building`, then `ready`; it never becomes the default by
+         *     this call.
+         *
+         *     **Administrators only, and why:** the version is built from code no one has reviewed, as root in the privileged
+         *     build pod. A workspace that installs from the mash-up's entries is built without rebuilding the shared environment
+         *     (docs/plan-entry-updates.md, "A commit on any branch").
+         */
+        post: operations["create-mash-up-version"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2214,11 +2246,32 @@ export interface components {
             note?: string | null;
             /**
              * Entries
-             * @description A composed environment's flagged entries (`updates` in the manifest) moved to another commit, by entry id: a full commit on the repository's default branch, or the branch's name for its head (`updates: main`); a release tag or its commit (`updates: tags`). Checked with GitHub; docs/plan-entry-updates.md
+             * @description A composed environment's flagged entries (`updates` in the manifest) moved to another commit, by entry id: a full commit on the repository's default branch, or the branch's name for its head (`updates: main`); a release tag or its commit (`updates: tags`); a full commit of any branch (`updates: branches`, which makes a version only its maker and the other environment administrators run, until an administrator makes it the default). Checked with GitHub; docs/plan-entry-updates.md
              */
             entries?: {
                 [key: string]: string;
             };
+        };
+        /**
+         * NewMashUpVersion
+         * @description A version of the mash-up of exactly these registry entries (administrators only): some at a commit of any
+         *     branch their repository has, the rest at the manifest's own.
+         */
+        NewMashUpVersion: {
+            /**
+             * Entries
+             * @description Entries to move, by id: a full commit their repository holds on any branch. Each must be flagged `updates: branches` in the manifest. The version is runnable by its maker and the other environment administrators until an administrator makes it the default. docs/plan-entry-updates.md
+             */
+            entries: {
+                [key: string]: string;
+            };
+            /**
+             * With
+             * @description More entries of the mash-up, at the manifest's commits
+             */
+            with?: string[];
+            /** Note */
+            note?: string | null;
         };
         /**
          * NoTaskAccepted
@@ -4660,6 +4713,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    "create-mash-up-version": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewMashUpVersion"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnvironmentVersion"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not an environment administrator, or environment administration is not configured */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description The entries cannot be composed, or a commit is not one its entry may move to */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableError"];
+                };
+            };
+            /** @description A commit could not be checked with GitHub; nothing was recorded */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Its private repositories cannot be read now; nothing was recorded */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
         };

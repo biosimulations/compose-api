@@ -28,8 +28,9 @@ class NewEnvironmentVersion:
             note (None | str | Unset):
             entries (NewEnvironmentVersionEntries | Unset): A composed environment's flagged entries (`updates` in the
                 manifest) moved to another commit, by entry id: a full commit on the repository's default branch, or the
-                branch's name for its head (`updates: main`); a release tag or its commit (`updates: tags`). Checked with
-                GitHub; docs/plan-entry-updates.md
+                branch's name for its head (`updates: main`); a release tag or its commit (`updates: tags`); a full commit of
+                any branch (`updates: branches`, which makes a version only its maker and the other environment administrators
+                run, until an administrator makes it the default). Checked with GitHub; docs/plan-entry-updates.md
     """
 
     resolved_at: datetime.datetime | None | Unset = UNSET

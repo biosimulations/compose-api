@@ -73,6 +73,7 @@ from compose_api.simulation.models import (
     EnvironmentVersionDetail,
     EnvironmentVersions,
     NewEnvironmentVersion,
+    NewMashUpVersion,
     SimulatorDetail,
     SimulatorSummary,
     SimulatorVersion,
@@ -509,6 +510,9 @@ async def create_environment_version(
     become the default: runs get it once an administrator makes it so (`PUT …/default`). A composed environment's
     version is `resolving` first, while its entries are locked together in a Job of their own; one that does not
     resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md, step 4).
+    `entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default branch's, or a tag's,
+    for `updates: main|tags`; a full commit of any branch for `updates: branches`, which makes a version **runnable
+    only by you and the other environment administrators** until one makes it the default.
 
     An environment administrator makes any version. Anyone else signed in may make a **user version** of a prebuilt
     environment that declares `user_builds`, while the service allows them (`user_image_versions`): an image that
@@ -638,6 +642,48 @@ async def _create_user_version(
         raise _too_many(e) from e
     what = "created" if created else "requested again"
     logger.info(f"{version.label} {what} by {caller.subject}: {proven.repository}@{proven.commit} ({proven.ref})")
+    return version
+
+
+@config.router.post(
+    path="/mash-ups/versions",
+    response_model=EnvironmentVersion,
+    status_code=201,
+    operation_id="create-mash-up-version",
+    tags=["Registry"],
+    summary="Make a version of the mash-up of exactly these entries, some at a commit of any branch",
+    responses={
+        **_ADMIN,
+        422: error("The entries cannot be composed, or a commit is not one its entry may move to", UnprocessableError),
+        502: error("A commit could not be checked with GitHub; nothing was recorded"),
+        503: error("Its private repositories cannot be read now; nothing was recorded"),
+    },
+)
+async def create_mash_up_version(
+    request: NewMashUpVersion, background_tasks: BackgroundTasks, caller: EnvironmentAdmin
+) -> EnvironmentVersion:
+    """The mash-up of exactly `entries` and `with` (named by its set, made if it does not exist), with each of
+    `entries` at its commit. This version is **runnable by you and the other environment administrators** until an
+    administrator makes it the default (`PUT …/default`), whatever the flag of its entries: no run is given it before.
+    A commit of any branch of an entry's repository needs `updates: branches` in the manifest, and a full commit (the
+    name `main` is not taken for it). It is `resolving`, then `building`, then `ready`; it never becomes the default by
+    this call.
+
+    **Administrators only, and why:** the version is built from code no one has reviewed, as root in the privileged
+    build pod. A workspace that installs from the mash-up's entries is built without rebuilding the shared environment
+    (docs/plan-entry-updates.md, "A commit on any branch")."""
+    try:
+        version = await lifecycle.mash_up_version(
+            get_required_database_service(), request, caller.subject, roles_of(caller)
+        )
+    except VersionRequestError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except environment_service.UpstreamCheckError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
+    except SourceCredentialsError as e:
+        raise HTTPException(status_code=503, detail=f"its private repositories cannot be read now: {e}") from e
+    background_tasks.add_task(lifecycle.resolve_and_build, version)
+    logger.info(f"{version.label} created by {caller.subject}, resolving")
     return version
 
 
