@@ -2108,7 +2108,7 @@
           "Registry"
         ],
         "summary": "Make a new version: a composed environment's entries at a date, or a prebuilt one's image by digest",
-        "description": "The new version is `building` until its image is built or pulled, then `ready` (or `failed`). It does not\nbecome the default: runs get it once an administrator makes it so (`PUT \u2026/default`). A composed environment's\nversion is `resolving` first, while its entries are locked together in a Job of their own; one that does not\nresolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md, step 4).\n\nAn environment administrator makes any version. Anyone else signed in may make a **user version** of a prebuilt\nenvironment that declares `user_builds`, while the service allows them (`user_image_versions`): an image that\nenvironment's repository's CI built, as its signed build provenance and its revision label both prove. It is\nrunnable, and visible, by its creator alone (and administrators) until an administrator makes it the default\n(docs/plan-environment-versions.md, \"User versions\").",
+        "description": "The new version is `building` until its image is built or pulled, then `ready` (or `failed`). It does not\nbecome the default: runs get it once an administrator makes it so (`PUT \u2026/default`). A composed environment's\nversion is `resolving` first, while its entries are locked together in a Job of their own; one that does not\nresolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md, step 4).\n`entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default branch's, or a tag's,\nfor `updates: main|tags`; a full commit of any branch for `updates: branches`, which makes a version **runnable\nonly by you and the other environment administrators** until one makes it the default.\n\nAn environment administrator makes any version. Anyone else signed in may make a **user version** of a prebuilt\nenvironment that declares `user_builds`, while the service allows them (`user_image_versions`): an image that\nenvironment's repository's CI built, as its signed build provenance and its revision label both prove. It is\nrunnable, and visible, by its creator alone (and administrators) until an administrator makes it the default\n(docs/plan-environment-versions.md, \"User versions\").",
         "operationId": "create-environment-version",
         "parameters": [
           {
@@ -2213,7 +2213,7 @@
             }
           },
           "502": {
-            "description": "A user version: GitHub, the image registry or Sigstore could not be asked; nothing was recorded",
+            "description": "GitHub, the image registry or Sigstore could not be asked (a user version's provenance, or a moved entry's commit); nothing was recorded",
             "content": {
               "application/json": {
                 "schema": {
@@ -2556,6 +2556,88 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/registry/mash-ups/versions": {
+      "post": {
+        "tags": [
+          "Registry"
+        ],
+        "summary": "Make a version of the mash-up of exactly these entries, some at a commit of any branch",
+        "description": "The mash-up of exactly `entries` and `with` (named by its set, made if it does not exist), with each of\n`entries` at its commit. This version is **runnable by you and the other environment administrators** until an\nadministrator makes it the default (`PUT \u2026/default`), whatever the flag of its entries: no run is given it before.\nA commit of any branch of an entry's repository needs `updates: branches` in the manifest, and a full commit (the\nname `main` is not taken for it). It is `resolving`, then `building`, then `ready`; it never becomes the default by\nthis call.\n\n**Administrators only, and why:** the version is built from code no one has reviewed, as root in the privileged\nbuild pod. A workspace that installs from the mash-up's entries is built without rebuilding the shared environment\n(docs/plan-entry-updates.md, \"A commit on any branch\").",
+        "operationId": "create-mash-up-version",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewMashUpVersion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentVersion"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an environment administrator, or environment administration is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The entries cannot be composed, or a commit is not one its entry may move to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "A commit could not be checked with GitHub; nothing was recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Its private repositories cannot be read now; nothing was recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
                 }
               }
             }
@@ -7992,12 +8074,59 @@
               }
             ],
             "title": "Note"
+          },
+          "entries": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Entries",
+            "description": "A composed environment's flagged entries (`updates` in the manifest) moved to another commit, by entry id: a full commit on the repository's default branch, or the branch's name for its head (`updates: main`); a release tag or its commit (`updates: tags`); a full commit of any branch (`updates: branches`, which makes a version only its maker and the other environment administrators run, until an administrator makes it the default). Checked with GitHub; docs/plan-entry-updates.md"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "title": "NewEnvironmentVersion",
         "description": "What to make a version from. A composed environment (one that lists its registry entries): a date to resolve\nits entries at (default now); a mash-up is an environment of its own, never a version of another. A prebuilt one:\nits image by digest. (Library lists, the shared uv path's `custom` versions, are retired:\ndocs/plan-environment-composition.md, D8.5; versions made that way stay readable.)"
+      },
+      "NewMashUpVersion": {
+        "properties": {
+          "entries": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "minProperties": 1,
+            "title": "Entries",
+            "description": "Entries to move, by id: a full commit their repository holds on any branch. Each must be flagged `updates: branches` in the manifest. The version is runnable by its maker and the other environment administrators until an administrator makes it the default. docs/plan-entry-updates.md"
+          },
+          "with": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "With",
+            "description": "More entries of the mash-up, at the manifest's commits"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "entries"
+        ],
+        "title": "NewMashUpVersion",
+        "description": "A version of the mash-up of exactly these registry entries (administrators only): some at a commit of any\nbranch their repository has, the rest at the manifest's own."
       },
       "NoTaskAccepted": {
         "properties": {

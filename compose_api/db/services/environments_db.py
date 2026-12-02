@@ -117,9 +117,12 @@ class EnvironmentsDatabaseService(ABC):
         """Call the environment something else. Its id, and every reference to it or its versions, are unchanged."""
 
     @abstractmethod
-    async def create_resolving(self, environment: str, kind: str, source: VersionSource) -> EnvironmentVersion:
+    async def create_resolving(
+        self, environment: str, kind: str, source: VersionSource, entries: list[str] | None = None
+    ) -> EnvironmentVersion:
         """A new composed version, `resolving`, as the next number, with no simulator until its lock exists
-        (docs/plan-environment-composition.md, step 4)."""
+        (docs/plan-environment-composition.md, step 4). A mash-up that is new is made with it, with ``entries``, in the
+        same transaction: a request that fails before this leaves no environment behind."""
 
     @abstractmethod
     async def set_resolved(
@@ -241,11 +244,15 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
         return (row[0], row[1]) if row is not None else (None, None)
 
     @staticmethod
-    async def _lock_environment(session: AsyncSession, environment: str, kind: str) -> ORMEnvironment:
+    async def _lock_environment(
+        session: AsyncSession, environment: str, kind: str, entries: list[str] | None = None
+    ) -> ORMEnvironment:
         """One writer at a time per environment, across API processes (released at commit); its row, created if it
-        is new."""
+        is new (a mash-up's with the ``entries`` that are its identity)."""
         await session.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"environment:{environment}"))))
-        new_environment = insert(ORMEnvironment).values(name=environment, kind=kind)
+        new_environment = insert(ORMEnvironment).values(
+            name=environment, kind=kind, **({"entries": sorted(entries)} if entries else {})
+        )
         await session.execute(new_environment.on_conflict_do_nothing(index_elements=["name"]))
         query = select(ORMEnvironment).where(ORMEnvironment.name == environment).with_for_update()
         return (await session.execute(query)).scalar_one()
@@ -354,9 +361,11 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                 raise LookupError(f"no environment {environment!r}")
 
     @override
-    async def create_resolving(self, environment: str, kind: str, source: VersionSource) -> EnvironmentVersion:
+    async def create_resolving(
+        self, environment: str, kind: str, source: VersionSource, entries: list[str] | None = None
+    ) -> EnvironmentVersion:
         async with self.async_session_maker() as session, session.begin():
-            env = await self._lock_environment(session, environment, kind)
+            env = await self._lock_environment(session, environment, kind, entries)
             version = ORMEnvironmentVersion(
                 environment_id=env.id,
                 env=env,

@@ -76,6 +76,7 @@ version's inputs came from:
 | **Custom libraries**, not derived from the registry (`origin = custom`) | unreviewed | **admin only, and only on the privileged builder.** Offering it to users needs an unprivileged builder (rootless Apptainer, or CI); out of scope |
 | **Register a prebuilt image** (replaces the `api.env` PR) | an arbitrary image | **admin** |
 | **Register a user version**: an image the environment's own repository's CI built from a commit on any branch | unreviewed, its provenance proven | **anyone signed in**, for an environment that declares `user_builds`, while `user_image_versions` is on; runnable by its creator alone until an admin makes it the default ([User versions](#user-versions)) |
+| **Build a branch's commit from source**: an entry flagged `updates: branches` moved to any commit of its repository, alone or in a mash-up of exactly some entries ([plan-entry-updates](plan-entry-updates.md), step 1b) | unreviewed code, as root in the privileged build pod | **admin only**; runnable by its maker and the other admins until an admin makes it the default |
 | **Set the default; retire a version** | | **admin**; a user version's creator may retire it |
 
 *Admin* is a new setting, `environment_admin_role`, matched against `principal.roles`; the role must exist in the

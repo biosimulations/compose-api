@@ -184,7 +184,14 @@ for a prebuilt simulator (`?simulator=`), whose classes are not looked up (`vali
 container would otherwise run whatever it is sent, so this is the only check. It also refuses an uploaded HDF5 file
 that pandas would unpickle code from (`registry/uploads.py`), for every image and policy. Adding a simulator to what the service
 runs means a manifest entry that says how it installs, listed in its environment's `entries` (`environments.yaml`;
-`docs/plan-environment-composition.md`). `registry/catalog.yaml` is
+`docs/plan-environment-composition.md`). An entry flagged `updates: main|tags|branches` may have its commit moved without a PR:
+an environment administrator makes a version with `entries: {id: commit}` (`compose-api environments create <env>
+--entry id=<sha|main>`), checked with GitHub by `registry/upstream.py`, recorded as the spec's `moved`
+(`docs/plan-entry-updates.md`); the manifest's commit is the default for new versions. `branches` takes a full
+commit of any branch (not the name `main`), for a version only its maker and the other administrators run until an
+administrator makes it the default, and `POST /registry/mash-ups/versions` (`compose-api environments mash-up`) makes
+the mash-up of exactly some entries so, always restricted that way: admin only, because it builds unreviewed code as
+root. `registry/catalog.yaml` is
 generated (`uv run python -m compose_api.registry.catalog`, read-only against GitHub) and lists every vivarium-collective
 catalog wrapper at `listed`; never hand-edit it — raising an entry means adding it to `manifest.yaml`, which wins.
 

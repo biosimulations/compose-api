@@ -14,7 +14,7 @@ import ssl
 import time
 import uuid
 import zipfile
-from collections.abc import Awaitable, Callable, Coroutine, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping, Sequence
 from contextlib import suppress
 from http import HTTPStatus
 from pathlib import Path
@@ -34,6 +34,7 @@ from compose_api_client.api.registry import (
     build_environment,
     build_simulator,
     create_environment_version,
+    create_mash_up_version,
     export_environment_version,
     get_environment_headers,
     get_environment_images,
@@ -173,6 +174,9 @@ from compose_api_client.models import (
     KnownProblemMark,
     ListSimulationsStatusType0,
     NewEnvironmentVersion,
+    NewEnvironmentVersionEntries,
+    NewMashUpVersion,
+    NewMashUpVersionEntries,
     ProjectInfo,
     RegisteredSimulators,
     RunEvent,
@@ -720,17 +724,38 @@ class ComposeSession:
         resolved_at: datetime.datetime | None = None,
         image: str | None = None,
         note: str | None = None,
+        entries: Mapping[str, str] | None = None,
     ) -> EnvironmentVersion:
         """A new version (or the existing one with the same definition): a shared environment resolved at
-        ``resolved_at`` (default now), or a prebuilt one's ``image`` by digest. Its image is built in the background;
-        it does not become the default. Needs the environment administrator role."""
+        ``resolved_at`` (default now), or a prebuilt one's ``image`` by digest; ``entries`` moves flagged entries to
+        other commits (docs/plan-entry-updates.md). Its image is built in the background; it does not become the
+        default. Needs the environment administrator role."""
         op = Operation("POST", f"/registry/environments/{name}/versions", replayable=False)
         body = NewEnvironmentVersion(
             resolved_at=resolved_at if resolved_at is not None else UNSET,
             image=image if image is not None else UNSET,
             note=note if note is not None else UNSET,
+            entries=NewEnvironmentVersionEntries.from_dict(dict(entries)) if entries else UNSET,
         )
         r, _ = self._send(op, lambda c: create_environment_version.sync_detailed(name, client=c, body=body))
+        return _parsed(r, EnvironmentVersion, op=op)
+
+    def create_mash_up_version(
+        self, entries: Mapping[str, str], *, with_entries: Sequence[str] = (), note: str | None = None
+    ) -> EnvironmentVersion:
+        """A new version of the mash-up of exactly ``entries`` and ``with_entries`` (made if it does not exist):
+        ``entries`` each at a commit of any branch its repository holds (flagged `updates: branches`);
+        ``with_entries`` at the manifest's commits. Runnable by its maker and the other environment administrators
+        until an administrator makes it the default, whatever the flags. Built in the background; never the default.
+        Needs the environment administrator role: it is built from unreviewed code, as root
+        (docs/plan-entry-updates.md)."""
+        op = Operation("POST", "/registry/mash-ups/versions", replayable=False)
+        body = NewMashUpVersion(
+            entries=NewMashUpVersionEntries.from_dict(dict(entries)),
+            with_=list(with_entries) if with_entries else UNSET,
+            note=note if note is not None else UNSET,
+        )
+        r, _ = self._send(op, lambda c: create_mash_up_version.sync_detailed(client=c, body=body))
         return _parsed(r, EnvironmentVersion, op=op)
 
     def set_environment_default(self, name: str, number: int) -> EnvironmentVersion:
@@ -1708,17 +1733,38 @@ class AsyncComposeSession:
         resolved_at: datetime.datetime | None = None,
         image: str | None = None,
         note: str | None = None,
+        entries: Mapping[str, str] | None = None,
     ) -> EnvironmentVersion:
         """A new version (or the existing one with the same definition): a shared environment resolved at
-        ``resolved_at`` (default now), or a prebuilt one's ``image`` by digest. Its image is built in the background;
-        it does not become the default. Needs the environment administrator role."""
+        ``resolved_at`` (default now), or a prebuilt one's ``image`` by digest; ``entries`` moves flagged entries to
+        other commits (docs/plan-entry-updates.md). Its image is built in the background; it does not become the
+        default. Needs the environment administrator role."""
         op = Operation("POST", f"/registry/environments/{name}/versions", replayable=False)
         body = NewEnvironmentVersion(
             resolved_at=resolved_at if resolved_at is not None else UNSET,
             image=image if image is not None else UNSET,
             note=note if note is not None else UNSET,
+            entries=NewEnvironmentVersionEntries.from_dict(dict(entries)) if entries else UNSET,
         )
         r, _ = await self._send(op, lambda c: create_environment_version.asyncio_detailed(name, client=c, body=body))
+        return _parsed(r, EnvironmentVersion, op=op)
+
+    async def create_mash_up_version(
+        self, entries: Mapping[str, str], *, with_entries: Sequence[str] = (), note: str | None = None
+    ) -> EnvironmentVersion:
+        """A new version of the mash-up of exactly ``entries`` and ``with_entries`` (made if it does not exist):
+        ``entries`` each at a commit of any branch its repository holds (flagged `updates: branches`);
+        ``with_entries`` at the manifest's commits. Runnable by its maker and the other environment administrators
+        until an administrator makes it the default, whatever the flags. Built in the background; never the default.
+        Needs the environment administrator role: it is built from unreviewed code, as root
+        (docs/plan-entry-updates.md)."""
+        op = Operation("POST", "/registry/mash-ups/versions", replayable=False)
+        body = NewMashUpVersion(
+            entries=NewMashUpVersionEntries.from_dict(dict(entries)),
+            with_=list(with_entries) if with_entries else UNSET,
+            note=note if note is not None else UNSET,
+        )
+        r, _ = await self._send(op, lambda c: create_mash_up_version.asyncio_detailed(client=c, body=body))
         return _parsed(r, EnvironmentVersion, op=op)
 
     async def set_environment_default(self, name: str, number: int) -> EnvironmentVersion:

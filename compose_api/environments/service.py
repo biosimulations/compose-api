@@ -10,9 +10,10 @@ from typing import Any
 from compose_api.db.database_service import DatabaseService
 from compose_api.db.services.environments_db import VersionSource
 from compose_api.environments import pixi, source_credentials, uv_export
+from compose_api.registry import upstream
 from compose_api.registry.access import entry_roles
 from compose_api.registry.environments import EnvironmentSpec, load_environments, spec_problems
-from compose_api.registry.manifest import load_manifest
+from compose_api.registry.manifest import Manifest, load_manifest
 from compose_api.simulation import builds
 from compose_api.simulation.models import (
     EnvironmentExport,
@@ -33,6 +34,10 @@ class VersionRequestError(ValueError):
     """The request cannot make a version of this environment (a 422)."""
 
 
+class UpstreamCheckError(RuntimeError):
+    """A moved entry's commit could not be checked with GitHub (a 502)."""
+
+
 def environment_spec(name: str) -> EnvironmentSpec | None:
     """An environment the service knows (``environments.yaml``), whether or not this deployment pins an image."""
     return next((e for e in load_environments().environments if e.name == name), None)
@@ -45,7 +50,7 @@ def check_prebuilt(environment: EnvironmentSpec, request: NewEnvironmentVersion)
         raise VersionRequestError(f"{environment.name} is composed: its versions are made by create_composed")
     if environment.kind != "prebuilt":
         raise VersionRequestError(f"{environment.name} lists no entries to compose a version from")
-    if request.resolved_at is not None:
+    if request.resolved_at is not None or request.entries:
         raise VersionRequestError(f"{environment.name} is prebuilt: a version is an image, given by digest")
     if request.image is None or not _DIGEST.match(request.image):
         raise VersionRequestError("a prebuilt version needs its image by digest: <repository>@sha256:<64 hex>")
@@ -82,6 +87,46 @@ async def create(
     )
 
 
+async def _moved(
+    environment: EnvironmentSpec, manifest: Manifest, requested: dict[str, str]
+) -> tuple[Manifest, dict[str, dict[str, Any]]]:
+    """The manifest with the requested entries at their new commits, and what moved (docs/plan-entry-updates.md,
+    E2, E3): only an entry of this environment that the manifest flags with `updates`, only to a commit GitHub says
+    that flag allows. A commit equal to the manifest's moves nothing. A move to a commit of any branch (`updates:
+    branches`) is recorded with `branch: true`."""
+    by_id = {e.id: e for e in manifest.entries}
+    moved: dict[str, dict[str, Any]] = {}
+    for entry_id, ref in sorted(requested.items()):
+        entry = by_id.get(entry_id)
+        if entry is None or entry_id not in environment.entries:
+            raise VersionRequestError(f"{environment.name} has no entry {entry_id!r}")
+        if entry.updates is None or entry.install is None or entry.install.git is None:
+            raise VersionRequestError(
+                f"{entry_id!r} has no `updates` in the manifest: its commit moves by a pull request to manifest.yaml"
+            )
+        client = None
+        if entry.access_role is not None:  # GitHub answers for a private repository to the service's own credential
+            token = await source_credentials.token_for([
+                source_credentials.PrivateSource(entry.install.git, entry.install.commit or "")
+            ])
+            client = upstream.github_client(token)
+        try:
+            commit = await upstream.allowed_commit(entry.install.git, ref, entry.updates, client)
+        except upstream.CommitRefusedError as e:
+            raise VersionRequestError(f"{entry_id}: {e}") from e
+        except upstream.UpstreamUnavailableError as e:
+            raise UpstreamCheckError(f"{entry_id}: {e}") from e
+        if commit != entry.install.commit:
+            moved[entry_id] = {
+                "from": entry.install.commit or "",
+                "to": commit,
+                **({"branch": True} if entry.updates == "branches" else {}),
+            }
+    if not moved:
+        return manifest, moved
+    return Manifest(entries=[e.at_commit(moved[e.id]["to"]) if e.id in moved else e for e in manifest.entries]), moved
+
+
 def is_composed(environment: EnvironmentSpec) -> bool:
     """Whether the environment is composed from registry entries (docs/plan-environment-composition.md): its versions
     are pixi locks, resolved in the background, run by compose-api's runner."""
@@ -95,10 +140,16 @@ async def create_composed(
     created_by: str | None,
     *,
     bundled: bool = True,
+    restrict_to_maker: bool = False,
 ) -> EnvironmentVersion:
     """A new composed version, `resolving`: the environment's entries composed at a date. Nothing is locked here
     (``resolve_composed`` does, in the background); the request is checked. A mash-up (``bundled=False``) is in no
-    entry's bundle."""
+    entry's bundle, and is made with its first version if it is new.
+
+    The version is `restricted_to` ``created_by`` when ``restrict_to_maker`` says so, and always when an entry moved to
+    a commit of any branch (`updates: branches`): then only they and the environment administrators run it, until an
+    administrator makes it the default. A restricted version with no maker would be one anyone may run, so it is
+    refused (`VersionRequestError`), not made."""
     if request.image is not None:
         raise VersionRequestError(
             f"{environment.name} is composed from its registry entries: give a date, not an image"
@@ -110,10 +161,17 @@ async def create_composed(
     problems = spec_problems(environment, manifest, bundled=bundled)
     if problems:
         raise VersionRequestError("; ".join(problems))
+    manifest, moved = await _moved(environment, manifest, request.entries)
+    restricted = restrict_to_maker or any(m.get("branch") for m in moved.values())
+    if restricted and created_by is None:
+        raise VersionRequestError("a version that only its maker and the administrators run needs a maker: sign in")
     resolved_at = request.resolved_at or datetime.datetime.now(datetime.UTC)
     spec = pixi.ComposedSpec.of(environment, manifest, composition, resolved_at)
     recorded = {
         **spec.as_json(),
+        # each entry moved off its manifest commit, `{id: {"from": ..., "to": ...}}` (docs/plan-entry-updates.md, E6),
+        # with `"branch": true` for a commit of any branch
+        **({"moved": moved} if moved else {}),
         "pixi_toml": pixi.pixi_toml(spec),
         "pixi_image": composition.pixi_image,
         "runner": pixi.runner_source(),  # what it is built and rebuilt with, whatever compose-api's runner becomes
@@ -131,8 +189,17 @@ async def create_composed(
         created_by=created_by,
         note=request.note,
         runtime_contract=pixi.RUNTIME_CONTRACT,
+        # a commit of a branch went through no default branch's review or release: only whoever made the version, and
+        # the administrators, run it until an administrator makes it the default (docs/plan-environment-versions.md,
+        # "User versions")
+        restricted_to=created_by if restricted else None,
     )
-    return await database_service.get_environments_db().create_resolving(environment.name, environment.kind, source)
+    return await database_service.get_environments_db().create_resolving(
+        environment.name,
+        environment.kind,
+        source,
+        entries=environment.entries if environment.kind == "mash-up" else None,
+    )
 
 
 async def resolve_composed(

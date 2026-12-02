@@ -18,10 +18,17 @@ from compose_api.environments import compliance_runs
 from compose_api.environments import service as environment_service
 from compose_api.environments.contents import inspect_prebuilt_version, inspect_shared_version, record_contents
 from compose_api.environments.source_credentials import SourceCredentialsError
+from compose_api.registry.access import usable
 from compose_api.registry.environments import EnvironmentSpec, load_environments
-from compose_api.registry.manifest import HPC_MINIMUM_LEVEL, Manifest
+from compose_api.registry.manifest import HPC_MINIMUM_LEVEL, Manifest, load_manifest
 from compose_api.simulation import handlers
-from compose_api.simulation.models import EnvironmentVersion, NewEnvironmentVersion, SimulatorVersion, VersionState
+from compose_api.simulation.models import (
+    EnvironmentVersion,
+    NewEnvironmentVersion,
+    NewMashUpVersion,
+    SimulatorVersion,
+    VersionState,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +192,30 @@ async def _builds_under_way(database_service: DatabaseService) -> int:
             versions = await environments_db.list_versions(record.name)
             count += sum(1 for v in versions if v.state in _UNDER_WAY)
     return count
+
+
+async def mash_up_version(
+    database_service: DatabaseService, request: NewMashUpVersion, created_by: str, roles: frozenset[str]
+) -> EnvironmentVersion:
+    """A new version of the mash-up of exactly the entries ``request`` names, resolving: some entries at commits of any
+    branch they allow (`updates: branches`). The version is always restricted to its maker (and the administrators),
+    whatever the flag, because a mash-up with no default is given to the next run that needs its entries
+    (``mash_up_for``) and this one is built from what the administrator gave. It is never made the default here. The
+    mash-up is made with this version, so a request that is refused leaves nothing behind. The entries are those
+    ``roles`` may use. `environment_service.VersionRequestError` when they cannot be composed, or a commit is refused;
+    its lock and build are the caller's to start (``resolve_and_build``)."""
+    entries = set(request.entries) | set(request.with_entries)
+    problems = composable(entries, usable(load_manifest(), roles))
+    if problems:
+        raise environment_service.VersionRequestError("; ".join(problems))
+    return await environment_service.create_composed(
+        database_service,
+        _mash_up_spec(mash_up_name(entries), entries),
+        NewEnvironmentVersion(entries=request.entries, note=request.note),
+        created_by,
+        bundled=False,
+        restrict_to_maker=True,
+    )
 
 
 async def mash_up_for(

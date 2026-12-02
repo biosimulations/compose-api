@@ -326,6 +326,34 @@ class NewEnvironmentVersion(BaseModel):
     resolved_at: datetime.datetime | None = None
     image: str | None = None
     note: str | None = None
+    entries: dict[str, str] = Field(
+        default_factory=dict,
+        description="A composed environment's flagged entries (`updates` in the manifest) moved to another commit, by"
+        " entry id: a full commit on the repository's default branch, or the branch's name for its head (`updates:"
+        " main`); a release tag or its commit (`updates: tags`); a full commit of any branch (`updates: branches`,"
+        " which makes a version only its maker and the other environment administrators run, until an administrator"
+        " makes it the default). Checked with GitHub; docs/plan-entry-updates.md",
+    )
+
+
+class NewMashUpVersion(BaseModel):
+    """A version of the mash-up of exactly these registry entries (administrators only): some at a commit of any
+    branch their repository has, the rest at the manifest's own."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    entries: dict[str, str] = Field(
+        min_length=1,
+        description="Entries to move, by id: a full commit their repository holds on any branch. Each must be flagged"
+        " `updates: branches` in the manifest. The version is runnable by its maker and the other environment"
+        " administrators until an administrator makes it the default. docs/plan-entry-updates.md",
+    )
+    with_entries: list[str] = Field(
+        default_factory=list,
+        alias="with",
+        description="More entries of the mash-up, at the manifest's commits",
+    )
+    note: str | None = None
 
 
 class ComplianceCase(BaseModel):

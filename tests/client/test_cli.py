@@ -762,3 +762,59 @@ def test_simulations_visibility_and_the_run_commands_visibility_option(
     assert invoke("biomodels", "run", "BIOMD0000000012", "--visibility", "public").exit_code == 0
     assert seen[-1].url.params["visibility"] == "public"
     assert invoke("biomodels", "run", "BIOMD0000000012", "--visibility", "hidden").exit_code == 2
+
+
+def test_environments_create_moves_flagged_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """docs/plan-entry-updates.md: `--entry id=ref` moves a flagged entry; the service checks the commit."""
+    seen: list[httpx.Request] = []
+    version = {
+        "database_id": 9, "environment_id": 1, "environment": "mash-05956395cf", "number": 3, "state": "resolving",
+        "simulator_id": None,
+    }  # fmt: skip
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json=version)
+
+    monkeypatch.setattr(
+        cli_module, "make_session", lambda s: ComposeSession(s.url, transport=httpx.MockTransport(answer))
+    )
+    r = invoke("environments", "create", "mash-05956395cf", "--entry", "viva-pde-particle=main", "--note", "#69")
+    assert r.exit_code == 0, r.output
+    assert json.loads(seen[-1].content) == {"note": "#69", "entries": {"viva-pde-particle": "main"}}
+    assert invoke("environments", "create", "mash-05956395cf", "--entry", "viva-pde-particle").exit_code != 0
+    twice = ("--entry", "a=main", "--entry", "a=" + "b" * 40)
+    assert invoke("environments", "create", "mash-05956395cf", *twice).exit_code != 0
+    assert len(seen) == 1  # neither bad form reached the service
+
+
+def test_environments_mash_up_sends_the_entries_to_move_and_the_ones_that_join(monkeypatch: pytest.MonkeyPatch) -> None:
+    """docs/plan-entry-updates.md, "A commit on any branch": `--entry id=<commit>` moves an entry, `--with id` adds
+    one at the manifest's commit; the service checks both."""
+    seen: list[httpx.Request] = []
+    version = {
+        "database_id": 9, "environment_id": 1, "environment": "mash-05956395cf", "number": 1, "state": "resolving",
+        "simulator_id": None, "restricted_to": "auth0|ops",
+    }  # fmt: skip
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json=version)
+
+    monkeypatch.setattr(
+        cli_module, "make_session", lambda s: ComposeSession(s.url, transport=httpx.MockTransport(answer))
+    )
+    commit = "a" * 40
+    r = invoke(
+        "environments", "mash-up", "--entry", f"pbsim-common={commit}", "--with", "libvcell", "--note", "a branch"
+    )
+    assert r.exit_code == 0, r.output
+    assert seen[-1].url.path == "/registry/mash-ups/versions"
+    assert json.loads(seen[-1].content) == {
+        "entries": {"pbsim-common": commit},
+        "with": ["libvcell"],
+        "note": "a branch",
+    }
+    assert invoke("environments", "mash-up", "--with", "libvcell").exit_code != 0  # nothing to move
+    assert invoke("environments", "mash-up", "--entry", "pbsim-common").exit_code != 0
+    assert len(seen) == 1  # neither bad form reached the service
