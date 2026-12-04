@@ -16,13 +16,28 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic import ValidationError
 
 from compose_api.authentication import JWT_LEEWAY_SECONDS, AuthenticationError, JwksCache
-from compose_api.config import Settings
+from compose_api.config import Settings, get_settings, override_settings
+from compose_api.dependencies import (
+    get_data_service,
+    get_database_service,
+    get_deployment_id,
+    get_job_monitor,
+    get_postgres_engine,
+    get_simulation_service,
+    get_submission_worker,
+    set_data_service,
+    set_deployment_id,
+    set_simulation_service,
+    shutdown_standalone,
+)
 from compose_api.environments.builder_tokens import (
     GITHUB_ACTIONS_ISSUER,
     GITHUB_ACTIONS_JWKS,
     BuilderRepository,
     BuilderTokenVerifier,
     RunWord,
+    aclose_builder_verifiers,
+    get_builder_verifier,
 )
 from tests.fixtures.auth_fixtures import FakeAuth0
 
@@ -289,3 +304,48 @@ def test_builder_settings_without_the_repository_fail_at_startup(name: str, valu
     """Rather than leave builder versions off without a word when it is the repository's name that is missing."""
     with pytest.raises(ValidationError, match=f"{name.upper()} given without BUILDER_REPOSITORY"):
         Settings(**dict[str, Any]({name: value}))
+
+
+@pytest.mark.asyncio
+async def test_the_service_keeps_one_verifier_per_configured_repository_until_closed() -> None:
+    """`get_builder_verifier` reads the settings at use: none without a builder repository, else one verifier per
+    repository, so its keys are fetched once for every request; `aclose_builder_verifiers` closes and drops each."""
+    assert get_builder_verifier() is None  # the default settings: no builder versions
+    try:
+        with override_settings(**WHOLE):
+            verifier = get_builder_verifier()
+            assert verifier is not None and verifier.repository == BuilderRepository.of(get_settings())
+            assert get_builder_verifier() is verifier
+        with override_settings(**{**WHOLE, "builder_audience": "https://other.example.org/"}):
+            other = get_builder_verifier()
+            assert other is not None and other is not verifier
+            assert other.repository.audience_of("fetch") == "https://other.example.org/builder/fetch"
+        await aclose_builder_verifiers()
+        assert verifier._jwks._client.is_closed and other._jwks._client.is_closed
+        with override_settings(**WHOLE):
+            anew = get_builder_verifier()
+            assert anew is not None and anew is not verifier and not anew._jwks._client.is_closed
+    finally:
+        await aclose_builder_verifiers()
+
+
+@pytest.mark.asyncio
+async def test_the_services_shutdown_closes_the_builder_verifiers() -> None:
+    """`shutdown_standalone`, the service's shutdown, closes them as it does the sign-in verifiers."""
+    # nothing else of the service is up in this test, so shutdown has only the verifiers to close; it also clears
+    # these three, which are put back for the tests after this one
+    assert get_postgres_engine() is None and get_database_service() is None
+    assert get_submission_worker() is None and get_job_monitor() is None
+    deployment_id, simulation_service, data_service = get_deployment_id(), get_simulation_service(), get_data_service()
+    with override_settings(**WHOLE):
+        verifier = get_builder_verifier()
+    assert verifier is not None
+    try:
+        await shutdown_standalone()
+        closed = verifier._jwks._client.is_closed  # read before the clean-up below, which would close it too
+    finally:
+        set_deployment_id(deployment_id)
+        set_simulation_service(simulation_service)
+        set_data_service(data_service)
+        await aclose_builder_verifiers()
+    assert closed

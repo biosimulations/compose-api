@@ -160,6 +160,15 @@ class EnvironmentsDatabaseService(ABC):
         """The files kept for the version, by format ({} when none)."""
 
     @abstractmethod
+    async def set_builder_run(self, version_id: int, run: dict[str, Any]) -> None:
+        """Keep the builder workflow's run a builder version was dispatched to, as its spec's `builder`
+        (docs/plan-builder-versions.md, B4, B5)."""
+
+    @abstractmethod
+    async def builder_version_of_run(self, run_id: str) -> EnvironmentVersion | None:
+        """The version dispatched to the builder workflow's run ``run_id``, in whatever state it is."""
+
+    @abstractmethod
     async def set_state(self, version_id: int, state: VersionState) -> None: ...
 
     @abstractmethod
@@ -459,6 +468,25 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
         async with self.async_session_maker() as session:
             version = await session.get(ORMEnvironmentVersion, version_id)
             return dict(version.exports or {}) if version is not None else {}
+
+    @override
+    async def set_builder_run(self, version_id: int, run: dict[str, Any]) -> None:
+        async with self.async_session_maker() as session, session.begin():
+            version = await session.get(ORMEnvironmentVersion, version_id)
+            if version is None:
+                raise LookupError(f"no environment version {version_id}")
+            version.spec = {**(version.spec or {}), "builder": run}
+
+    @override
+    async def builder_version_of_run(self, run_id: str) -> EnvironmentVersion | None:
+        async with self.async_session_maker() as session:
+            query = select(ORMEnvironmentVersion).where(
+                ORMEnvironmentVersion.spec["builder"]["run_id"].astext == run_id
+            )
+            # one at most: a run is dispatched for one version, so two holding its id is a fault, raised, never an
+            # answer the database's row order picks
+            version = (await session.execute(query)).unique().scalar_one_or_none()
+            return version.to_environment_version() if version is not None else None
 
     @override
     async def set_state(self, version_id: int, state: VersionState) -> None:

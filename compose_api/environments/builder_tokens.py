@@ -16,7 +16,7 @@ import httpx
 import jwt
 
 from compose_api.authentication import ALLOWED_ALGORITHMS, JWT_LEEWAY_SECONDS, AuthenticationError, JwksCache
-from compose_api.config import Settings
+from compose_api.config import Settings, get_settings
 
 GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com"
 GITHUB_ACTIONS_JWKS = f"{GITHUB_ACTIONS_ISSUER}/.well-known/jwks"
@@ -155,3 +155,26 @@ class BuilderTokenVerifier:
             raise AuthenticationError("missing_claim") from None
         except jwt.PyJWTError:
             raise AuthenticationError("invalid_token") from None
+
+
+_verifiers: dict[BuilderRepository, BuilderTokenVerifier] = {}
+
+
+def get_builder_verifier() -> BuilderTokenVerifier | None:
+    """The verifier for the configured builder repository, or None when there is none (no builder versions). One per
+    repository, resolved at use, so `override_settings` takes effect as it does for the Auth0 verifier."""
+    repository = BuilderRepository.of(get_settings())
+    if repository is None:
+        return None
+    verifier = _verifiers.get(repository)
+    if verifier is None:
+        verifier = _verifiers[repository] = BuilderTokenVerifier(repository)
+    return verifier
+
+
+async def aclose_builder_verifiers() -> None:
+    """Close the HTTP client behind each builder verifier this process made, then drop them (at shutdown)."""
+    verifiers = list(_verifiers.values())
+    _verifiers.clear()
+    for verifier in verifiers:
+        await verifier.aclose()

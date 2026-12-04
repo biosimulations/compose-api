@@ -12,6 +12,7 @@ from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService, DatabaseServiceSQL
 from compose_api.db.db_utils import create_db
 from compose_api.db.deployment import ensure_deployment_id
+from compose_api.environments.builder_tokens import aclose_builder_verifiers
 from compose_api.log_config import setup_logging
 from compose_api.observability.ingest import EventIngester
 from compose_api.simulation.data_service import DataService, DataServiceHpc
@@ -258,6 +259,7 @@ async def shutdown_standalone() -> None:
         set_job_monitor(None)
 
     await aclose_verifiers()
+    await aclose_builder_verifiers()
 
 
 def verify_service(service: DatabaseService | DataService | SimulationService | None) -> None:
