@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -215,6 +216,20 @@ class Settings(BaseSettings):
     environment_builder_role: str = ""
     # How many of one caller's user versions may be building at once: each is an image to pull and convert
     user_versions_building_max: Annotated[int, Field(gt=0)] = 2
+    # The builder repository (docs/plan-builder-versions.md, B3, B5): a builder version is built by its workflow on
+    # GitHub's runners, and the service takes only its trusted jobs' word, by their GitHub Actions OIDC tokens: from
+    # this repository and owner, by id (so a repository that later takes the name is not it), from `builder_workflow`
+    # (directly under .github/workflows/, as GitHub requires) at main, at a commit an administrator approved
+    # (`builder_workflow_shas`, full SHAs, comma-separated), addressed to `builder_audience` (this service's URL) plus
+    # the endpoint. Tokens name the repository as GitHub spells it, so `builder_repository` must match it, case too;
+    # after a rename or a transfer (a new owner id) these settings change with it, or every token is refused. Empty:
+    # no builder versions.
+    builder_repository: str = ""  # owner/name
+    builder_repository_id: str = ""
+    builder_repository_owner_id: str = ""
+    builder_workflow: str = ".github/workflows/build.yml"
+    builder_workflow_shas: str = ""
+    builder_audience: str = ""
 
     # The static web UI build served at /ui (webapp/, `npm run generate`). Absent: the API runs without a UI.
     webapp_dist_dir: str = f"{REPO_ROOT}/webapp/.output/public"
@@ -229,6 +244,36 @@ class Settings(BaseSettings):
             raise ValueError("MAX_LONG_RUN_INTERVAL_TIME must not be below MAX_INTERVAL_TIME")
         if self.slurm_max_time_limit_minutes < self.slurm_time_limit_minutes:
             raise ValueError("SLURM_MAX_TIME_LIMIT_MINUTES must not be below SLURM_TIME_LIMIT_MINUTES")
+        return self
+
+    @model_validator(mode="after")
+    def _builder_repository_is_whole(self) -> Self:
+        # Fails at startup rather than taking a word it cannot check: a builder repository with no id, no approved
+        # workflow commit or no audience would match any run, or none; and rather than leave builder versions off
+        # without a word when the repository's name is what is missing (or misspelled).
+        others = ("builder_repository_id", "builder_repository_owner_id", "builder_workflow_shas", "builder_audience")
+        if not self.builder_repository:
+            given = [
+                name.upper()
+                for name in (*others, "builder_workflow")
+                if getattr(self, name) != type(self).model_fields[name].default
+            ]
+            if given:
+                raise ValueError(f"{', '.join(given)} given without BUILDER_REPOSITORY")
+            return self
+        missing = [name.upper() for name in others if not str(getattr(self, name)).strip()]
+        if missing:
+            raise ValueError(f"BUILDER_REPOSITORY is set, so {', '.join(missing)} must be too")
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", self.builder_repository, flags=re.ASCII):
+            raise ValueError("BUILDER_REPOSITORY is owner/name")
+        if not re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", self.builder_workflow, flags=re.ASCII):
+            raise ValueError("BUILDER_WORKFLOW is a workflow file's path, .github/workflows/<name>.yml")
+        if not all(
+            re.fullmatch("[1-9][0-9]*", i) for i in (self.builder_repository_id, self.builder_repository_owner_id)
+        ):
+            raise ValueError("BUILDER_REPOSITORY_ID and BUILDER_REPOSITORY_OWNER_ID are GitHub's numeric ids")
+        if not all(re.fullmatch(r"[0-9a-f]{40}", sha.strip()) for sha in self.builder_workflow_shas.split(",")):
+            raise ValueError("BUILDER_WORKFLOW_SHAS are full commit SHAs, comma-separated")
         return self
 
     @field_validator("admin_role", "environment_admin_role", "environment_builder_role", "suite_curator_role")
