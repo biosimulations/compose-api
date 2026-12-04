@@ -1,0 +1,129 @@
+# Builder versions: a vetted user's own commit, built on GitHub's runners, run on HPC
+
+**Status (2026-12-03): proposed, for review before any code.** Asked for by Alex on 2026-12-03 so that
+vivarium-workbench's "Commit and build" then "Run remotely" works for every workspace this service lists, not only the
+ones that ship their own image. It amends [strategy.md](strategy.md) decision 3 and [goals.md](goals.md) G6 (both in
+the same PR as this document). One PR per step, each merged with a merge commit; deploying is a release, as usual.
+Nothing is on until a release names the builder role.
+
+| Step | What | State |
+|---|---|---|
+| 0 | This document, and the amendments to strategy decision 3 and goals G6 | in review |
+| 1 | The builder role, which also gates draft #611's user versions; a commit checked against a branch of the entry's own repository | — |
+| 2 | The builder repository and its workflow; dispatch, the run's report, the version recorded and pulled | — |
+| 3 | Private entries: a private builder repository | — |
+| 4 | Listed catalog entries, if admitted (open question 4); caps and clean-up | — |
+| 5 | The user's page on the docs site ("Building your own commits"), with the release that turns it on | — |
+
+## Context
+
+- **Coverage today.** The registry lists 56 entries a workspace can be: the 15 `tested` components of
+  `registry/manifest.yaml` (which has 25 entries: those, 9 libraries and the core) and the 41 entries of
+  `registry/catalog.yaml` that the manifest does not also hold (48 listed). A version at a commit nobody reviewed exists
+  only for an administrator (draft #612, built in the privileged pod), or for a prebuilt environment whose own
+  repository's CI builds and attests an image (draft #611, "user versions"; viva-biogears declares it). Every other
+  workspace has no route.
+- **The privileged build cannot take unreviewed code.** A composed build runs `apptainer build` as root in a privileged
+  init container, and its read-back runs there too ([plan-environment-versions](plan-environment-versions.md),
+  Authorization: "Offering it to users needs an unprivileged builder (rootless Apptainer, or CI)").
+- **Locking and reading back run package code too**, unprivileged but in the cluster: locking reads metadata, "which can
+  run their build code" (`simulation/build_k8s.py` `lock_script`; [registry-onboarding](registry-onboarding.md),
+  "Install-time code"). On 2026-12-03 `pixi lock` in the pinned pixi image ran the `setup.py` of a git source with
+  dynamic metadata. `export_uv` locks again (a uv Job), and `contents.inspect_prebuilt_version` imports the image's
+  modules.
+- **The cluster runs Singularity/Apptainer, not Docker.** Apptainer's supported unprivileged build (`--fakeroot`) needs
+  user namespaces, which the cluster is not known to offer (not checked); assembling an image outside Apptainer's build
+  would be a workaround.
+
+## Decisions (proposed)
+
+| | Decision | Why |
+|---|---|---|
+| B1 | **A builder role.** A new setting, `environment_builder_role`, beside `environment_admin_role`, matched against `principal.roles`; the role must exist in the Auth0 tenant (auth0-pulumi). `GET /auth/me` reports `environments:build-own` to its holders and to environment administrators. Empty, the default, turns building off for everyone. It replaces draft #611's "anyone signed in" for user versions too | the boundary stays access control (G6), now over **people** as well as code: an administrator grants the role to people they vouch for |
+| B2 | **What a builder may build:** a registry entry (`tested`; `listed` only if step 4 admits it) at a full commit on a branch of **the entry's own repository**, alone or with the entries its composites need. The branch is looked up (`GET /repos/{repo}/branches/{name}`, a name with `:` refused), and the commit must be that branch's head or behind it (`compare/{head}...{commit}`). For a private entry the builder must hold its access role, as its runs must; administrators too (no bypass, [plan-private-repo-usage](plan-private-repo-usage.md) decision 1). The manifest's `updates` flag is not required | a fork's branch never passes. The flag says which entries may move in versions everyone runs ([plan-entry-updates](plan-entry-updates.md) E2); a builder version runs for its creator and administrators only (B6) |
+| B3 | **Every step that runs the builder's code before a run happens on GitHub-hosted runners, in a builder repository of its own**: never in this service's cluster, and never in this repository ([Where a builder's code runs](#where-a-builders-code-runs-and-why)) | a runner is a disposable machine outside the cluster's network. A separate repository, because in this one a job with `permissions: {}` can still write the Actions cache that the release workflow restores (`.github/actions/setup-python-env`), and a GitHub App's `actions: write` cannot be limited to one workflow |
+| B4 | **A builder version is recorded by its image's digest**, as a prebuilt one is: definition `Bootstrap: docker` / `From: <image>@sha256:…` (`simulation/prebuilt.py`), pulled by the existing unprivileged pull (`prebuilt_image_of`). **The digest is its identity.** It keeps runtime contract 2 (its image carries this service's runner, as a composed image does), its entries in `spec["entries"]` and the `pixi.toml` this service rendered in `spec["pixi_toml"]`, so access roles and compliance cases apply as for any composed version, and its pixi export serves that toml with the claimed lock. Its commits, the workflow run and the uploaded read-back go under `spec["builder"]`; its lock goes in the lock columns, marked as the builder's claim, and is never matched by `find_by_lock`. **A version whose reported image is already a version of the environment fails**, with a reason that names no other version (one environment holds an image once, `environment_tables.py`) | the run's report binds the digest and nothing else: the lock comes from the same untrusted job as the image. So a builder cannot claim an administrator's lock, a second registrant is not handed the first one's version, and a hidden version stays hidden |
+| B4a | **A builder version is never built in the cluster.** If its pull fails, it fails, with the reason. Today any pull failure falls back to a build (`simulation/handlers.py` `_download_or_build_container`: the Kubernetes build, the SLURM build, or joining one under way); the refusal comes before all three. Its uv export and read-back are the workflow's (B3), not the cluster's Jobs | the privileged builder, and the cluster, must never run a builder's code before a run |
+| B5 | **The proof is the run's own report.** Only the workflow's two trusted jobs, fetch and publish, may request a GitHub OIDC token (`id-token: write`); the build job cannot. Publish sends the digest with its token, and the service checks the token's issuer, audience (one per endpoint), `repository_id` and `repository_owner_id`, workflow file at `refs/heads/main`, `event_name` (`workflow_dispatch`), and `run_id` and `run_attempt` against the run it dispatched: the dispatch sets `return_run_details: true`, so its response names the run. One report per run is taken. Fetch is checked the same way before it is given anything. This is the pattern PyPI's trusted publishing uses. Nothing secret is a dispatch input: every job of a run can read its inputs | it works for private repositories, where GitHub's artifact attestations need GitHub Enterprise Cloud (draft #611, "Limits"); a workflow edited on another branch, a re-run, or a run nobody asked for does not pass |
+| B6 | **Restricted to its creator** (draft #611's `restricted_to` column, which main does not have yet): only its creator and environment administrators who hold its access roles see and run it. **It is never made a default:** `PUT …/default` refuses it with a 409. To make a change everyone's, an administrator reviews the commit, then makes a version at it through the reviewed route (a manifest PR, or [plan-entry-updates](plan-entry-updates.md)), which builds and checks it anew, in the privileged pod | its compliance verdicts are read from results its own image writes (`compliance_runs.py`), and its read-back is the builder's claim, so neither can vouch for it to anyone else. The same holds for draft #611's user versions, which that draft lets an administrator promote (open question 8) |
+| B7 | **Its compliance cases run, as the creator's own private run, and are shown; they do not refuse the creator's runs.** Today a version whose cases failed or are still running refuses its entry (`environments/admission.py`); for a builder version the creator's runs are admitted. Today `compliance_runs.start` takes no owner, so its runs are public; for a builder version they run as its creator, whoever starts them, an administrator's re-run included | the creator is testing their own change, and the verdicts are theirs to read, not a gate (B6) |
+| B8 | **Caps:** a per-builder cap on versions building at once (draft #611's `user_versions_building_max`), a global cap on dispatched builds, and retirement of a builder's unused versions and their images after a period an administrator sets | GitHub minutes, package storage and HPC scratch are shared |
+
+## Where a builder's code runs, and why
+
+This table answers the question a reviewer asks first, and step 5's user page repeats it.
+
+| Step | Runs the builder's code? | Where | Why there |
+|---|---|---|---|
+| Lock (`pixi lock`), install, build the image | yes: locking runs a git source's build backend; installing runs it again | GitHub runner, the builder repository's untrusted job: `permissions: {}`, no secrets, no OIDC token | a disposable machine with nothing to steal or reach |
+| uv export, read-back (installed packages, interfaces, type tables) | yes: they import the code | the same job; uploaded and recorded as the builder's claims (open question 6) | the same. A false claim misleads only the creator's own version (B6) |
+| Push the image and report it | no | GitHub runner, the trusted publish job: the package and OIDC permissions, no user code | the job with permissions never runs the builder's code |
+| Verify and record | no | this service | checks the report (B5) |
+| Pull the image | no | HPC, the existing unprivileged `singularity pull docker://…@sha256:…` | the same pull prebuilt versions use |
+| Compliance cases | yes | HPC, the creator's run (B7) | a run is what the version is for |
+| The builder's runs | yes | HPC, as the service user, `singularity run --compat`, seeing only the run's own directory | the purpose. Not an isolation boundary: it is covered by vetting people (B1), as decision 3 now says |
+
+## The builder repository and its workflow (step 2)
+
+A repository holding only the workflow, under the same organization; its `main` is protected (open question 1).
+`workflow_dispatch` takes one input, the version's id, which is not a secret; fetch gets everything else (B5).
+
+1. **fetch** (trusted, `id-token: write`): gets the version's `pixi.toml`, runner and the entries' commits from this
+   service, authenticated by its OIDC token; for a private entry (step 3), the source with a read-only GitHub App token,
+   Git LFS objects included. Uploads them as an artifact.
+2. **build** (untrusted, `permissions: {}`): `pixi lock`, the direct-URL wheel checks the in-cluster build makes
+   (`environments/pixi.py`), an OCI image equivalent to `pixi.py`'s Apptainer template (keeping its `%environment` and
+   `%runscript`), and the read-back. Uploads the image and the files.
+3. **publish** (trusted, runs no user code): pushes the image to the builder repository's package, computes the digest
+   itself from what it pushed, then reports it and the files to this service with its OIDC token.
+
+No job uses the Actions cache: one builder's build could otherwise poison the next one's, or a trusted job's. Every
+action is pinned by commit SHA, and anything the build job produced reaches a trusted job's script only through `env`,
+never through `${{ }}` in a `run:` step.
+
+This service dispatches through a GitHub App installed on the builder repository alone, records the run's id on the
+version (state `building`, kept across restarts), and finishes the version when the run reports, or fails it when the
+run fails. `simulation/prebuilt.py`'s rule "Only images an administrator registered run" becomes "only images an
+administrator registered, or a builder version's verified report named".
+
+## Private entries (step 3)
+
+A public repository's Actions logs and artifacts are public, so a private entry is built in a private builder repository
+running the same workflow. Its package is private, and this service pulls with a read-only registry credential. Nobody is
+given read access to it; GitHub's organization owners can read it anyway, as they can the entry's own repository. The
+service serves each build's log only to holders of the entry's access role, administrators included only if they hold
+it ([plan-private-repo-usage](plan-private-repo-usage.md) decisions 1 and 2). Administrators' in-cluster builds of
+private entries (the clone Secret) do not change.
+
+## Relation to other plans
+
+- **Draft #611 (user versions)** supplies `restricted_to` and the per-user cap. Step 1 replaces its "anyone signed in"
+  with the builder role. Its route (a workspace's own CI builds the image, checked against Sigstore) stays for the
+  environments that declare `user_builds`; builder versions use B5 instead.
+- **Draft #612 and [plan-entry-updates](plan-entry-updates.md)** stay as they are for administrators: the `updates` flag,
+  and E5's refusal of a moved commit until its cases pass, apply to versions everyone may run. Builder versions are
+  admitted for their creator and administrators only (B2, B7).
+- **[strategy.md](strategy.md) decision 3**: its trigger, "a process a collaborator wrote", is met for people who hold
+  the builder role. The untrusted runtime stays parked, and the amendment gives the reason.
+
+## Open questions (for review)
+
+1. **The builder repository's `main`.** B5 trusts what runs from it, so who may push there, and its ruleset, decide
+   what the proof is worth.
+2. The role's name, and who grants it.
+3. The numbers in B8: caps, and how long an unused builder version is kept.
+4. Whether `listed` catalog entries may be built and run as builder versions. The service runs `tested` or higher
+   (`registry/validation.py` `_level_reason`, `environments/lifecycle.py` `composable`); admitting them is step 4.
+5. Whether B7 is right, or compliance should refuse a builder's runs as it refuses others.
+6. The read-back: the workflow's claim (as above), or a first-hand one in the cluster, which runs the builder's code
+   there.
+7. One private builder repository for every private entry, or one per access role.
+8. Whether draft #611's user versions should stop being promotable too, for B6's reason.
+
+## Verification
+
+- Each step's PR: its tests, including one that would have caught the problem it fixes.
+- Coverage: build every entry the route admits at its default branch's head, read its classes back, run one composite;
+  report it as "N of 56", each failure named.
+- Live, after the release: an administrator and a builder each build and run a commit of a tested entry and of a
+  conda-engine one (and of a listed one, if admitted); a signed-in user without the role is told to ask for it.

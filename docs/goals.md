@@ -73,7 +73,10 @@ stated later goal with a stated trigger.**
 Trace: `A3.4.docker` (in-progress). This is an access-control boundary, not a security boundary, and this document
 says so plainly rather than implying isolation that does not exist. "Registered" means an entry in this service's
 registry at curation level *tested* or higher (strategy decision 5); lower levels are visible and runnable locally
-through the toolkit, not on HPC.
+through the toolkit, not on HPC. Proposed exception (2026-12-03, [plan-builder-versions.md](plan-builder-versions.md)):
+a person an administrator grants the builder role runs their own commit of a registry entry (`tested`; `listed` only if
+that plan's step 4 admits it), visible to them and to environment administrators, never a default. That vets people, not code, and is no more a security boundary
+than the rest of G6. Running code from people nobody vetted stays the later goal.
 
 **G7. There is one execution backend, whichever front door a user arrives through.**
 Trace: `A3.2.hosted`, deviation D2. Today there are two hosted composition backends. Converging them is a goal, and
