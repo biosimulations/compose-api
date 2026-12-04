@@ -47,6 +47,16 @@ DISPATCH_API_VERSION = "2026-03-10"
 transport: httpx.AsyncBaseTransport | None = None
 
 
+def _github(token: str) -> httpx.AsyncClient:
+    """A client of GitHub's REST API with the builder App's installation ``token``, at the pinned API version."""
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": DISPATCH_API_VERSION,
+    }
+    return httpx.AsyncClient(base_url=GITHUB_API, headers=headers, timeout=30, transport=transport)
+
+
 class BuilderDispatchError(Exception):
     """The builder workflow was not started, or GitHub did not name the run it started; never a token or a key."""
 
@@ -129,15 +139,10 @@ async def dispatch(database_service: DatabaseService, version: EnvironmentVersio
         )
     except GitHubAppError as e:
         raise BuilderDispatchError(str(e)) from e
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": DISPATCH_API_VERSION,
-    }
     workflow = posixpath.basename(repository.workflow)  # GitHub takes the file's name for the workflow's id
     request = {"ref": MAIN.removeprefix("refs/heads/"), "inputs": {"version": version.label}}
     try:
-        async with httpx.AsyncClient(base_url=GITHUB_API, headers=headers, timeout=30, transport=transport) as client:
+        async with _github(token) as client:
             answer = await client.post(f"/repos/{owner}/{name}/actions/workflows/{workflow}/dispatches", json=request)
             answer.raise_for_status()
     except httpx.HTTPError as e:  # its message names the request and the status, never a header
@@ -178,6 +183,97 @@ async def start(database_service: DatabaseService, version: EnvironmentVersion) 
         await database_service.get_environments_db().set_failure(version.database_id, "its build could not be started")
         return
     logger.info("The build of %s is the builder workflow's run %s", version.label, run_id)
+
+
+# --- a run that does not report (step 2) ---------------------------------------------------------------------------
+
+#: a finished run's conclusions, as GitHub's CLI lists them (`gh run list --status`, gh 2.95.0): its REST API's, and
+#: `startup_failure`, a run whose workflow could not start; a failure says any other word as "ended"
+_CONCLUSIONS = frozenset({
+    "action_required",
+    "cancelled",
+    "failure",
+    "neutral",
+    "skipped",
+    "stale",
+    "startup_failure",
+    "success",
+    "timed_out",
+})
+
+
+def failed_run(version: EnvironmentVersion) -> str:
+    """Why a version fails whose run's trusted failure job reported: the run failed, by the page GitHub named for it
+    when it was started (`run_record`); nothing the run sent."""
+    return f"its build failed on GitHub: {(version.spec or {})['builder']['html_url']}"
+
+
+def _ended(run: dict[str, Any], answer: object) -> str | None:
+    """Why a version fails whose run (its record ``run``) GitHub describes as ``answer`` (`GET .../actions/runs/{id}`):
+    re-run, since only a run's first attempt is taken, or ended (`completed`) without a report. None while it runs,
+    or for an answer not in that form."""
+    if not isinstance(answer, dict):
+        return None
+    attempt, status = answer.get("run_attempt"), answer.get("status")
+    if type(attempt) is int and attempt != int(FIRST_ATTEMPT):
+        return f"its build was re-run on GitHub, and only a run's first attempt is taken: {run['html_url']}"
+    if status == "completed":
+        conclusion = answer.get("conclusion")
+        said = conclusion if isinstance(conclusion, str) and conclusion in _CONCLUSIONS else "ended"
+        return f"its build's run on GitHub ended ({said}) without a report: {run['html_url']}"
+    return None
+
+
+async def watch_runs(database_service: DatabaseService) -> None:
+    """One pass over the builder versions that await their run's report, so none waits forever, holding a build's
+    place: each made `builder_run_deadline_seconds` ago fails, then each whose run GitHub says ended or was re-run.
+    Each fails in one step that takes no version whose report was taken meanwhile (`fail_builder_run`). A run GitHub
+    does not say how stands is asked again on the next pass, until the deadline, which holds with no builder
+    repository configured too."""
+    settings = get_settings()
+    environments_db = database_service.get_environments_db()
+    deadline = settings.builder_run_deadline_seconds
+    late = await environments_db.fail_unreported_builder_versions(
+        deadline, f"its build did not report within {deadline / 3600:g} hours"
+    )
+    if late:
+        logger.warning("Builder versions %s did not report in time and failed", late)
+    repository = BuilderRepository.of(settings)
+    awaiting = await environments_db.builder_versions_awaiting() if repository is not None else []
+    if repository is None or not awaiting:
+        return
+    owner, name = repository.name.split("/")
+    app = GitHubApp(settings.builder_app_id, settings.builder_app_key_file)
+    try:
+        token, _ = await app.installation_token(
+            owner, [name], {"actions": "read"}, access="workflow access", transport=transport
+        )
+    except GitHubAppError as e:
+        logger.warning("The builder's runs could not be asked after: %s", e)
+        return
+    async with _github(token) as client:
+        for version in awaiting:
+            run = (version.spec or {})["builder"]
+            try:
+                answer = await client.get(f"/repos/{owner}/{name}/actions/runs/{run['run_id']}")
+                answer.raise_for_status()
+                described = answer.json()
+            except (httpx.HTTPError, ValueError) as e:  # its message names the request and the status, never a header
+                logger.warning("GitHub did not say how run %s of %s stands: %s", run["run_id"], version.label, e)
+                continue
+            why = _ended(run, described)
+            if why is not None and await environments_db.fail_builder_run(version.database_id, run["run_id"], why):
+                logger.warning("%s failed: %s", version.label, why)
+
+
+async def watch_runs_periodically(database_service: DatabaseService, interval_seconds: float) -> None:
+    """`watch_runs` at startup, then every ``interval_seconds``; a failed pass is logged and the next one tried."""
+    while True:
+        try:
+            await watch_runs(database_service)
+        except Exception:
+            logger.exception("Watching the builder's runs failed")
+        await asyncio.sleep(interval_seconds)
 
 
 # --- the run's report (B4, B5) ---------------------------------------------------------------------------------------

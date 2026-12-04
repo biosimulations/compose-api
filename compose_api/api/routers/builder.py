@@ -174,3 +174,29 @@ async def report_builder_build(
     logger.info("Run %s built %s: %s", word.run_id, stood.label, stood.image)
     background_tasks.add_task(lifecycle.build_version, stood, simulator)
     return BuilderReceipt(version=stood.label, state=stood.state)
+
+
+@config.router.post(
+    "/failure",
+    operation_id="report-builder-failure",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=BuilderReceipt,
+    responses={
+        401: error("Not a token of a trusted job of the approved builder workflow, addressed to this endpoint"),
+        404: error("No builder versions here, or no version awaits this run (another run, a re-run, or one reported)"),
+    },
+    summary="A builder workflow run failed: the version it was building fails",
+)
+async def report_builder_failure(word: Annotated[RunWord, Depends(_trusted_job("failure"))]) -> BuilderReceipt:
+    """The word of the run's trusted failure job (`if: failure()`) that the run failed: the version that awaits it
+    fails, naming the run's page (`builder.failed_run`), in one step that takes no version whose report was taken.
+    Nothing the run sends is read: the token says which run it is, and that is all a failure says."""
+    database_service = get_required_database_service()
+    version = await builder.awaiting(database_service, word)
+    if version is None or not await database_service.get_environments_db().fail_builder_run(
+        version.database_id, word.run_id, builder.failed_run(version)
+    ):
+        logger.info("No builder version awaits failed run %s (attempt %s)", word.run_id, word.run_attempt)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no builder version awaits this run")
+    logger.warning("Run %s failed: %s failed", word.run_id, version.label)
+    return BuilderReceipt(version=version.label, state=VersionState.FAILED)

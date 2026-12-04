@@ -212,6 +212,17 @@ class EnvironmentsDatabaseService(ABC):
         """The version dispatched to the builder workflow's run ``run_id``, in whatever state it is."""
 
     @abstractmethod
+    async def builder_versions_awaiting(self) -> list[EnvironmentVersion]:
+        """Every builder version that awaits its dispatched run's report (`resolving`, its run recorded), oldest
+        first."""
+
+    @abstractmethod
+    async def fail_unreported_builder_versions(self, age_seconds: int, failure: str) -> list[int]:
+        """Fail, with why, every builder version (one with a `builder` record, its run recorded or not) still
+        `resolving` ``age_seconds`` after it was made, in one step that takes none whose report was taken meanwhile;
+        their ids."""
+
+    @abstractmethod
     async def held_by_builder_version(self, container_def_hash: str) -> bool:
         """Whether a builder version (one with a `builder` record) holds an image of this definition: its image is only
         ever pulled, and never read back, in this cluster (docs/plan-builder-versions.md, B4a). Asked of the
@@ -593,6 +604,35 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
             # answer the database's row order picks
             version = (await session.execute(query)).unique().scalar_one_or_none()
             return version.to_environment_version() if version is not None else None
+
+    @override
+    async def builder_versions_awaiting(self) -> list[EnvironmentVersion]:
+        async with self.async_session_maker() as session:
+            query = (
+                select(ORMEnvironmentVersion)
+                .where(
+                    ORMEnvironmentVersion.state == VersionState.RESOLVING.value,
+                    ORMEnvironmentVersion.spec["builder"].has_key("run_id"),
+                )
+                .order_by(ORMEnvironmentVersion.id)
+            )
+            return [v.to_environment_version() for v in (await session.execute(query)).unique().scalars()]
+
+    @override
+    async def fail_unreported_builder_versions(self, age_seconds: int, failure: str) -> list[int]:
+        async with self.async_session_maker() as session, session.begin():
+            made_before = func.localtimestamp() - func.make_interval(0, 0, 0, 0, 0, 0, age_seconds)
+            query = (
+                update(ORMEnvironmentVersion)
+                .where(
+                    ORMEnvironmentVersion.state == VersionState.RESOLVING.value,
+                    ORMEnvironmentVersion.spec.has_key("builder"),
+                    ORMEnvironmentVersion.created_at < made_before,
+                )
+                .values(state=VersionState.FAILED.value, failure=failure)
+                .returning(ORMEnvironmentVersion.id)
+            )
+            return list((await session.execute(query)).scalars())
 
     @override
     async def held_by_builder_version(self, container_def_hash: str) -> bool:

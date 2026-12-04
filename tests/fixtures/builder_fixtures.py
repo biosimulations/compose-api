@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from compose_api.api.main import app
 from compose_api.authentication import JwksCache
 from compose_api.config import override_settings
-from compose_api.environments import builder
+from compose_api.environments import builder, lifecycle
 from compose_api.environments.builder_tokens import (
     GITHUB_ACTIONS_ISSUER,
     GITHUB_ACTIONS_JWKS,
@@ -33,6 +33,7 @@ from compose_api.environments.builder_tokens import (
     BuilderTokenVerifier,
     get_builder_verifier,
 )
+from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion
 from tests.fixtures.auth_fixtures import FakeAuth0
 from tests.fixtures.private_source_fixtures import APP_ID, TOKEN, FakeGitHub
 
@@ -128,13 +129,24 @@ def builder_repository(builder_verifier: BuilderTokenVerifier) -> Iterator[None]
 class FakeBuilderGitHub(FakeGitHub):
     """GitHub as the builder App sees it: its token minted as `FakeGitHub` mints one (each App JWT it was sent kept in
     ``app_jwts``), then the dispatch, answered with ``answer`` (status, body; None for no body) when it carries that
-    token."""
+    token, and a run, by its id, answered with ``runs``' (status, body; 404 for a run not there) when it does."""
 
     answer: tuple[int, Any] = (200, DOCUMENTED)
     dispatched: list[tuple[str, httpx.Headers, Any]] = field(default_factory=list)
     app_jwts: list[str] = field(default_factory=list)
+    runs: dict[str, tuple[int, Any]] = field(default_factory=dict)
+    asked: list[tuple[str, httpx.Headers]] = field(default_factory=list)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
+        run = request.url.path.removeprefix(f"/repos/{OWNER}/{NAME}/actions/runs/")
+        if request.method == "GET" and run != request.url.path:
+            self.asked.append((run, request.headers))
+            if request.headers["authorization"] != f"Bearer {TOKEN}":
+                return httpx.Response(401, json={"message": "Bad credentials"})
+            status, body = self.runs.get(run, (404, {"message": "Not Found"}))
+            if isinstance(body, bytes):  # an answer that is not JSON
+                return httpx.Response(status, content=body)
+            return httpx.Response(status, json=body)
         if "authorization" in request.headers and not request.url.path.endswith("/dispatches"):
             self.app_jwts.append(request.headers["authorization"].removeprefix("Bearer "))
         if request.method == "POST" and request.url.path.endswith("/dispatches"):
@@ -144,6 +156,18 @@ class FakeBuilderGitHub(FakeGitHub):
             status, body = self.answer
             return httpx.Response(status) if body is None else httpx.Response(status, json=body)
         return super().handle(request)
+
+
+@pytest.fixture
+def pulls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[EnvironmentVersion, SimulatorVersion]]:
+    """The pulls a taken report starts (`lifecycle.build_version`), recorded instead of made."""
+    started: list[tuple[EnvironmentVersion, SimulatorVersion]] = []
+
+    async def pull(version: EnvironmentVersion, simulator: SimulatorVersion) -> None:
+        started.append((version, simulator))
+
+    monkeypatch.setattr(lifecycle, "build_version", pull)
+    return started
 
 
 @pytest.fixture

@@ -109,6 +109,8 @@ async def test_a_trusted_jobs_token_names_its_run(
         ),
         ({"job_workflow_ref": WORKFLOW_REF, "job_workflow_sha": OTHER_COMMIT}, "fetch", "reusable_workflow"),
         ({}, "report", "invalid_audience"),  # a fetch token cannot report
+        ({}, "failure", "invalid_audience"),  # nor say its run failed
+        ({"aud": REPOSITORY.audience_of("report")}, "failure", "invalid_audience"),  # nor can a report token
         ({"aud": "https://github.com/biosimulations"}, "fetch", "invalid_audience"),  # GitHub's default audience
         ({"aud": [REPOSITORY.audience_of("fetch"), REPOSITORY.audience_of("report")]}, "fetch", "invalid_audience"),
         ({"aud": [REPOSITORY.audience_of("fetch"), REPOSITORY.audience_of("report")]}, "report", "invalid_audience"),
@@ -200,6 +202,7 @@ def test_the_settings_name_one_whole_builder_repository_or_none() -> None:
     assert repository.workflow_ref == WORKFLOW_REF
     assert repository.approved_workflow_shas == {APPROVED, OTHER_COMMIT}
     assert repository.audience_of("report") == "https://compose.example.org/builder/report"
+    assert repository.audience_of("failure") == "https://compose.example.org/builder/failure"
     other = BuilderRepository.of(Settings(**WHOLE, builder_workflow=".github/workflows/build-environment.yaml"))
     assert other is not None and other.workflow_ref.endswith(
         "/.github/workflows/build-environment.yaml@refs/heads/main"

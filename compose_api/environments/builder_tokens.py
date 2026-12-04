@@ -22,7 +22,7 @@ GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com"
 GITHUB_ACTIONS_JWKS = f"{GITHUB_ACTIONS_ISSUER}/.well-known/jwks"
 MAIN = "refs/heads/main"
 DISPATCH = "workflow_dispatch"
-Endpoint = Literal["fetch", "report"]
+Endpoint = Literal["fetch", "report", "failure"]
 #: what every token must carry, besides the registered claims
 _CLAIMS = (
     "repository_id",

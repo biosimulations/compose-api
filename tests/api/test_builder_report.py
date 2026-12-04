@@ -24,7 +24,7 @@ from compose_api.db.services.environments_db import (
     VersionSource,
 )
 from compose_api.db.services.simulators_db import SimulatorORMExecutor
-from compose_api.environments import builder, lifecycle
+from compose_api.environments import builder
 from compose_api.simulation import builds
 from compose_api.simulation.hpc_utils import get_singularity_hash
 from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion, VersionState
@@ -108,18 +108,6 @@ def _report(**changes: Any) -> dict[str, Any]:
 
 def _token(github_actions: FakeGitHubActions, **claims: Any) -> dict[str, str]:
     return _bearer(github_actions.token(aud=REPOSITORY.audience_of("report"), **claims))
-
-
-@pytest.fixture
-def pulls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[EnvironmentVersion, SimulatorVersion]]:
-    """The pulls a taken report starts (`lifecycle.build_version`), recorded instead of made."""
-    started: list[tuple[EnvironmentVersion, SimulatorVersion]] = []
-
-    async def pull(version: EnvironmentVersion, simulator: SimulatorVersion) -> None:
-        started.append((version, simulator))
-
-    monkeypatch.setattr(lifecycle, "build_version", pull)
-    return started
 
 
 def _overlapping(monkeypatch: pytest.MonkeyPatch) -> None:
