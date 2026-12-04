@@ -618,11 +618,11 @@ entries:
     # (branch compose-api-pin/lineage-on-f86adf05), so a run can follow one lineage through the generations. It stayed
     # off v2ecoli's main while main needed bigraph-schema 1.8.4 and compose-api's core had 1.8.3; the core moved to
     # 1.8.4 in 0.7.111, and main has EcoliWCM's `lineage` option (v2ecoli #976 and after), so the pin now follows main.
-    source: https://github.com/vivarium-collective/v2ecoli/tree/a512cc75436aed0267d36a8c3853a47d53e358a6
-    commit: a512cc75436aed0267d36a8c3853a47d53e358a6
+    source: https://github.com/vivarium-collective/v2ecoli/tree/eb9901d462f1745debe47c04de7385d3f6080f88
+    commit: eb9901d462f1745debe47c04de7385d3f6080f88
     install:
       git: https://github.com/vivarium-collective/v2ecoli
-      commit: a512cc75436aed0267d36a8c3853a47d53e358a6
+      commit: eb9901d462f1745debe47c04de7385d3f6080f88
     access_role: repo-v2ecoli
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
@@ -771,6 +771,19 @@ entries:
         entry already lets a document set, so `run_environment` is unchanged. The student's
         own commit message says every recorded run is bit-identical while they are off; nothing here says a version at
         this commit reproduces simulation 14318's results or has passed its compliance case.
+      - >-
+        Moved on 2026-12-04 to eb9901d4 (branch compose-api-pin/dnaa-v4-perturbations): a512cc75, the pin above, with
+        the two commits of v2ecoli #1050 on top. #1050 gives EcoliWCM an optional `perturbations` config (a map of
+        transcription unit id to synthesis probability, built into the packaged input with `cache_dir: packaged`, so
+        a strain is stated as numbers and no file is loaded) and keeps the strain in a saved state and bounds the
+        builds per process. #1050 is open, unmerged and unreviewed (Eran and Jim were asked on 2026-12-04); main does
+        not have these commits, and the commits here are cherry-picks of them. By tree diff against a512cc75 the pin
+        differs in exactly #1050's seven files (v2ecoli/bridge.py, v2ecoli/cli/build_cache.py,
+        v2ecoli/types/__init__.py, the new v2ecoli/types/perturbation_map.py, and three test files); the ParCa fixture
+        is unchanged (41553567 bytes, sha256 77d147a4...). The option is a document config key, not an environment
+        variable, so `run_environment` is unchanged. Read locally, not on the cluster: 60 s of one cell gives dry mass
+        4.346675 without it and 4.342209 with TU00259[c] at 1.1e-3, and a repeat of each is bit-identical. Nothing
+        here says a version at this commit reproduces simulation 14318's results or has passed its compliance case.
 
   - id: viva-biogears
     package: viva-biogears
