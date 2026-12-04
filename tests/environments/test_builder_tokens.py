@@ -65,7 +65,7 @@ async def test_a_trusted_jobs_token_names_its_run(
     github_actions: FakeGitHubActions, verifier: BuilderTokenVerifier, job_claims: dict[str, Any]
 ) -> None:
     word = await verifier.verify(github_actions.token(**job_claims), "fetch")
-    assert word == RunWord(run_id="13801234567", run_attempt="1", workflow_sha=APPROVED)
+    assert word == RunWord(REPOSITORY, run_id="13801234567", run_attempt="1", workflow_sha=APPROVED)
     report = github_actions.token(aud=REPOSITORY.audience_of("report"), run_attempt="2", **job_claims)
     assert (await verifier.verify(report, "report")).run_attempt == "2"
 

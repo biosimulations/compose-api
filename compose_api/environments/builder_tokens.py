@@ -71,8 +71,9 @@ class BuilderRepository:
 
 @dataclass(frozen=True)
 class RunWord:
-    """Which run of the builder workflow a verified token came from."""
+    """Which run of the builder workflow a verified token came from: the builder repository's run."""
 
+    repository: BuilderRepository
     run_id: str
     run_attempt: str
     workflow_sha: str
@@ -117,7 +118,7 @@ class BuilderTokenVerifier:
             or claims.get("job_workflow_sha", claims["workflow_sha"]) != claims["workflow_sha"]
         ):
             raise AuthenticationError("reusable_workflow")
-        return RunWord(run_id=claims["run_id"], run_attempt=claims["run_attempt"], workflow_sha=claims["workflow_sha"])
+        return RunWord(repository, claims["run_id"], claims["run_attempt"], claims["workflow_sha"])
 
     async def _signed_claims(self, token: str, endpoint: Endpoint) -> dict[str, Any]:
         """The token's claims, once GitHub's key, the issuer, the endpoint's audience and the times check out, with

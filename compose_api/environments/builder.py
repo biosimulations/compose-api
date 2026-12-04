@@ -6,19 +6,32 @@ A builder version stays `resolving` from its creation until its run's verified r
 needs the simulator only its report gives it.
 """
 
+import asyncio
+import json
 import logging
+import math
 import posixpath
-from typing import Any
+import re
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
+from compose_api.db.services.environments_db import BuilderBuild, ReportOutcome
 from compose_api.environments import pixi
 from compose_api.environments.builder_tokens import MAIN, BuilderRepository, RunWord
 from compose_api.environments.github_app import GITHUB_API, GitHubApp, GitHubAppError
-from compose_api.simulation.models import EnvironmentVersion, VersionState
+from compose_api.simulation import builds
+from compose_api.simulation.build_k8s import INSPECTIONS
+from compose_api.simulation.hpc_utils import get_singularity_hash
+from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion, VersionState
+from compose_api.simulation.prebuilt import prebuilt_definition
+
+if TYPE_CHECKING:
+    from compose_api.environments.contents import Readings
 
 logger = logging.getLogger(__name__)
 
@@ -165,3 +178,163 @@ async def start(database_service: DatabaseService, version: EnvironmentVersion) 
         await database_service.get_environments_db().set_failure(version.database_id, "its build could not be started")
         return
     logger.info("The build of %s is the builder workflow's run %s", version.label, run_id)
+
+
+# --- the run's report (B4, B5) ---------------------------------------------------------------------------------------
+
+#: the most a run's report may hold: its lock and its read-back. A composed version's lock and interfaces are some
+#: hundreds of kilobytes together (registry_env's lock is 50 KB gzipped); a report well past that is refused.
+MAX_REPORT_BYTES = 4 * 1024 * 1024
+#: a code point Postgres cannot store, in text or in JSON: NUL, or half of a surrogate pair (a whole pair is decoded)
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+_CANNOT_STORE = "holds text the service cannot store (a NUL character, or half of a surrogate pair)"
+
+
+#: the deepest a stored read-back file may nest, in objects and arrays: far below what Postgres refuses (past its stack
+#: depth: Postgres 15 refuses 20,000 levels and stores 10,000), and registry_env's interfaces are 4 deep
+MAX_JSON_DEPTH = 64
+
+
+def _storable(text: str) -> bool:
+    return _UNSTORABLE.search(text) is None
+
+
+class BuilderReport(BaseModel):
+    """What a run's trusted publish job reports: the digest of the image it pushed to the builder repository's package,
+    and, as the run's untrusted build job made them, the version's lock and what the build read back from the image
+    (the files an inspection leaves beside a built image, `contents.py`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", description="The pushed image's manifest digest")
+    lock: str = Field(min_length=1, description=f"The {pixi.LOCK_FILE} the build locked the version's workspace to")
+    read_back: dict[str, str] = Field(default_factory=dict, description="What the build read back, by file")
+
+    @field_validator("lock")
+    @classmethod
+    def _storable_lock(cls, lock: str) -> str:
+        if not _storable(lock):
+            raise ValueError(f"it {_CANNOT_STORE}")
+        return lock
+
+    @field_validator("read_back")
+    @classmethod
+    def _inspections_only(cls, read_back: dict[str, str]) -> dict[str, str]:
+        """Only the files an inspection writes (`build_k8s.INSPECTIONS`), not named back: a run's names are its own;
+        each storable as it was sent (a JSON file's escapes are decoded and checked in `_checked`)."""
+        if not set(read_back) <= set(INSPECTIONS):
+            raise ValueError(f"it may hold only {', '.join(INSPECTIONS)}")
+        if not all(_storable(text) for text in read_back.values()):
+            raise ValueError(f"it {_CANNOT_STORE}")
+        return read_back
+
+
+class ReportError(ValueError):
+    """A run's report that cannot be taken: why, as its version's failure says it."""
+
+
+def image_of(repository: BuilderRepository, digest: str) -> str:
+    """The image a run reported: in the builder repository's own package, by digest. Only the digest is the run's: a
+    run cannot name an image anywhere else."""
+    return f"ghcr.io/{repository.name.lower()}@{digest}"
+
+
+class _UnstorableNumberError(ValueError):
+    pass
+
+
+def _finite(literal: str) -> float:
+    """A JSON number as a float, refusing one past a float's range (1e400): JSON in Postgres holds no infinity."""
+    number = float(literal)
+    if not math.isfinite(number):
+        raise _UnstorableNumberError(literal)
+    return number
+
+
+def _not_finite(literal: str) -> float:
+    raise _UnstorableNumberError(literal)  # NaN, Infinity, -Infinity: Python's json reads them; JSON has none
+
+
+def _walk(value: object) -> Iterator[tuple[object, int]]:
+    """Each item of a decoded JSON value, keys included, with how deep it is (the value itself is 1 deep)."""
+    pending = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        yield item, depth
+        if isinstance(item, dict):
+            pending.extend((key, depth + 1) for key in item)
+            pending.extend((child, depth + 1) for child in item.values())
+        elif isinstance(item, list):
+            pending.extend((child, depth + 1) for child in item)
+
+
+def _checked(text: str | None, file: str, model: type[BaseModel] | None, *, stored: bool) -> None:
+    """`ReportError` unless ``text``, when given, is a JSON object (an instance of ``model``, when given) whose strings
+    Postgres can store (they reach the version's findings), as decoded: no NUL, no half of a surrogate pair. A file
+    the version keeps (``stored``) must be storable whole: no NaN or infinite number, none past ``MAX_JSON_DEPTH``."""
+    if text is None:
+        return
+    try:
+        value = json.loads(text, parse_constant=_not_finite, parse_float=_finite) if stored else json.loads(text)
+    except _UnstorableNumberError:
+        raise ReportError(
+            f"its {file} holds a number the service cannot store (NaN, or past a float's range)"
+        ) from None
+    except (ValueError, RecursionError):
+        raise ReportError(f"its {file} is not JSON") from None
+    if not isinstance(value, dict):
+        raise ReportError(f"its {file} is not a JSON object")
+    for item, depth in _walk(value):
+        if stored and depth > MAX_JSON_DEPTH and isinstance(item, (dict, list)):  # what it holds is no deeper
+            raise ReportError(f"its {file} is nested deeper than {MAX_JSON_DEPTH} levels")
+        if isinstance(item, str) and not _storable(item):
+            raise ReportError(f"its {file} {_CANNOT_STORE}")
+    if model is not None:
+        try:
+            model.model_validate(value)
+        except ValidationError:
+            raise ReportError(f"its {file} is not in the form an inspection writes") from None
+
+
+def judged(version: EnvironmentVersion, report: BuilderReport) -> "Readings":
+    """The report's read-back, each file checked against its form and found storable, then judged by the generic
+    compliance checks (`contents.readings`); `ReportError` for one that cannot be."""
+    from compose_api.environments.contents import readings
+    from compose_api.registry.environments import InterfaceManifest
+
+    files = report.read_back
+    _checked(files.get("interfaces.json"), "interfaces.json", InterfaceManifest, stored=True)
+    _checked(files.get("types.json"), "types.json", None, stored=False)  # judged with, never kept
+    return readings(version, files)
+
+
+async def take_report(
+    database_service: DatabaseService, version: EnvironmentVersion, word: RunWord, report: BuilderReport
+) -> tuple[ReportOutcome, EnvironmentVersion | None, SimulatorVersion]:
+    """Take the report of the run ``word`` (verified) for ``version``: its read-back judged (`ReportError` before
+    anything is recorded), its image's simulator (a prebuilt definition, `simulation/prebuilt.py`), then the version
+    given it all and made `building` in one step that only a version still awaiting that run takes
+    (`take_builder_report`). The outcome, the version as it stands, and the simulator.
+
+    Both under the image's container lock, the one a fetch of it holds (`handlers`): reports of one new image make
+    one simulator, and no fetch of it starts until a version holds it as a builder's, so pull-only."""
+    read = await asyncio.to_thread(judged, version, report)  # bounded, but CPU: off the event loop
+    image = image_of(word.repository, report.digest)
+    definition = prebuilt_definition(image)
+    lock = pixi.PixiLock(report.lock)
+    simulator_db = database_service.get_simulator_db()
+    async with simulator_db.container_lock(get_singularity_hash(definition)):
+        simulator = await builds.simulator_for(simulator_db, definition)
+        build = BuilderBuild(
+            simulator_id=simulator.database_id,
+            image=image,
+            lock=lock.text,
+            lock_sha256=lock.sha256,
+            installed=read.installed,
+            interfaces=read.interfaces,
+            findings=read.findings,
+        )
+        outcome, stood = await database_service.get_environments_db().take_builder_report(
+            version.database_id, word.run_id, build
+        )
+    return outcome, stood, simulator

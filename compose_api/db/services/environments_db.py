@@ -3,9 +3,10 @@
 import datetime
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, override
 
-from sqlalchemy import Select, func, select, update
+from sqlalchemy import ColumnElement, Select, and_, func, not_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -45,6 +46,33 @@ class VersionSource:
     note: str | None = None
     runtime_contract: int = 1
     restricted_to: str | None = None  # a user version's creator (docs/plan-environment-versions.md, User versions)
+
+
+@dataclass(frozen=True)
+class BuilderBuild:
+    """What a builder version's verified report gives it (docs/plan-builder-versions.md, B4, B5): its image by digest
+    and that image's simulator, the lock its run claims, and what its run read back from the image, judged."""
+
+    simulator_id: int
+    image: str
+    lock: str
+    lock_sha256: str
+    installed: str | None
+    interfaces: dict[str, Any] | None
+    findings: list[dict[str, Any]] | None
+
+
+class ReportOutcome(StrEnum):
+    """What became of a builder run's report."""
+
+    TAKEN = "taken"  # the version is `building`: its image is pulled next
+    NOT_AWAITED = "not awaited"  # the version no longer awaits that run: its report was taken, or it failed
+    IMAGE_HELD = "image held"  # another version of the environment holds its image: it failed
+
+
+#: why a builder version whose image another version of its environment holds failed: naming no other version, since
+#: a builder version may be hidden from whoever reads this one (B4)
+IMAGE_HELD_FAILURE = "its image is already a version of this environment"
 
 
 @dataclass(frozen=True)
@@ -163,6 +191,21 @@ class EnvironmentsDatabaseService(ABC):
     async def set_builder_run(self, version_id: int, run: dict[str, Any]) -> None:
         """Keep the builder workflow's run a builder version was dispatched to, as its spec's `builder`
         (docs/plan-builder-versions.md, B4, B5)."""
+
+    @abstractmethod
+    async def take_builder_report(
+        self, version_id: int, run_id: str, build: BuilderBuild
+    ) -> tuple[ReportOutcome, EnvironmentVersion | None]:
+        """Give a builder version what its run's verified report names, and make it `building`: one step, taken only
+        while the version awaits that run (`resolving`, the run recorded), so a run's report is taken once however
+        many are sent (docs/plan-builder-versions.md, B5). The outcome, and the version as it stands after it (None
+        for one that no longer exists). When another version of the environment holds the image, the version fails
+        instead, with `IMAGE_HELD_FAILURE`."""
+
+    @abstractmethod
+    async def fail_builder_run(self, version_id: int, run_id: str, failure: str) -> bool:
+        """Fail a builder version, with why, while it awaits its run ``run_id``; whether it did (not once the run's
+        report was taken, or the version failed)."""
 
     @abstractmethod
     async def builder_version_of_run(self, run_id: str) -> EnvironmentVersion | None:
@@ -479,10 +522,66 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
     @override
     async def set_builder_run(self, version_id: int, run: dict[str, Any]) -> None:
         async with self.async_session_maker() as session, session.begin():
-            version = await session.get(ORMEnvironmentVersion, version_id)
+            # its row locked while its spec is read and written: no other writer's change is lost (its own row only:
+            # the environment it loads with comes through an outer join, which cannot be locked)
+            version = await session.get(
+                ORMEnvironmentVersion, version_id, with_for_update={"of": ORMEnvironmentVersion}
+            )
             if version is None:
                 raise LookupError(f"no environment version {version_id}")
             version.spec = {**(version.spec or {}), "builder": run}
+
+    @staticmethod
+    def _awaits(run_id: str) -> ColumnElement[bool]:
+        """The condition on a version that awaits the builder run ``run_id``: resolving, with that run recorded."""
+        return and_(
+            ORMEnvironmentVersion.state == VersionState.RESOLVING.value,
+            ORMEnvironmentVersion.spec["builder"]["run_id"].astext == run_id,
+        )
+
+    @override
+    async def take_builder_report(
+        self, version_id: int, run_id: str, build: BuilderBuild
+    ) -> tuple[ReportOutcome, EnvironmentVersion | None]:
+        async with self.async_session_maker() as session, session.begin():
+            found = await session.get(ORMEnvironmentVersion, version_id)
+            if found is None:
+                return ReportOutcome.NOT_AWAITED, None
+            # the environment's row first, then the version's, the order every writer of both takes them in: by its id,
+            # as a rename may change its name (by name, a lock would make a new environment under the old one)
+            environment = select(ORMEnvironment.id).where(ORMEnvironment.id == found.environment_id)
+            await session.execute(environment.with_for_update())
+            query = (
+                select(ORMEnvironmentVersion)
+                .where(ORMEnvironmentVersion.id == version_id, self._awaits(run_id))
+                .with_for_update(of=ORMEnvironmentVersion)
+                .execution_options(populate_existing=True)
+            )
+            version = (await session.execute(query)).unique().scalar_one_or_none()
+            if version is None:
+                await session.refresh(found)
+                return ReportOutcome.NOT_AWAITED, found.to_environment_version()
+            held = await self._of_simulator(session, version.environment_id, build.simulator_id)
+            if held is not None:
+                version.state, version.failure = VersionState.FAILED.value, IMAGE_HELD_FAILURE
+                await session.flush()
+                return ReportOutcome.IMAGE_HELD, version.to_environment_version()
+            version.simulator_id, version.image = build.simulator_id, build.image
+            version.lock, version.lock_sha256 = build.lock, build.lock_sha256
+            version.installed, version.interfaces, version.findings = build.installed, build.interfaces, build.findings
+            version.state = VersionState.BUILDING.value
+            await session.flush()
+            return ReportOutcome.TAKEN, version.to_environment_version()
+
+    @override
+    async def fail_builder_run(self, version_id: int, run_id: str, failure: str) -> bool:
+        async with self.async_session_maker() as session, session.begin():
+            query = (
+                update(ORMEnvironmentVersion)
+                .where(ORMEnvironmentVersion.id == version_id, self._awaits(run_id))
+                .values(state=VersionState.FAILED.value, failure=failure)
+            )
+            return bool((await session.execute(query)).rowcount)  # type: ignore[attr-defined]
 
     @override
     async def builder_version_of_run(self, run_id: str) -> EnvironmentVersion | None:
@@ -609,6 +708,9 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                 ORMEnvironmentVersion.lock_sha256 == lock_sha256,
                 ORMEnvironmentVersion.spec["runner"].astext == runner,
                 ORMEnvironmentVersion.state != VersionState.FAILED.value,
+                # a builder version's lock is its run's claim (docs/plan-builder-versions.md, B4): nobody is refused,
+                # or handed a version, by a lock a builder claims
+                not_(ORMEnvironmentVersion.spec.has_key("builder")),
             )
             version = (await session.execute(query.limit(1))).unique().scalar_one_or_none()
             return version.to_environment_version() if version is not None else None

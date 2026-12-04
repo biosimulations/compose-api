@@ -7,15 +7,19 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel, Field, ValidationError
 
 from compose_api.api.errors import error
 from compose_api.authentication import AuthenticationError, _parse_bearer_token, _unauthorized
 from compose_api.common.gateway.models import RouterConfig
+from compose_api.db.database_service import DatabaseService
+from compose_api.db.services.environments_db import IMAGE_HELD_FAILURE, ReportOutcome
 from compose_api.dependencies import get_required_database_service
-from compose_api.environments import builder
+from compose_api.environments import builder, lifecycle
 from compose_api.environments.builder import BuilderBundle
 from compose_api.environments.builder_tokens import BuilderTokenVerifier, Endpoint, RunWord, get_builder_verifier
+from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion, VersionState
 
 logger = logging.getLogger(__name__)
 
@@ -66,3 +70,107 @@ async def fetch_builder_bundle(
         logger.info("No builder version awaits run %s (attempt %s)", word.run_id, word.run_attempt)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no builder version awaits this run")
     return builder.bundle_of(version)
+
+
+class BuilderReceipt(BaseModel):
+    """A run's report, taken: its version, now pulling its image."""
+
+    version: str = Field(description="The version the run built, as `environment@number`")
+    state: VersionState
+
+
+async def _capped_body(request: Request, limit: int) -> bytes | None:
+    """The request's body, or None when it is longer than ``limit``, read no further than that."""
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            return None
+    return bytes(body)
+
+
+def _what_is_wrong(e: ValidationError) -> str:
+    """Where a report departs from its form, by the report's own fields, and how, each said once: never a value or a
+    name it sent (an extra field's, a key's), which are a run's claims, kept as its version's failure."""
+
+    def where(loc: tuple[int | str, ...]) -> str:
+        if not loc:
+            return "body"
+        return str(loc[0]) if loc[0] in builder.BuilderReport.model_fields else "a field it does not have"
+
+    return "; ".join(dict.fromkeys(f"{where(d['loc'])}: {d['msg']}" for d in e.errors(include_input=False)))
+
+
+class _Refused(Exception):
+    """A report refused: the status it is answered with, and why, as its version's failure says it."""
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code, self.detail = status_code, detail
+
+
+async def _taken(
+    database_service: DatabaseService, version: EnvironmentVersion, word: RunWord, request: Request
+) -> tuple[ReportOutcome, EnvironmentVersion | None, SimulatorVersion]:
+    """The report in the request's body, taken for ``version`` (`builder.take_report`); `_Refused` for one larger than
+    `builder.MAX_REPORT_BYTES` (read no further), one that is not a builder report, or a read-back that cannot be
+    judged."""
+    body = await _capped_body(request, builder.MAX_REPORT_BYTES)
+    if body is None:
+        raise _Refused(status.HTTP_413_CONTENT_TOO_LARGE, f"its report is larger than {builder.MAX_REPORT_BYTES} bytes")
+    try:
+        report = builder.BuilderReport.model_validate_json(body)
+    except ValidationError as e:
+        why = f"its report is not a builder report: {_what_is_wrong(e)}"
+        raise _Refused(status.HTTP_422_UNPROCESSABLE_CONTENT, why) from None
+    try:
+        return await builder.take_report(database_service, version, word, report)
+    except builder.ReportError as e:
+        raise _Refused(status.HTTP_422_UNPROCESSABLE_CONTENT, f"its run's read-back cannot be taken: {e}") from None
+
+
+@config.router.post(
+    "/report",
+    operation_id="report-builder-build",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=BuilderReceipt,
+    responses={
+        401: error("Not a token of a trusted job of the approved builder workflow, addressed to this endpoint"),
+        404: error("No builder versions here, or no version awaits this run (another run, a re-run, or one reported)"),
+        409: error("The image is already a version of the version's environment: the version failed"),
+        413: error(f"Larger than {builder.MAX_REPORT_BYTES} bytes: the version failed"),
+        422: error("Not a builder report, or a read-back that cannot be judged: the version failed"),
+    },
+    summary="The image a builder workflow run built for its version, by digest, and what the build read back from it",
+)
+async def report_builder_build(
+    word: Annotated[RunWord, Depends(_trusted_job("report"))],
+    request: Request,
+    background_tasks: BackgroundTasks,
+) -> BuilderReceipt:
+    """Taken once per run: the first report of the run its version awaits makes the version `building`, and its image
+    is pulled (`lifecycle.build_version`), never built here (B4a). The body is read only once the token is verified,
+    and no further than `builder.MAX_REPORT_BYTES`; a report that cannot be taken fails the version, saying why."""
+    database_service = get_required_database_service()
+    version = await builder.awaiting(database_service, word)
+    if version is None:
+        logger.info("No builder version awaits run %s (attempt %s)", word.run_id, word.run_attempt)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no builder version awaits this run")
+    try:
+        outcome, stood, simulator = await _taken(database_service, version, word, request)
+    except _Refused as refused:
+        failed = await database_service.get_environments_db().fail_builder_run(
+            version.database_id, word.run_id, refused.detail
+        )
+        logger.warning(
+            "Refused run %s's report for %s (failed: %s): %s", word.run_id, version.label, failed, refused.detail
+        )
+        raise HTTPException(status_code=refused.status_code, detail=refused.detail) from None
+    if outcome == ReportOutcome.NOT_AWAITED or stood is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no builder version awaits this run")
+    if outcome == ReportOutcome.IMAGE_HELD:
+        logger.warning("Run %s built an image another version of %s holds", word.run_id, version.environment)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=IMAGE_HELD_FAILURE)
+    logger.info("Run %s built %s: %s", word.run_id, stood.label, stood.image)
+    background_tasks.add_task(lifecycle.build_version, stood, simulator)
+    return BuilderReceipt(version=stood.label, state=stood.state)
