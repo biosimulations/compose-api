@@ -186,7 +186,7 @@ day comes, §4.2 of that document is the starting point and the sandbox moves in
 
 **Amendment proposed 2026-12-03 ([plan-builder-versions.md](plan-builder-versions.md)).** A person an administrator
 grants the builder role may run their own commit of a registry entry, from a branch of that entry's own repository, in
-a version only they can see and that never becomes a default. For those people the trigger above is met. **The sandbox
+a version that only they and environment administrators see and run, and that never becomes a default. For those people the trigger above is met. **The sandbox
 nevertheless stays out of scope, and this overrides the sentence above for them:** the boundary stays access control,
 now over people. An administrator vouches for each person, and every step that runs their code before a run happens on
 GitHub-hosted runners, never in this service's cluster. Their runs execute on HPC like any other, and isolate nothing.

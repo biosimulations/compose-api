@@ -75,7 +75,7 @@ says so plainly rather than implying isolation that does not exist. "Registered"
 registry at curation level *tested* or higher (strategy decision 5); lower levels are visible and runnable locally
 through the toolkit, not on HPC. Proposed exception (2026-12-03, [plan-builder-versions.md](plan-builder-versions.md)):
 a person an administrator grants the builder role runs their own commit of a registry entry (`tested`; `listed` only if
-that plan's step 4 admits it), visible to them and to environment administrators, never a default. That vets people, not code, and is no more a security boundary
+that plan's step 4 admits it), seen and run only by them and environment administrators, never a default. That vets people, not code, and is no more a security boundary
 than the rest of G6. Running code from people nobody vetted stays the later goal.
 
 **G7. There is one execution backend, whichever front door a user arrives through.**
