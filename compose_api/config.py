@@ -235,8 +235,9 @@ class Settings(BaseSettings):
     builder_app_id: str = ""
     builder_app_key_file: str = "/run/secrets/builder-app/private-key.pem"
     # A builder version whose run has not reported fails once GitHub says the run ended or was re-run (asked every
-    # `builder_watch_interval_seconds`), and in any case `builder_run_deadline_seconds` after the version was made:
-    # long past any build, for a run GitHub never ends, or a GitHub that cannot be asked.
+    # `builder_watch_interval_seconds`, when a builder version left `building` by a restart is also pulled again), and
+    # in any case `builder_run_deadline_seconds` after the version was made: long past any build, for a run GitHub
+    # never ends, or a GitHub that cannot be asked.
     builder_watch_interval_seconds: Annotated[int, Field(gt=0)] = 300
     builder_run_deadline_seconds: Annotated[int, Field(gt=0)] = 24 * 3600
 

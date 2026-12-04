@@ -5,6 +5,7 @@ The administrator's routes (``api/routers/registry.py``) and the run route (``ap
 these. The services are looked up through ``compose_api.dependencies`` when called, as the routes' own are.
 """
 
+import asyncio
 import datetime
 import hashlib
 import logging
@@ -43,7 +44,10 @@ def _suffix() -> str:
 
 
 async def build_version(version: EnvironmentVersion, simulator: SimulatorVersion) -> None:
-    """Make the version's image available through the run path's own function; its state follows the outcome."""
+    """Make the version's image available through the run path's own function; its state follows the outcome
+    (`finish_build`). Of two builds of one version at once (a version asked for again while building, or a builder
+    version's pull resumed), one makes it `ready` (the first to succeed, even after the other failed), and only that
+    one reads it back and starts its compliance cases; a version retired meanwhile stays so."""
     database_service = dependencies.get_required_database_service()
     environments_db = database_service.get_environments_db()
     try:
@@ -56,22 +60,97 @@ async def build_version(version: EnvironmentVersion, simulator: SimulatorVersion
         )
     except SourceCredentialsError as e:  # nothing was built; its page, and a mash-up's 409, say why
         logger.exception(f"The build of {version.label} could not read its private repositories")
-        await environments_db.set_failure(version.database_id, f"its build could not read its repositories: {e}")
+        why = f"its build could not read its repositories: {e}"
+        await environments_db.finish_build(version.database_id, VersionState.FAILED, why)
         return
     except handlers.PullOnlyError:
         logger.exception(f"The image of {version.label} (simulator {simulator.database_id}) could not be pulled")
-        await environments_db.set_failure(
-            version.database_id, "its image could not be pulled, and a builder version's image is never built here"
-        )
+        why = "its image could not be pulled, and a builder version's image is never built here"
+        await environments_db.finish_build(version.database_id, VersionState.FAILED, why)
         return
     except Exception:
         logger.exception(f"The image of {version.label} (simulator {simulator.database_id}) failed")
-        await environments_db.set_state(version.database_id, VersionState.FAILED)
+        await environments_db.finish_build(version.database_id, VersionState.FAILED)
         return
-    await environments_db.set_state(version.database_id, VersionState.READY)
+    if not await environments_db.finish_build(version.database_id, VersionState.READY):
+        logger.info(f"{version.label} was ready or retired when its image was made available: left as it is")
+        return
     logger.info(f"{version.label} is ready")
     await read_back(version)
     await start_compliance(version)
+
+
+# --- a builder version's pull (docs/plan-builder-versions.md, step 2) ------------------------------------------------
+
+#: the builder versions whose image this process is pulling (`pull_builder_version`)
+_pulling: set[int] = set()
+#: the pulls `resume_builder_pulls` started, held until they end (a task held only by its loop may be collected)
+_resumed: set[asyncio.Task[None]] = set()
+
+
+async def pull_builder_version(version: EnvironmentVersion, simulator: SimulatorVersion) -> None:
+    """Pull a builder version's image (`build_version`: only pulled, B4a), unless this process is pulling it already:
+    started by the report that gave the version its image, and again by `resume_builder_pulls`."""
+    if version.database_id in _pulling:
+        return
+    _pulling.add(version.database_id)
+    try:
+        await build_version(version, simulator)
+    finally:
+        _pulling.discard(version.database_id)
+
+
+async def resume_builder_pulls(database_service: DatabaseService) -> list[asyncio.Task[None]]:
+    """Pull again, in the background, the image of each builder version left `building` that this process is not
+    pulling: one whose pull a restart cut short, between its run's report and the pull's end. A pull of it under way
+    in another process is waited for, not repeated (`handlers.ensure_image` holds the image's lock across processes),
+    and the version is made `ready`, and its compliance started, once (`build_version`). The pulls started."""
+    started: list[asyncio.Task[None]] = []
+    for version in await database_service.get_environments_db().builder_versions_building():
+        if version.database_id in _pulling or version.simulator_id is None:
+            continue
+        simulator = await database_service.get_simulator_db().get_simulator(version.simulator_id)
+        if simulator is None:
+            logger.warning(f"{version.label} is building, but its simulator {version.simulator_id} is gone")
+            continue
+        logger.info(f"Pulling {version.label}'s image again: no pull of it is under way here")
+        task = asyncio.create_task(pull_builder_version(version, simulator))
+        _resumed.add(task)
+        task.add_done_callback(_resumed.discard)
+        started.append(task)
+    return started
+
+
+async def watch_builder_versions(database_service: DatabaseService) -> None:
+    """One pass over the builder versions not yet done, so none is left waiting: those a restart left `building` are
+    pulled again (`resume_builder_pulls`), and those awaiting a run that will not report fail (`builder.watch_runs`,
+    which asks GitHub). Each step is tried whatever the other did."""
+    for step in (resume_builder_pulls, builder.watch_runs):
+        try:
+            await step(database_service)
+        except Exception:
+            logger.exception(f"Watching the builder versions: {step.__name__} failed")
+
+
+async def stop_resumed_pulls() -> None:
+    """Cancel the pulls `resume_builder_pulls` started, and wait for them: at shutdown, before the services they use
+    are closed, so none ends by failing its version for want of them. A pull cut short leaves its version `building`,
+    to be pulled again at the next start."""
+    resumed = list(_resumed)
+    for task in resumed:
+        task.cancel()
+    await asyncio.gather(*resumed, return_exceptions=True)
+
+
+async def watch_builder_versions_periodically(database_service: DatabaseService, interval_seconds: float) -> None:
+    """`watch_builder_versions` at startup, then every ``interval_seconds``; a failed pass is logged and the next one
+    tried."""
+    while True:
+        try:
+            await watch_builder_versions(database_service)
+        except Exception:
+            logger.exception("Watching the builder versions failed")
+        await asyncio.sleep(interval_seconds)
 
 
 async def start_compliance(version: EnvironmentVersion) -> None:

@@ -149,8 +149,9 @@ async def report_builder_build(
     background_tasks: BackgroundTasks,
 ) -> BuilderReceipt:
     """Taken once per run: the first report of the run its version awaits makes the version `building`, and its image
-    is pulled (`lifecycle.build_version`), never built here (B4a). The body is read only once the token is verified,
-    and no further than `builder.MAX_REPORT_BYTES`; a report that cannot be taken fails the version, saying why."""
+    is pulled (`lifecycle.pull_builder_version`), never built here (B4a). The body is read only once the token is
+    verified, and no further than `builder.MAX_REPORT_BYTES`; a report that cannot be taken fails the version, saying
+    why."""
     database_service = get_required_database_service()
     version = await builder.awaiting(database_service, word)
     if version is None:
@@ -172,7 +173,7 @@ async def report_builder_build(
         logger.warning("Run %s built an image another version of %s holds", word.run_id, version.environment)
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=IMAGE_HELD_FAILURE)
     logger.info("Run %s built %s: %s", word.run_id, stood.label, stood.image)
-    background_tasks.add_task(lifecycle.build_version, stood, simulator)
+    background_tasks.add_task(lifecycle.pull_builder_version, stood, simulator)
     return BuilderReceipt(version=stood.label, state=stood.state)
 
 

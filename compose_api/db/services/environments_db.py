@@ -217,6 +217,17 @@ class EnvironmentsDatabaseService(ABC):
         first."""
 
     @abstractmethod
+    async def builder_versions_building(self) -> list[EnvironmentVersion]:
+        """Every builder version (one with a `builder` record) whose image is being pulled, `building`, oldest first."""
+
+    @abstractmethod
+    async def finish_build(self, version_id: int, state: VersionState, failure: str | None = None) -> bool:
+        """End a version's build; whether it did. `failed` (with why, when given) only while it is `building`; `ready`
+        (its failure cleared) while it is `building`, or `failed` by another build of it that ended first: its image
+        came after all, and only a build fails a version once it is building. Of two builds of one version at once,
+        one ends it `ready`; a retired version stays so."""
+
+    @abstractmethod
     async def fail_unreported_builder_versions(self, age_seconds: int, failure: str) -> list[int]:
         """Fail, with why, every builder version (one with a `builder` record, its run recorded or not) still
         `resolving` ``age_seconds`` after it was made, in one step that takes none whose report was taken meanwhile;
@@ -617,6 +628,36 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                 .order_by(ORMEnvironmentVersion.id)
             )
             return [v.to_environment_version() for v in (await session.execute(query)).unique().scalars()]
+
+    @override
+    async def builder_versions_building(self) -> list[EnvironmentVersion]:
+        async with self.async_session_maker() as session:
+            query = (
+                select(ORMEnvironmentVersion)
+                .where(
+                    ORMEnvironmentVersion.state == VersionState.BUILDING.value,
+                    ORMEnvironmentVersion.spec.has_key("builder"),
+                )
+                .order_by(ORMEnvironmentVersion.id)
+            )
+            return [v.to_environment_version() for v in (await session.execute(query)).unique().scalars()]
+
+    @override
+    async def finish_build(self, version_id: int, state: VersionState, failure: str | None = None) -> bool:
+        if state == VersionState.READY:
+            ending = [VersionState.BUILDING.value, VersionState.FAILED.value]
+            ended: dict[str, Any] = {"state": state.value, "failure": None}
+        else:
+            ending = [VersionState.BUILDING.value]
+            ended = {"state": state.value} if failure is None else {"state": state.value, "failure": failure}
+        async with self.async_session_maker() as session, session.begin():
+            query = (
+                update(ORMEnvironmentVersion)
+                .where(ORMEnvironmentVersion.id == version_id, ORMEnvironmentVersion.state.in_(ending))
+                .values(**ended)
+                .returning(ORMEnvironmentVersion.id)
+            )
+            return (await session.execute(query)).first() is not None
 
     @override
     async def fail_unreported_builder_versions(self, age_seconds: int, failure: str) -> list[int]:

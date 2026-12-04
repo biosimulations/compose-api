@@ -171,6 +171,24 @@ def pulls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[EnvironmentVersion, Sim
 
 
 @pytest.fixture
+def read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
+    """Each read-back started, by reader and version: the in-cluster Jobs that run an image to read it, and the
+    reading of what a build left; each reads something."""
+    started: list[tuple[str, int]] = []
+
+    def reader(name: str) -> Any:
+        async def reads(database_service: object, version: EnvironmentVersion) -> bool:
+            started.append((name, version.database_id))
+            return True
+
+        return reads
+
+    for name in ("inspect_prebuilt_version", "inspect_shared_version", "record_contents"):
+        monkeypatch.setattr(lifecycle, name, reader(name))
+    return started
+
+
+@pytest.fixture
 def builder_github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeBuilderGitHub]:
     """The builder repository's settings, whole, and its App, installed on the builder repository alone, its key on
     disk where the service reads it. The App that reads private repositories is configured too, with its own key, as

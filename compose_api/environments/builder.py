@@ -266,16 +266,6 @@ async def watch_runs(database_service: DatabaseService) -> None:
                 logger.warning("%s failed: %s", version.label, why)
 
 
-async def watch_runs_periodically(database_service: DatabaseService, interval_seconds: float) -> None:
-    """`watch_runs` at startup, then every ``interval_seconds``; a failed pass is logged and the next one tried."""
-    while True:
-        try:
-            await watch_runs(database_service)
-        except Exception:
-            logger.exception("Watching the builder's runs failed")
-        await asyncio.sleep(interval_seconds)
-
-
 # --- the run's report (B4, B5) ---------------------------------------------------------------------------------------
 
 #: the most a run's report may hold: its lock and its read-back. A composed version's lock and interfaces are some

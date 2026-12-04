@@ -15,7 +15,7 @@ from compose_api.config import override_settings
 from compose_api.db.database_service import DatabaseService, DatabaseServiceSQL
 from compose_api.db.services.environments_db import EnvironmentsORMExecutor, ReportOutcome
 from compose_api.db.tables.environment_tables import ORMEnvironmentVersion
-from compose_api.environments import builder
+from compose_api.environments import builder, lifecycle
 from compose_api.environments.builder_tokens import RunWord
 from compose_api.simulation import images
 from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion, VersionState
@@ -348,8 +348,8 @@ async def test_the_watch_goes_on_after_a_pass_that_fails(
         if len(passes) == 1:
             raise RuntimeError("the first pass fails")
 
-    monkeypatch.setattr(builder, "watch_runs", watch)
-    watching = asyncio.create_task(builder.watch_runs_periodically(database_service, 0.01))
+    monkeypatch.setattr(lifecycle, "watch_builder_versions", watch)
+    watching = asyncio.create_task(lifecycle.watch_builder_versions_periodically(database_service, 0.01))
     try:
         async with asyncio.timeout(5):
             while len(passes) < 3:
@@ -392,7 +392,7 @@ async def test_the_app_watches_from_its_start_until_it_stops(monkeypatch: pytest
     monkeypatch.setattr(main, "get_submission_worker", lambda: None)
     monkeypatch.setattr(main, "get_required_database_service", lambda: databases)
     monkeypatch.setattr(images, "verify_images_periodically", nothing)
-    monkeypatch.setattr(builder, "watch_runs", watch)
+    monkeypatch.setattr(lifecycle, "watch_builder_versions", watch)
     async with asyncio.timeout(5):
         async with main.lifespan(main.app):
             while not passes:
@@ -400,3 +400,53 @@ async def test_the_app_watches_from_its_start_until_it_stops(monkeypatch: pytest
             assert not stopped.is_set()
         await stopped.wait()
     assert passes == [databases]
+
+
+@pytest.mark.asyncio
+async def test_the_app_stops_the_pulls_it_resumed_before_closing_its_services(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At shutdown the watch ends, then the pulls it resumed, and only then the job monitor and the services they
+    use: a pull that outlived them would fail its version for want of them (a pull cut short is resumed at the next
+    start)."""
+    ended: list[str] = []
+
+    async def ends_as(what: str, delay: float) -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(delay)  # its own clean-up, after which it has ended
+            ended.append(what)
+            raise
+
+    class JobMonitor:
+        async def start_polling(self, interval_seconds: int) -> None: ...
+
+        async def close(self) -> None:
+            ended.append("job monitor")
+
+    class Databases:
+        def get_simulator_db(self) -> None: ...
+
+    async def nothing(*_args: Any) -> None: ...
+
+    async def services_closed() -> None:
+        ended.append("services")
+
+    async def watch(_database_service: object) -> None:
+        pull = asyncio.create_task(ends_as("resumed pull", 0.05))
+        lifecycle._resumed.add(pull)
+        pull.add_done_callback(lifecycle._resumed.discard)
+        await ends_as("watch", 0.2)
+
+    monkeypatch.setattr(main, "init_standalone", nothing)
+    monkeypatch.setattr(main, "shutdown_standalone", services_closed)
+    monkeypatch.setattr(main, "get_job_monitor", JobMonitor)
+    monkeypatch.setattr(main, "get_submission_worker", lambda: None)
+    monkeypatch.setattr(main, "get_required_database_service", Databases)
+    monkeypatch.setattr(images, "verify_images_periodically", nothing)
+    monkeypatch.setattr(lifecycle, "watch_builder_versions", watch)
+    async with asyncio.timeout(5):
+        async with main.lifespan(main.app):
+            while not lifecycle._resumed:
+                await asyncio.sleep(0.01)
+    assert ended == ["watch", "resumed pull", "job monitor", "services"]
+    assert not lifecycle._resumed

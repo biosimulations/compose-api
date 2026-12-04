@@ -26,7 +26,7 @@ from compose_api.dependencies import (
     init_standalone,
     shutdown_standalone,
 )
-from compose_api.environments import builder
+from compose_api.environments import lifecycle
 from compose_api.environments.versions import NoDefaultVersionError
 from compose_api.simulation import images
 from compose_api.version import __version__
@@ -106,9 +106,12 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         )
     )
 
-    # builder versions whose run never reports fail (docs/plan-builder-versions.md, step 2)
+    # builder versions whose run never reports fail, and those a restart left building are pulled again
+    # (docs/plan-builder-versions.md, step 2)
     watching = asyncio.create_task(
-        builder.watch_runs_periodically(get_required_database_service(), get_settings().builder_watch_interval_seconds)
+        lifecycle.watch_builder_versions_periodically(
+            get_required_database_service(), get_settings().builder_watch_interval_seconds
+        )
     )
 
     try:
@@ -116,6 +119,9 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     finally:
         verifying.cancel()
         watching.cancel()
+        # the watch, then the pulls it resumed, end before the services they use are closed
+        await asyncio.gather(watching, return_exceptions=True)
+        await lifecycle.stop_resumed_pulls()
         await job_monitor.close()
     await shutdown_standalone()
 

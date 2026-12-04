@@ -102,24 +102,6 @@ def builds_started(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return started
 
 
-@pytest.fixture
-def read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
-    """Each read-back started, by reader and version: the in-cluster Jobs that run an image to read it, and the
-    reading of what a build left; each reads something."""
-    started: list[tuple[str, int]] = []
-
-    def reader(name: str) -> Any:
-        async def reads(database_service: object, version: EnvironmentVersion) -> bool:
-            started.append((name, version.database_id))
-            return True
-
-        return reads
-
-    for name in ("inspect_prebuilt_version", "inspect_shared_version", "record_contents"):
-        monkeypatch.setattr(lifecycle, name, reader(name))
-    return started
-
-
 async def _fetch(database_service: DatabaseServiceSQL, simulator: SimulatorVersion) -> None:
     """Fetch the simulator's image whose pull fails; a build joined would wait for ever, so it times out instead."""
     fetch = handlers._download_or_build_container(
