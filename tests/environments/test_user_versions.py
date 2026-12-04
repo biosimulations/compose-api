@@ -50,6 +50,7 @@ from tests.environments.test_provenance import (
     uv_served,
 )
 from tests.environments.test_version_routes import ADMIN, ROLE, Builds, FakeCaller, _as
+from tests.fixtures.builder_fixtures import WHOLE
 
 ENVIRONMENT = "viva-biogears"  # declares user builds (environments.yaml)
 PREBUILT = "viva-pde-particle"  # declares none
@@ -252,6 +253,20 @@ async def test_being_signed_in_is_not_enough_a_user_version_needs_the_builder_ro
     assert uv_builds.asked == [] and builds.started == []
     async with _as(app, CREATOR) as creator:  # control: a builder's request is read (and this body refused)
         assert (await creator.post(VERSIONS, json={"bogus": 1})).status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("allowed")
+async def test_a_user_cannot_make_a_builder_runs_image_their_version(app: FastAPI, builds: Builds) -> None:
+    """An image in the builder's package is held only by its builder version (docs/plan-builder-versions.md, B4a):
+    refused before its provenance is asked about, nothing started."""
+    image = "ghcr.io/biosimulations/compose-builder@sha256:" + "cd" * 32
+    with override_settings(**WHOLE):
+        async with _as(app, CREATOR) as creator:
+            refused = await creator.post(VERSIONS, json={"image": image})
+    assert refused.status_code == 422, refused.text
+    assert "builder's package" in refused.json()["detail"]
+    assert builds.started == []
 
 
 @pytest.mark.asyncio

@@ -234,6 +234,12 @@ class EnvironmentsDatabaseService(ABC):
         their ids."""
 
     @abstractmethod
+    async def builder_digest(self, digest: str) -> bool:
+        """Whether a builder version (one with a `builder` record) holds an image of this digest, in any repository:
+        the same bytes, built from code no one reviewed (docs/plan-builder-versions.md, B4a). Asked of the record, so
+        it holds whatever the builder repository is configured as now."""
+
+    @abstractmethod
     async def held_by_builder_version(self, container_def_hash: str) -> bool:
         """Whether a builder version (one with a `builder` record) holds an image of this definition: its image is only
         ever pulled, and never read back, in this cluster (docs/plan-builder-versions.md, B4a). Asked of the
@@ -674,6 +680,15 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                 .returning(ORMEnvironmentVersion.id)
             )
             return list((await session.execute(query)).scalars())
+
+    @override
+    async def builder_digest(self, digest: str) -> bool:
+        async with self.async_session_maker() as session:
+            query = select(ORMEnvironmentVersion.id).where(
+                ORMEnvironmentVersion.image.endswith(f"@{digest}", autoescape=True),
+                ORMEnvironmentVersion.spec.has_key("builder"),
+            )
+            return (await session.execute(query.limit(1))).first() is not None
 
     @override
     async def held_by_builder_version(self, container_def_hash: str) -> bool:

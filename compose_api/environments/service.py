@@ -46,7 +46,8 @@ def environment_spec(name: str) -> EnvironmentSpec | None:
 
 def check_prebuilt(environment: EnvironmentSpec, request: NewEnvironmentVersion) -> str:
     """The image ``request`` makes a version of the prebuilt ``environment`` from, by digest; `VersionRequestError`
-    when it cannot make one."""
+    when it cannot make one: an image in the builder's package too, for an administrator as for a user
+    (`builder.in_package`; `create` also refuses one a builder version holds, by digest)."""
     if is_composed(environment):
         raise VersionRequestError(f"{environment.name} is composed: its versions are made by create_composed")
     if environment.kind != "prebuilt":
@@ -55,6 +56,11 @@ def check_prebuilt(environment: EnvironmentSpec, request: NewEnvironmentVersion)
         raise VersionRequestError(f"{environment.name} is prebuilt: a version is an image, given by digest")
     if request.image is None or not _DIGEST.match(request.image):
         raise VersionRequestError("a prebuilt version needs its image by digest: <repository>@sha256:<64 hex>")
+    if builder.in_package(request.image):
+        raise VersionRequestError(
+            f"{request.image} is in the builder's package: images there are built from code no one reviewed, and only"
+            " a builder version may use one"
+        )
     return request.image
 
 
@@ -73,8 +79,14 @@ async def create(
     ``create_composed`` (the shared uv path is retired: docs/plan-environment-composition.md, D8.5). A user version
     (docs/plan-environment-versions.md, "User versions") is ``restricted_to`` its creator, records its verified
     ``provenance`` as what it was made from, and is refused while ``building_cap`` of its creator's versions are
-    building (`TooManyBuildingError`)."""
+    building (`TooManyBuildingError`). An image whose digest a builder version holds is refused, under any name: the
+    same bytes, built from code no one reviewed, whatever the builder repository is configured as now."""
     image = check_prebuilt(environment, request)
+    if await database_service.get_environments_db().builder_digest(image.rpartition("@")[2]):
+        raise VersionRequestError(
+            f"{image} is a builder version's image, by its digest: built from code no one reviewed, only a builder"
+            " version may use it"
+        )
     simulator = await builds.simulator_for(database_service.get_simulator_db(), prebuilt_definition(image))
     source = VersionSource(
         image=image,

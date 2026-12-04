@@ -319,10 +319,31 @@ class ReportError(ValueError):
     """A run's report that cannot be taken: why, as its version's failure says it."""
 
 
+def package_of(repository: BuilderRepository) -> str:
+    """The builder repository's own package, where its runs push their images: GitHub's registry names it only in
+    lowercase."""
+    return f"ghcr.io/{repository.name.lower()}"
+
+
 def image_of(repository: BuilderRepository, digest: str) -> str:
     """The image a run reported: in the builder repository's own package, by digest. Only the digest is the run's: a
     run cannot name an image anywhere else."""
-    return f"ghcr.io/{repository.name.lower()}@{digest}"
+    return f"{package_of(repository)}@{digest}"
+
+
+def in_package(image: str) -> bool:
+    """Whether ``image`` (``<registry>[:<port>]/<path>[:<tag>]@<digest>``) names the configured builder repository's
+    package, the way a pull would reach it: its registry cased any way and with or without its port, a tag or none
+    before the digest. Images there are built from code no one reviewed: only a builder version may use one, and only
+    pulls it (B4a); made an image version, one would be read back here, running that code in this cluster. False with
+    no builder repository configured, and for a name with no registry (Docker Hub's)."""
+    repository = BuilderRepository.of(get_settings())
+    if repository is None:
+        return False
+    registry, _, path = image.split("@", 1)[0].lower().partition("/")
+    folder, _, name = path.rpartition("/")
+    named = "/".join(part for part in (registry.partition(":")[0], folder, name.partition(":")[0]) if part)
+    return named == package_of(repository)
 
 
 class _UnstorableNumberError(ValueError):

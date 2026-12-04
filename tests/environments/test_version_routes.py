@@ -25,6 +25,8 @@ from compose_api.environments.source_credentials import PrivateSource
 from compose_api.environments.versions import version_for
 from compose_api.simulation import handlers
 from compose_api.simulation.models import SimulatorVersion
+from tests.fixtures.builder_fixtures import WHOLE
+from tests.simulation.test_builder_pull_only import _held
 
 ROLE = "env-admin"
 PREBUILT = "viva-pde-particle"  # a prebuilt environment environments.yaml lists
@@ -146,6 +148,47 @@ async def test_a_prebuilt_version_is_an_image_by_digest_and_nothing_else(
         response = await admin.post(f"/registry/environments/{PREBUILT}/versions", json=body)
     assert response.status_code == 422, response.text
     assert builds.started == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "image",
+    [
+        "ghcr.io/biosimulations/compose-builder@sha256:" + "cd" * 32,
+        "GHCR.IO/BioSimulations/Compose-Builder:latest@sha256:" + "cd" * 32,
+    ],
+)
+async def test_an_administrator_cannot_make_a_builder_runs_image_an_image_version(
+    app: FastAPI, builds: Builds, image: str
+) -> None:
+    """An image in the builder's package was made by a builder run from code no one reviewed: as an image version it
+    would be read back here, running that code in this cluster (docs/plan-builder-versions.md, B4a). Refused, and
+    nothing is made or started."""
+    with override_settings(**WHOLE):
+        async with _as(app, ADMIN) as admin:
+            refused = await admin.post(f"/registry/environments/{PREBUILT}/versions", json={"image": image})
+            listed = (await admin.get(f"/registry/environments/{PREBUILT}/versions")).json()["versions"]
+    assert refused.status_code == 422, refused.text
+    assert "builder's package" in refused.json()["detail"]
+    assert builds.started == [] and image not in [v["image"] for v in listed]
+
+
+@pytest.mark.asyncio
+async def test_an_image_a_builder_version_holds_is_never_an_image_version(
+    app: FastAPI, builds: Builds, database_service: DatabaseServiceSQL
+) -> None:
+    """By its digest, under any name, and whatever the builder repository is configured as now (here, none, so the
+    name check has no package to refuse): the same bytes, built from code no one reviewed. Nothing is made or
+    started."""
+    held, _ = await _held(database_service, builder=True)
+    assert held.image is not None
+    copied = f"ghcr.io/example/copied@{held.image.rpartition('@')[2]}"
+    async with _as(app, ADMIN) as admin:
+        refused = await admin.post(f"/registry/environments/{PREBUILT}/versions", json={"image": copied})
+        listed = (await admin.get(f"/registry/environments/{PREBUILT}/versions")).json()["versions"]
+    assert refused.status_code == 422, refused.text
+    assert "builder version's image" in refused.json()["detail"]
+    assert builds.started == [] and copied not in [v["image"] for v in listed]
 
 
 @pytest.mark.asyncio

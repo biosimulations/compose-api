@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 #: at most this many mash-ups are locked or built at once (D7.5); more wait for one to finish
 MAX_MASH_UP_BUILDS = 2
-#: their versions in these states count against that
+#: their versions in these states count against that (not a builder version's: `_builds_under_way`)
 _UNDER_WAY = frozenset({VersionState.RESOLVING, VersionState.BUILDING})
 
 
@@ -274,12 +274,15 @@ async def mash_up_spec(database_service: DatabaseService, name: str) -> Environm
 
 
 async def _builds_under_way(database_service: DatabaseService) -> int:
+    """The mash-up versions being locked or built here (D7.5's slots). Not a builder version's: its run locks and
+    builds it on GitHub, and here its image is only pulled, so it holds no slot while its run goes on, for up to a
+    day (docs/plan-builder-versions.md)."""
     environments_db = database_service.get_environments_db()
     count = 0
     for record in await environments_db.environments():
         if record.kind == "mash-up":
             versions = await environments_db.list_versions(record.name)
-            count += sum(1 for v in versions if v.state in _UNDER_WAY)
+            count += sum(1 for v in versions if v.state in _UNDER_WAY and "builder" not in (v.spec or {}))
     return count
 
 
