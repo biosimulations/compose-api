@@ -133,21 +133,28 @@ def inspect_script(inspection: Inspection) -> str:
     process interfaces. Best effort: a failure leaves that file out and never fails the build."""
     python = shlex.join(inspection.python)
     run = f"apptainer exec --bind {WORK_DIR} {WORK_DIR}/image.sif {python}"
+    return readings_script(inspection, run=run, scripts=WORK_DIR, out=f"{WORK_DIR}/image.")
+
+
+def readings_script(inspection: Inspection, *, run: str, scripts: str, out: str) -> str:
+    """The readings of an image just built (``inspect_script``'s, and a builder run's, environments/builder.py): each
+    of ``INSPECTIONS`` written to ``out`` + its name by a Python file written to ``scripts``, which ``run`` runs with
+    the image's own Python; the interfaces only when ``DESCRIBE_ENV`` holds the describe script (base64)."""
     describe = shlex.join([*inspection.roots, "--env-name", inspection.environment, "--image", inspection.label])
     return (
         dedent(f"""\
-        cat > {WORK_DIR}/installed.py <<'COMPOSE_API_INSTALLED'
+        cat > {scripts}/installed.py <<'COMPOSE_API_INSTALLED'
         {{installed}}COMPOSE_API_INSTALLED
-        {run} {WORK_DIR}/installed.py > {WORK_DIR}/image.installed.txt \\
-          || {{ echo "could not list the installed packages" >&2; rm -f {WORK_DIR}/image.installed.txt; }}
-        cat > {WORK_DIR}/type_tables.py <<'COMPOSE_API_TYPES'
+        {run} {scripts}/installed.py > {out}installed.txt \\
+          || {{ echo "could not list the installed packages" >&2; rm -f {out}installed.txt; }}
+        cat > {scripts}/type_tables.py <<'COMPOSE_API_TYPES'
         {{types}}COMPOSE_API_TYPES
-        {run} {WORK_DIR}/type_tables.py > {WORK_DIR}/image.types.json \\
-          || {{ echo "could not read the type tables" >&2; rm -f {WORK_DIR}/image.types.json; }}
+        {run} {scripts}/type_tables.py > {out}types.json \\
+          || {{ echo "could not read the type tables" >&2; rm -f {out}types.json; }}
         if [ -n "${{{DESCRIBE_ENV}:-}}" ]; then
-          echo "${DESCRIBE_ENV}" | base64 -d > {WORK_DIR}/describe_env.py
-          {run} {WORK_DIR}/describe_env.py {describe} > {WORK_DIR}/image.interfaces.json \\
-            || {{ echo "could not describe the interfaces" >&2; rm -f {WORK_DIR}/image.interfaces.json; }}
+          echo "${DESCRIBE_ENV}" | base64 -d > {scripts}/describe_env.py
+          {run} {scripts}/describe_env.py {describe} > {out}interfaces.json \\
+            || {{ echo "could not describe the interfaces" >&2; rm -f {out}interfaces.json; }}
         fi
         """)
         .replace("{installed}", _INSTALLED)

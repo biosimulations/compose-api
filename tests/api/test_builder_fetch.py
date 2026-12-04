@@ -24,6 +24,7 @@ from tests.fixtures.builder_fixtures import REPOSITORY, RUN, FakeGitHubActions
 CREATOR = "auth0|creator"
 RECORDED_TOML = '[workspace]\nname = "as-dispatched"\n'
 RECORDED_RUNNER = "# the runner as it was when the run was dispatched\n"
+RECORDED_READ_BACK = "# the read-back as it was when the run was dispatched\n"
 
 
 def _record() -> dict[str, Any]:
@@ -41,13 +42,20 @@ def _record() -> dict[str, Any]:
     }
 
 
-async def _resolving(database_service: DatabaseServiceSQL, record: dict[str, Any] | None = None) -> EnvironmentVersion:
-    """A new builder version, before its dispatch: resolving, restricted to its creator; its record `_record()`'s."""
+async def _resolving(
+    database_service: DatabaseServiceSQL,
+    record: dict[str, Any] | None = None,
+    runtime_contract: int = pixi.RUNTIME_CONTRACT,
+) -> EnvironmentVersion:
+    """A new builder version, before its dispatch: resolving, restricted to its creator, composed (as
+    `service.create_composed` makes it); its record `_record()`'s."""
     environments_db = database_service.get_environments_db()
     name = lifecycle.mash_up_name(NEEDED)
     await environments_db.ensure_mash_up(name, sorted(NEEDED))
     spec = _record() if record is None else record
-    source = VersionSource(spec=spec, origin="registry", created_by=CREATOR, restricted_to=CREATOR)
+    source = VersionSource(
+        spec=spec, origin="registry", created_by=CREATOR, restricted_to=CREATOR, runtime_contract=runtime_contract
+    )
     return await environments_db.create_resolving(name, "mash-up", source)
 
 
@@ -57,7 +65,7 @@ async def _dispatched(database_service: DatabaseServiceSQL, run_id: str = RUN) -
     version = await _resolving(database_service)
     html_url = f"https://github.com/{REPOSITORY.name}/actions/runs/{run_id}"
     await environments_db.set_builder_run(
-        version.database_id, builder.run_record(builder.recipe_of(version), run_id, html_url)
+        version.database_id, builder.run_record(builder.recipe_of(version), RECORDED_READ_BACK, run_id, html_url)
     )
     return version
 
@@ -80,7 +88,11 @@ async def test_the_dispatched_runs_trusted_job_is_given_its_versions_build_files
     assert body == {
         "version": version.label,
         "pixi_image": COMPOSITION.pixi_image,
-        "files": {pixi.TOML_FILE: RECORDED_TOML, pixi.RUNNER_FILE: RECORDED_RUNNER},
+        "files": {
+            pixi.TOML_FILE: RECORDED_TOML,
+            pixi.RUNNER_FILE: RECORDED_RUNNER,
+            builder.READ_BACK: RECORDED_READ_BACK,
+        },
     }
     # the recipe the record makes: its base, and its types and run-time settings as the image's variables
     assert recipe.startswith(f"FROM {COMPOSITION.pixi_image}\n")
@@ -94,19 +106,22 @@ async def test_the_dispatched_runs_trusted_job_is_given_its_versions_build_files
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("builder_repository")
-async def test_the_recipe_given_is_the_one_recorded_at_dispatch(
+async def test_the_recipe_and_read_back_given_are_the_ones_recorded_at_dispatch(
     database_service: DatabaseServiceSQL, http_api_client: httpx.AsyncClient, github_actions: FakeGitHubActions
 ) -> None:
-    """The fetch and publish jobs of one run are given the same recipe, whatever this service becomes between them."""
+    """A run is given the recipe and read-back its dispatch recorded, whatever this service becomes while it lasts."""
     version = await _dispatched(database_service)
     environments_db = database_service.get_environments_db()
     recorded = {
-        **builder.run_record(builder.recipe_of(version), RUN, "https://example.org/run"),
+        **builder.run_record(builder.recipe_of(version), RECORDED_READ_BACK, RUN, "https://example.org/run"),
         "recipe": "FROM what-was-dispatched\n",
+        "read_back": "# read back as dispatched\n",
     }
     await environments_db.set_builder_run(version.database_id, recorded)
     answer = await http_api_client.get("/builder/fetch", headers=_bearer(github_actions.token()))
-    assert answer.json()["files"][pixi.OCI_RECIPE] == "FROM what-was-dispatched\n"
+    files = answer.json()["files"]
+    assert files[pixi.OCI_RECIPE] == "FROM what-was-dispatched\n"
+    assert files[builder.READ_BACK] == "# read back as dispatched\n"
 
 
 @pytest.mark.asyncio

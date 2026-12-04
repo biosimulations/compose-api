@@ -7,7 +7,9 @@ GitHub's REST API is stood in for with the answers its documentation gives (rest
 dispatch event", API version 2026-03-10: a 200 with `workflow_run_id`, `run_url`, `html_url`). That GitHub answers so
 for a real builder repository is proven live only once one exists (docs/plan-builder-versions.md, open question 1)."""
 
+import base64
 import logging
+import shlex
 from typing import Any
 
 import httpx
@@ -15,10 +17,12 @@ import pytest
 
 from compose_api.db.database_service import DatabaseServiceSQL
 from compose_api.environments import builder, pixi
+from compose_api.simulation import build_k8s
 from compose_api.simulation.models import VersionState
 from tests.api.test_builder_fetch import RECORDED_TOML, _bearer, _record, _resolving
 from tests.environments.test_mash_up_creation import fresh  # noqa: F401
 from tests.fixtures.builder_fixtures import (
+    DESCRIBE,
     DOCUMENTED,
     HTML_URL,
     NAME,
@@ -62,10 +66,55 @@ async def test_a_dispatched_versions_run_is_recorded_and_given_its_files(
     assert stored is not None and stored.state == VersionState.RESOLVING  # until its run's verified report
     assert stored.spec is not None and stored.spec["builder"]["run_id"] == RUN
     assert stored.spec["builder"]["html_url"] == HTML_URL
+    # its read-back: in the image, with the image's own Python (pixi's activation), the version named as the cluster
+    # names an image it reads back, and the describe script GitHub gave carried in it
+    read_back = stored.spec["builder"]["read_back"]
+    assert read_back.startswith(f"{build_k8s.DESCRIBE_ENV}={base64.b64encode(DESCRIBE.encode()).decode()}\n")
+    assert f"\n{shlex.join(pixi.PYTHON)} ./installed.py > installed.txt " in read_back
+    assert f" --env-name {version.environment} --image {version.label} > interfaces.json " in read_back
     # the run's fetch job, with GitHub's token for it, is given the version's files
     answer = await http_api_client.get("/builder/fetch", headers=_bearer(github_actions.token()))
     assert answer.status_code == 200, answer.text
     assert answer.json()["files"][pixi.TOML_FILE] == RECORDED_TOML
+    assert answer.json()["files"][builder.READ_BACK] == read_back
+
+
+@pytest.mark.asyncio
+async def test_a_version_that_is_not_composed_is_not_dispatched(
+    database_service: DatabaseServiceSQL, builder_github: FakeBuilderGitHub
+) -> None:
+    """Its image could not be read back as a composed one is: the version fails before any run is started."""
+    version = await _resolving(database_service, runtime_contract=1)
+    await builder.start(database_service, version)
+    stored = await database_service.get_environments_db().get_version(version.database_id)
+    assert stored is not None and stored.state == VersionState.FAILED
+    assert stored.failure == (
+        f"its build could not be started: {version.label} is not composed: its image could not be read back"
+    )
+    assert builder_github.dispatched == [] and builder_github.minted == []
+
+
+@pytest.mark.asyncio
+async def test_a_version_whose_interfaces_could_not_be_read_back_is_not_dispatched(
+    database_service: DatabaseServiceSQL, builder_github: FakeBuilderGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its run is the only read-back a builder version has (B4a: it is never read back here): without the describe
+    script, which `build_k8s.describe_script` gives as None when GitHub does not serve it, it would have no interfaces,
+    for good. The version fails before any run is started, saying why."""
+
+    async def unserved() -> None:
+        return None
+
+    monkeypatch.setattr(build_k8s, "describe_script", unserved)
+    version = await _resolving(database_service)
+    await builder.start(database_service, version)
+    stored = await database_service.get_environments_db().get_version(version.database_id)
+    assert stored is not None and stored.state == VersionState.FAILED
+    assert stored.failure == (
+        f"its build could not be started: {version.label}'s interfaces could not be read back: "
+        f"{builder.DESCRIBE_MISSING}"
+    )
+    assert builder_github.dispatched == [] and builder_github.minted == []
 
 
 @pytest.mark.asyncio

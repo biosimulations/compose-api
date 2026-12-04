@@ -33,10 +33,13 @@ from compose_api.environments.builder_tokens import (
     BuilderTokenVerifier,
     get_builder_verifier,
 )
+from compose_api.simulation import build_k8s
 from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion
 from tests.fixtures.auth_fixtures import FakeAuth0
 from tests.fixtures.private_source_fixtures import APP_ID, TOKEN, FakeGitHub
 
+#: process-bigraph-lang's describe script as `build_k8s.describe_script` fetches it from GitHub, stood in for
+DESCRIBE = "import json, sys\nprint(json.dumps({'described': sys.argv[1:]}))\n"
 APPROVED = "1" * 40
 OTHER_COMMIT = "2" * 40
 RUN = "13801234567"  # the run FakeGitHubActions' tokens come from, and the one FakeBuilderGitHub's dispatch starts
@@ -192,7 +195,11 @@ def read(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
 def builder_github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeBuilderGitHub]:
     """The builder repository's settings, whole, and its App, installed on the builder repository alone, its key on
     disk where the service reads it. The App that reads private repositories is configured too, with its own key, as
-    in production: GitHub here takes only the builder App's JWT."""
+    in production: GitHub here takes only the builder App's JWT. The describe script a dispatch puts in the run's
+    read-back is GitHub's too (`build_k8s.describe_script`): `DESCRIBE`."""
+
+    async def describe_script() -> str:
+        return DESCRIBE
 
     def app_key(name: str) -> tuple[rsa.RSAPrivateKey, Path]:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -205,6 +212,7 @@ def builder_github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[
     _, github_app_key_file = app_key("github-app")
     fake = FakeBuilderGitHub(builder_key, {OWNER: {NAME}}, app_id=WHOLE["builder_app_id"])
     monkeypatch.setattr(builder, "transport", httpx.MockTransport(fake.handle))
+    monkeypatch.setattr(build_k8s, "describe_script", describe_script)
     settings = {
         **WHOLE,
         "builder_app_key_file": str(builder_key_file),

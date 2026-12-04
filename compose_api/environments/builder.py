@@ -7,11 +7,13 @@ needs the simulator only its report gives it.
 """
 
 import asyncio
+import base64
 import json
 import logging
 import math
 import posixpath
 import re
+import shlex
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
@@ -25,7 +27,7 @@ from compose_api.environments import pixi
 from compose_api.environments.builder_tokens import MAIN, BuilderRepository, RunWord
 from compose_api.environments.github_app import GITHUB_API, GitHubApp, GitHubAppError
 from compose_api.simulation import builds
-from compose_api.simulation.build_k8s import INSPECTIONS
+from compose_api.simulation.build_k8s import DESCRIBE_ENV, INSPECTIONS, Inspection, inspection_of, readings_script
 from compose_api.simulation.hpc_utils import get_singularity_hash
 from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion, VersionState
 from compose_api.simulation.prebuilt import prebuilt_definition
@@ -61,12 +63,21 @@ class BuilderDispatchError(Exception):
     """The builder workflow was not started, or GitHub did not name the run it started; never a token or a key."""
 
 
+#: the script a run's build job reads back the image it built with (`read_back_of`)
+READ_BACK = "read_back.sh"
+#: why a version whose image could not be read back whole is not dispatched (`build_k8s.describe_script` gave None)
+DESCRIBE_MISSING = "the describe script could not be fetched from GitHub; make the version again"
+
+
 class BuilderBundle(BaseModel):
-    """What a run's trusted jobs build from: the image's build context, all but the lock, which the build makes."""
+    """What a run's trusted jobs build from: the image's build context, all but the lock, which the build makes, and
+    how to read back the image it builds."""
 
     version: str = Field(description="The version the run builds, as `environment@number`")
     pixi_image: str = Field(description="The image the recipe starts from, whose pixi locks the workspace")
-    files: dict[str, str] = Field(description=f"By name: {pixi.TOML_FILE}, {pixi.RUNNER_FILE}, {pixi.OCI_RECIPE}")
+    files: dict[str, str] = Field(
+        description=f"By name: {pixi.TOML_FILE}, {pixi.RUNNER_FILE}, {pixi.OCI_RECIPE}, {READ_BACK}"
+    )
 
 
 def recipe_of(version: EnvironmentVersion) -> str:
@@ -81,11 +92,23 @@ def recipe_of(version: EnvironmentVersion) -> str:
     )
 
 
-def run_record(recipe: str, run_id: str, html_url: str) -> dict[str, Any]:
+def read_back_of(inspection: Inspection) -> str:
+    """How a version's run reads back the image it built (docs/plan-builder-versions.md, B3): the readings this
+    cluster takes of an image it built (`build_k8s.inspect_script`), run in the image, with its own Python, by the
+    run's build job, in the folder it then collects each of `INSPECTIONS` from. The describe script is in it, as the
+    cluster's Job carries it in its environment, and only it: with none (it could not be fetched), the interfaces are
+    not read, whatever the job's environment holds."""
+    script = inspection.describe_script
+    describe = base64.b64encode(script.encode()).decode() if script else ""
+    readings = readings_script(inspection, run=shlex.join(inspection.python), scripts=".", out="")
+    return f"{DESCRIBE_ENV}={shlex.quote(describe)}\n{readings}"
+
+
+def run_record(recipe: str, read_back: str, run_id: str, html_url: str) -> dict[str, Any]:
     """What a dispatched version keeps of its run, as its spec's `builder`: the run, and the recipe it builds
-    (`recipe_of`), rendered once, so the run's jobs are given the same files whatever this service becomes while the
-    run lasts."""
-    return {"run_id": run_id, "html_url": html_url, "recipe": recipe}
+    (`recipe_of`) and how it reads back its image (`read_back_of`), rendered once, so the run's jobs are given the
+    same files whatever this service becomes while the run lasts."""
+    return {"run_id": run_id, "html_url": html_url, "recipe": recipe, "read_back": read_back}
 
 
 async def awaiting(database_service: DatabaseService, word: RunWord) -> EnvironmentVersion | None:
@@ -104,6 +127,7 @@ def bundle_of(version: EnvironmentVersion) -> BuilderBundle:
         pixi.TOML_FILE: recorded["pixi_toml"],
         pixi.RUNNER_FILE: recorded["runner"],
         pixi.OCI_RECIPE: recorded["builder"]["recipe"],
+        READ_BACK: recorded["builder"]["read_back"],
     }
     return BuilderBundle(version=version.label, pixi_image=recorded["pixi_image"], files=files)
 
@@ -131,6 +155,12 @@ async def dispatch(database_service: DatabaseService, version: EnvironmentVersio
     if repository is None:
         raise BuilderDispatchError("this service takes no builder versions")
     recipe = recipe_of(version)  # a record it cannot be made from fails the version before any run is started
+    inspection = await inspection_of(version)
+    if inspection is None:  # a builder version is composed (`service.create_composed`)
+        raise BuilderDispatchError(f"{version.label} is not composed: its image could not be read back")
+    if inspection.roots and inspection.describe_script is None:  # its run's read-back is its only one (B4a)
+        raise BuilderDispatchError(f"{version.label}'s interfaces could not be read back: {DESCRIBE_MISSING}")
+    read_back = read_back_of(inspection)
     owner, name = repository.name.split("/")
     app = GitHubApp(settings.builder_app_id, settings.builder_app_key_file)
     try:
@@ -149,7 +179,7 @@ async def dispatch(database_service: DatabaseService, version: EnvironmentVersio
         raise BuilderDispatchError(f"GitHub did not start {repository.name}'s workflow: {e}") from e
     run_id, html_url = _run_of(answer)
     await database_service.get_environments_db().set_builder_run(
-        version.database_id, run_record(recipe, run_id, html_url)
+        version.database_id, run_record(recipe, read_back, run_id, html_url)
     )
     return run_id
 

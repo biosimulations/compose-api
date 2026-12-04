@@ -21,7 +21,7 @@ from compose_api.config import override_settings
 from compose_api.db.database_service import DatabaseServiceSQL
 from compose_api.db.services.environments_db import VersionSource
 from compose_api.db.tables.simulator_tables import ORMSimulator
-from compose_api.environments import lifecycle, uv_export
+from compose_api.environments import builder, lifecycle, uv_export
 from compose_api.environments import service as environment_service
 from compose_api.simulation import build_k8s, builds, handlers
 from compose_api.simulation.models import ContainerEngine, EnvironmentVersion, SimulatorVersion, VersionState
@@ -31,7 +31,7 @@ from tests.environments.test_mash_up_creation import fresh  # noqa: F401
 from tests.simulation.test_environment_builds import _build_run, _NoDownload, mount  # noqa: F401
 
 CREATOR = "auth0|creator"
-RECORD = {"run_id": "13801234567", "html_url": "https://github.com/o/b/actions/runs/13801234567", "recipe": "FROM x\n"}
+RECORD = builder.run_record("FROM x\n", "true\n", "13801234567", "https://github.com/o/b/actions/runs/13801234567")
 #: a pixi lock with one PyPI package, as `uv_export.pypi_pins` reads one
 PIXI_LOCK = (
     "version: 6\npackages:\n- pypi: https://example.org/numpy-2.0.0-py3-none-any.whl\n  name: numpy\n  version: 2.0.0\n"
