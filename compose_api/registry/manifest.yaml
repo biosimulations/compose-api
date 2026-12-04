@@ -618,11 +618,11 @@ entries:
     # (branch compose-api-pin/lineage-on-f86adf05), so a run can follow one lineage through the generations. It stayed
     # off v2ecoli's main while main needed bigraph-schema 1.8.4 and compose-api's core had 1.8.3; the core moved to
     # 1.8.4 in 0.7.111, and main has EcoliWCM's `lineage` option (v2ecoli #976 and after), so the pin now follows main.
-    source: https://github.com/vivarium-collective/v2ecoli/tree/1ca0888bd60d8b8b24824aaa880d48285b795a07
-    commit: 1ca0888bd60d8b8b24824aaa880d48285b795a07
+    source: https://github.com/vivarium-collective/v2ecoli/tree/a512cc75436aed0267d36a8c3853a47d53e358a6
+    commit: a512cc75436aed0267d36a8c3853a47d53e358a6
     install:
       git: https://github.com/vivarium-collective/v2ecoli
-      commit: 1ca0888bd60d8b8b24824aaa880d48285b795a07
+      commit: a512cc75436aed0267d36a8c3853a47d53e358a6
     access_role: repo-v2ecoli
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
@@ -761,6 +761,16 @@ entries:
         dry-mass gain at 60 s against 3.982 without (simulation 14321), so the settings reach the cell. Nothing here says
         each of the 34 applies on its own. @11 became the default that day, in place of @7; a run naming no version
         reproduced simulation 14318's results exactly (simulation 14322).
+      - >-
+        Moved on 2026-12-03 to a512cc75 (branch compose-api-pin/dnaa-v4-main-batch-2): the student's new head
+        97a2791a of `investigation/dnaa-replication-v4`, plus the same fixture change as 1ca0888b (the ParCa fixture a
+        plain blob, 41553567 bytes, sha256 77d147a4..., unchanged). By tree diff against 1ca0888b the commit differs in
+        exactly two paths: `scripts/dnaa_extract.py` (new, an offline reader of a run's output, not imported by a run)
+        and `v2ecoli/steps/dnaa_box_binding.py` (+46/-2), which adds two switches, V2ECOLI_DNAA_FPT_HIGH_PHANTOM_FIX
+        and V2ECOLI_DNAA_FPT_KEEP_PHANTOM_RELEASES, both off unless set; both match the `V2ECOLI_DNAA_` prefix this
+        entry already lets a document set, so `run_environment` is unchanged. The student's
+        own commit message says every recorded run is bit-identical while they are off; nothing here says a version at
+        this commit reproduces simulation 14318's results or has passed its compliance case.
 
   - id: viva-biogears
     package: viva-biogears
