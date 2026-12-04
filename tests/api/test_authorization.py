@@ -65,7 +65,8 @@ def test_private_is_readable_by_configured_admin_role() -> None:
         assert not can_read(BOB, private) and not can_read(None, private)
         assert not can_read(ALICE, unowned)
         assert can_read(ADMIN, unowned)
-        # every private run but a private repository's: the role gate is all that is left of the clause
+        # every private run but a private repository's, and a restricted version's compliance runs (B7): the role
+        # gate and the version's are all that is left of the clause
         assert _gate_only(readable_clause(ADMIN))
         assert not _gate_only(readable_clause(ALICE))
 
@@ -77,9 +78,15 @@ def test_private_is_readable_by_configured_admin_role() -> None:
 
 
 def _gate_only(clause: Any) -> bool:
-    """Whether a listing's clause is the private-repository role gate alone: no owner or visibility condition."""
+    """Whether a listing's clause is the private-repository role gate and the restricted-version gate alone: no
+    visibility condition, and no owner one but the version gate's "started by the service"."""
     sql = str(clause)
-    return "access_roles" in sql and "visibility" not in sql and "owner_sub" not in sql
+    return (
+        "access_roles" in sql
+        and "restricted_to" in sql
+        and "visibility" not in sql
+        and sql.count("owner_sub") == sql.count("owner_sub IS NULL")
+    )
 
 
 @pytest.mark.parametrize("value", [DEFAULT_ROLE, f" {DEFAULT_ROLE} "])

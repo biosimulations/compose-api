@@ -585,6 +585,8 @@ class SimulationAccess(BaseModel):
     # the roles a caller needs before anything else, for a run in a private repository's environment
     # (compose_api.registry.access); empty for every other run
     access_roles: frozenset[str] = frozenset()
+    # whom the environment version it ran in is restricted to, now; None for a version that is everyone's
+    version_restricted_to: str | None = None
 
 
 class SubmissionInfo(BaseModel):

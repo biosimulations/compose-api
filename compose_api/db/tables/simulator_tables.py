@@ -1,9 +1,9 @@
 import datetime
 import logging
 
-from sqlalchemy import BigInteger, ForeignKey, Index, String, Text, func, text
+from sqlalchemy import BigInteger, ForeignKey, Index, String, Text, func, select, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, column_property, mapped_column
 
 from compose_api.db.db_utils import DeclarativeTableBase, package_table_name
 from compose_api.db.tables.environment_tables import ORMEnvironmentVersion
@@ -120,6 +120,14 @@ class ORMSimulation(DeclarativeTableBase):
     environment_version_id: Mapped[int | None] = mapped_column(
         ForeignKey(ORMEnvironmentVersion.__tablename__ + ".id"), nullable=True, index=True
     )
+    # Whom that version is restricted to, as it stands when the run is read: none once it is everyone's. A run the
+    # service started in it (its compliance cases) is seen only by those who may see the version (authorization.py).
+    version_restricted_to: Mapped[str | None] = column_property(
+        select(ORMEnvironmentVersion.restricted_to)
+        .where(ORMEnvironmentVersion.id == environment_version_id)
+        .correlate_except(ORMEnvironmentVersion)
+        .scalar_subquery()
+    )
 
     # Who may read the simulation and everything it produced (docs/plan-observability.md O7). Its runs, events and
     # datasets carry no owner of their own: they inherit this through their foreign key.
@@ -155,4 +163,5 @@ class ORMSimulation(DeclarativeTableBase):
             owner_sub=self.owner_sub,
             visibility=Visibility(self.visibility),
             access_roles=frozenset(self.access_roles or ()),
+            version_restricted_to=self.version_restricted_to,
         )
