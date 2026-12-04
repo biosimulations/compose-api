@@ -86,7 +86,7 @@ def sync_detailed(
     client: AuthenticatedClient | Client,
     body: NewMashUpVersion,
 ) -> Response[EnvironmentVersion | ErrorDetail | UnprocessableError]:
-    """Make a version of the mash-up of exactly these entries, some at a commit of any branch
+    """Make a version of the mash-up of exactly these entries, some at a commit of a branch
 
      The mash-up of exactly `entries` and `with` (named by its set, made if it does not exist), with each
     of
@@ -94,11 +94,13 @@ def sync_detailed(
     administrators** until an
     administrator makes it the default (`PUT …/default`), whatever the flag of its entries: no run is
     given it before.
-    A commit of any branch of an entry's repository needs `updates: branches` in the manifest, and a
-    full commit (the
-    name `main` is not taken for it). It is `resolving`, then `building`, then `ready`; it never becomes
-    the default by
-    this call.
+    A commit on a branch of an entry's repository needs `updates: branches` in the manifest and is given
+    as `{branch,
+    commit}`: a full commit (the name `main` is not taken for it), that branch's head or behind it,
+    checked with GitHub
+    in the entry's own repository, so a fork's commit is refused. It is `resolving`, then `building`,
+    then `ready`; it
+    never becomes the default by this call.
 
     **Administrators only, and why:** the version is built from code no one has reviewed, as root in the
     privileged
@@ -108,8 +110,9 @@ def sync_detailed(
 
     Args:
         body (NewMashUpVersion): A version of the mash-up of exactly these registry entries
-            (administrators only): some at a commit of any
-            branch their repository has, the rest at the manifest's own.
+            (administrators only): some moved to another commit
+            (on a branch of their repository, for an entry flagged `branches`), the rest at the
+            manifest's own.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -135,7 +138,7 @@ def sync(
     client: AuthenticatedClient | Client,
     body: NewMashUpVersion,
 ) -> EnvironmentVersion | ErrorDetail | UnprocessableError | None:
-    """Make a version of the mash-up of exactly these entries, some at a commit of any branch
+    """Make a version of the mash-up of exactly these entries, some at a commit of a branch
 
      The mash-up of exactly `entries` and `with` (named by its set, made if it does not exist), with each
     of
@@ -143,11 +146,13 @@ def sync(
     administrators** until an
     administrator makes it the default (`PUT …/default`), whatever the flag of its entries: no run is
     given it before.
-    A commit of any branch of an entry's repository needs `updates: branches` in the manifest, and a
-    full commit (the
-    name `main` is not taken for it). It is `resolving`, then `building`, then `ready`; it never becomes
-    the default by
-    this call.
+    A commit on a branch of an entry's repository needs `updates: branches` in the manifest and is given
+    as `{branch,
+    commit}`: a full commit (the name `main` is not taken for it), that branch's head or behind it,
+    checked with GitHub
+    in the entry's own repository, so a fork's commit is refused. It is `resolving`, then `building`,
+    then `ready`; it
+    never becomes the default by this call.
 
     **Administrators only, and why:** the version is built from code no one has reviewed, as root in the
     privileged
@@ -157,8 +162,9 @@ def sync(
 
     Args:
         body (NewMashUpVersion): A version of the mash-up of exactly these registry entries
-            (administrators only): some at a commit of any
-            branch their repository has, the rest at the manifest's own.
+            (administrators only): some moved to another commit
+            (on a branch of their repository, for an entry flagged `branches`), the rest at the
+            manifest's own.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -179,7 +185,7 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
     body: NewMashUpVersion,
 ) -> Response[EnvironmentVersion | ErrorDetail | UnprocessableError]:
-    """Make a version of the mash-up of exactly these entries, some at a commit of any branch
+    """Make a version of the mash-up of exactly these entries, some at a commit of a branch
 
      The mash-up of exactly `entries` and `with` (named by its set, made if it does not exist), with each
     of
@@ -187,11 +193,13 @@ async def asyncio_detailed(
     administrators** until an
     administrator makes it the default (`PUT …/default`), whatever the flag of its entries: no run is
     given it before.
-    A commit of any branch of an entry's repository needs `updates: branches` in the manifest, and a
-    full commit (the
-    name `main` is not taken for it). It is `resolving`, then `building`, then `ready`; it never becomes
-    the default by
-    this call.
+    A commit on a branch of an entry's repository needs `updates: branches` in the manifest and is given
+    as `{branch,
+    commit}`: a full commit (the name `main` is not taken for it), that branch's head or behind it,
+    checked with GitHub
+    in the entry's own repository, so a fork's commit is refused. It is `resolving`, then `building`,
+    then `ready`; it
+    never becomes the default by this call.
 
     **Administrators only, and why:** the version is built from code no one has reviewed, as root in the
     privileged
@@ -201,8 +209,9 @@ async def asyncio_detailed(
 
     Args:
         body (NewMashUpVersion): A version of the mash-up of exactly these registry entries
-            (administrators only): some at a commit of any
-            branch their repository has, the rest at the manifest's own.
+            (administrators only): some moved to another commit
+            (on a branch of their repository, for an entry flagged `branches`), the rest at the
+            manifest's own.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -226,7 +235,7 @@ async def asyncio(
     client: AuthenticatedClient | Client,
     body: NewMashUpVersion,
 ) -> EnvironmentVersion | ErrorDetail | UnprocessableError | None:
-    """Make a version of the mash-up of exactly these entries, some at a commit of any branch
+    """Make a version of the mash-up of exactly these entries, some at a commit of a branch
 
      The mash-up of exactly `entries` and `with` (named by its set, made if it does not exist), with each
     of
@@ -234,11 +243,13 @@ async def asyncio(
     administrators** until an
     administrator makes it the default (`PUT …/default`), whatever the flag of its entries: no run is
     given it before.
-    A commit of any branch of an entry's repository needs `updates: branches` in the manifest, and a
-    full commit (the
-    name `main` is not taken for it). It is `resolving`, then `building`, then `ready`; it never becomes
-    the default by
-    this call.
+    A commit on a branch of an entry's repository needs `updates: branches` in the manifest and is given
+    as `{branch,
+    commit}`: a full commit (the name `main` is not taken for it), that branch's head or behind it,
+    checked with GitHub
+    in the entry's own repository, so a fork's commit is refused. It is `resolving`, then `building`,
+    then `ready`; it
+    never becomes the default by this call.
 
     **Administrators only, and why:** the version is built from code no one has reviewed, as root in the
     privileged
@@ -248,8 +259,9 @@ async def asyncio(
 
     Args:
         body (NewMashUpVersion): A version of the mash-up of exactly these registry entries
-            (administrators only): some at a commit of any
-            branch their repository has, the rest at the manifest's own.
+            (administrators only): some moved to another commit
+            (on a branch of their repository, for an entry flagged `branches`), the rest at the
+            manifest's own.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

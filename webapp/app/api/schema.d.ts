@@ -528,8 +528,9 @@ export interface paths {
          *     version is `resolving` first, while its entries are locked together in a Job of their own; one that does not
          *     resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md, step 4).
          *     `entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default branch's, or a tag's,
-         *     for `updates: main|tags`; a full commit of any branch for `updates: branches`, which makes a version **runnable
-         *     only by you and the other environment administrators** until one makes it the default.
+         *     for `updates: main|tags`; `{branch, commit}`, a full commit on that branch of the entry's own repository (its head
+         *     or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you and the other
+         *     environment administrators** until one makes it the default.
          *
          *     An environment administrator makes any version. Anyone else signed in may make a **user version** of a prebuilt
          *     environment that declares `user_builds`, while the service allows them (`user_image_versions`): an image that
@@ -606,13 +607,14 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Make a version of the mash-up of exactly these entries, some at a commit of any branch
+         * Make a version of the mash-up of exactly these entries, some at a commit of a branch
          * @description The mash-up of exactly `entries` and `with` (named by its set, made if it does not exist), with each of
          *     `entries` at its commit. This version is **runnable by you and the other environment administrators** until an
          *     administrator makes it the default (`PUT …/default`), whatever the flag of its entries: no run is given it before.
-         *     A commit of any branch of an entry's repository needs `updates: branches` in the manifest, and a full commit (the
-         *     name `main` is not taken for it). It is `resolving`, then `building`, then `ready`; it never becomes the default by
-         *     this call.
+         *     A commit on a branch of an entry's repository needs `updates: branches` in the manifest and is given as `{branch,
+         *     commit}`: a full commit (the name `main` is not taken for it), that branch's head or behind it, checked with GitHub
+         *     in the entry's own repository, so a fork's commit is refused. It is `resolving`, then `building`, then `ready`; it
+         *     never becomes the default by this call.
          *
          *     **Administrators only, and why:** the version is built from code no one has reviewed, as root in the privileged
          *     build pod. A workspace that installs from the mash-up's entries is built without rebuilding the shared environment
@@ -1369,6 +1371,24 @@ export interface components {
              * Format: binary
              */
             sbml: string;
+        };
+        /**
+         * BranchCommit
+         * @description A full commit on a branch of an entry's own repository: that branch's head or behind it, checked with GitHub
+         *     (a fork's commit is refused, though GitHub serves it as the repository's own). Only for an entry flagged `updates:
+         *     branches`.
+         */
+        BranchCommit: {
+            /**
+             * Branch
+             * @description The branch's name in the entry's repository, as git names it (never owner:branch)
+             */
+            branch: string;
+            /**
+             * Commit
+             * @description 40 lowercase hexadecimal characters
+             */
+            commit: string;
         };
         /**
          * CatalogEntry
@@ -2246,24 +2266,24 @@ export interface components {
             note?: string | null;
             /**
              * Entries
-             * @description A composed environment's flagged entries (`updates` in the manifest) moved to another commit, by entry id: a full commit on the repository's default branch, or the branch's name for its head (`updates: main`); a release tag or its commit (`updates: tags`); a full commit of any branch (`updates: branches`, which makes a version only its maker and the other environment administrators run, until an administrator makes it the default). Checked with GitHub; docs/plan-entry-updates.md
+             * @description A composed environment's flagged entries (`updates` in the manifest) moved to another commit, by entry id: a full commit on the repository's default branch, or the branch's name for its head (`updates: main`); a release tag or its commit (`updates: tags`); {branch, commit}, a full commit on a branch of the repository (`updates: branches`, which makes a version only its maker and the other environment administrators run, until an administrator makes it the default). Checked with GitHub; docs/plan-entry-updates.md
              */
             entries?: {
-                [key: string]: string;
+                [key: string]: string | components["schemas"]["BranchCommit"];
             };
         };
         /**
          * NewMashUpVersion
-         * @description A version of the mash-up of exactly these registry entries (administrators only): some at a commit of any
-         *     branch their repository has, the rest at the manifest's own.
+         * @description A version of the mash-up of exactly these registry entries (administrators only): some moved to another commit
+         *     (on a branch of their repository, for an entry flagged `branches`), the rest at the manifest's own.
          */
         NewMashUpVersion: {
             /**
              * Entries
-             * @description Entries to move, by id: a full commit their repository holds on any branch. Each must be flagged `updates: branches` in the manifest. The version is runnable by its maker and the other environment administrators until an administrator makes it the default. docs/plan-entry-updates.md
+             * @description Entries to move, by id, as their `updates` flag in the manifest allows (as on POST .../environments/{name}/versions): {branch, commit} for `branches`. The version is runnable by its maker and the other environment administrators until an administrator makes it the default. docs/plan-entry-updates.md
              */
             entries: {
-                [key: string]: string;
+                [key: string]: string | components["schemas"]["BranchCommit"];
             };
             /**
              * With

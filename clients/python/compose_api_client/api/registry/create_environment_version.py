@@ -123,9 +123,11 @@ def sync_detailed(
     step 4).
     `entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default
     branch's, or a tag's,
-    for `updates: main|tags`; a full commit of any branch for `updates: branches`, which makes a version
-    **runnable
-    only by you and the other environment administrators** until one makes it the default.
+    for `updates: main|tags`; `{branch, commit}`, a full commit on that branch of the entry's own
+    repository (its head
+    or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you
+    and the other
+    environment administrators** until one makes it the default.
 
     An environment administrator makes any version. Anyone else signed in may make a **user version** of
     a prebuilt
@@ -184,9 +186,11 @@ def sync(
     step 4).
     `entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default
     branch's, or a tag's,
-    for `updates: main|tags`; a full commit of any branch for `updates: branches`, which makes a version
-    **runnable
-    only by you and the other environment administrators** until one makes it the default.
+    for `updates: main|tags`; `{branch, commit}`, a full commit on that branch of the entry's own
+    repository (its head
+    or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you
+    and the other
+    environment administrators** until one makes it the default.
 
     An environment administrator makes any version. Anyone else signed in may make a **user version** of
     a prebuilt
@@ -240,9 +244,11 @@ async def asyncio_detailed(
     step 4).
     `entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default
     branch's, or a tag's,
-    for `updates: main|tags`; a full commit of any branch for `updates: branches`, which makes a version
-    **runnable
-    only by you and the other environment administrators** until one makes it the default.
+    for `updates: main|tags`; `{branch, commit}`, a full commit on that branch of the entry's own
+    repository (its head
+    or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you
+    and the other
+    environment administrators** until one makes it the default.
 
     An environment administrator makes any version. Anyone else signed in may make a **user version** of
     a prebuilt
@@ -299,9 +305,11 @@ async def asyncio(
     step 4).
     `entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default
     branch's, or a tag's,
-    for `updates: main|tags`; a full commit of any branch for `updates: branches`, which makes a version
-    **runnable
-    only by you and the other environment administrators** until one makes it the default.
+    for `updates: main|tags`; `{branch, commit}`, a full commit on that branch of the entry's own
+    repository (its head
+    or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you
+    and the other
+    environment administrators** until one makes it the default.
 
     An environment administrator makes any version. Anyone else signed in may make a **user version** of
     a prebuilt

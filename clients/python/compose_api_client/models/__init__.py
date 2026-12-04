@@ -11,6 +11,7 @@ from .body_run_copasi import BodyRunCopasi
 from .body_run_sedml import BodyRunSedml
 from .body_run_simulation import BodyRunSimulation
 from .body_run_tellurium import BodyRunTellurium
+from .branch_commit import BranchCommit
 from .catalog_entry import CatalogEntry
 from .check_health_health_get_response_check_health_health_get import CheckHealthHealthGetResponseCheckHealthHealthGet
 from .comparison import Comparison
@@ -169,6 +170,7 @@ __all__ = (
     "BodyRunSedml",
     "BodyRunSimulation",
     "BodyRunTellurium",
+    "BranchCommit",
     "CatalogEntry",
     "CheckHealthHealthGetResponseCheckHealthHealthGet",
     "Comparison",

@@ -782,15 +782,20 @@ def test_environments_create_moves_flagged_entries(monkeypatch: pytest.MonkeyPat
     r = invoke("environments", "create", "mash-05956395cf", "--entry", "viva-pde-particle=main", "--note", "#69")
     assert r.exit_code == 0, r.output
     assert json.loads(seen[-1].content) == {"note": "#69", "entries": {"viva-pde-particle": "main"}}
+    # an entry flagged `branches`: id=<branch>:<commit>, the spaces around each part dropped
+    r = invoke("environments", "create", "mash-05956395cf", "--entry", "pbsim-common= feat/x : " + "c" * 40)
+    assert r.exit_code == 0, r.output
+    assert json.loads(seen[-1].content) == {"entries": {"pbsim-common": {"branch": "feat/x", "commit": "c" * 40}}}
     assert invoke("environments", "create", "mash-05956395cf", "--entry", "viva-pde-particle").exit_code != 0
     twice = ("--entry", "a=main", "--entry", "a=" + "b" * 40)
     assert invoke("environments", "create", "mash-05956395cf", *twice).exit_code != 0
-    assert len(seen) == 1  # neither bad form reached the service
+    assert len(seen) == 2  # neither bad form reached the service
 
 
 def test_environments_mash_up_sends_the_entries_to_move_and_the_ones_that_join(monkeypatch: pytest.MonkeyPatch) -> None:
-    """docs/plan-entry-updates.md, "A commit on any branch": `--entry id=<commit>` moves an entry, `--with id` adds
-    one at the manifest's commit; the service checks both."""
+    """docs/plan-entry-updates.md, "A commit on any branch": `--entry id=<branch>:<commit>` moves an entry to a commit
+    on that branch (git allows no `:` in a branch's name), `--with id` adds one at the manifest's commit; the service
+    checks both."""
     seen: list[httpx.Request] = []
     version = {
         "database_id": 9, "environment_id": 1, "environment": "mash-05956395cf", "number": 1, "state": "resolving",
@@ -806,15 +811,27 @@ def test_environments_mash_up_sends_the_entries_to_move_and_the_ones_that_join(m
     )
     commit = "a" * 40
     r = invoke(
-        "environments", "mash-up", "--entry", f"pbsim-common={commit}", "--with", "libvcell", "--note", "a branch"
+        "environments",
+        "mash-up",
+        "--entry",
+        f"pbsim-common=feat/x:{commit}",
+        "--with",
+        "libvcell",
+        "--note",
+        "a branch",
     )
     assert r.exit_code == 0, r.output
     assert seen[-1].url.path == "/registry/mash-ups/versions"
     assert json.loads(seen[-1].content) == {
-        "entries": {"pbsim-common": commit},
+        "entries": {"pbsim-common": {"branch": "feat/x", "commit": commit}},
         "with": ["libvcell"],
         "note": "a branch",
     }
+    # an entry flagged `main` or `tags` still takes a bare commit or name
+    assert invoke("environments", "mash-up", "--entry", f"viva-pde-particle={commit}").exit_code == 0
+    assert json.loads(seen[-1].content) == {"entries": {"viva-pde-particle": commit}}
     assert invoke("environments", "mash-up", "--with", "libvcell").exit_code != 0  # nothing to move
     assert invoke("environments", "mash-up", "--entry", "pbsim-common").exit_code != 0
-    assert len(seen) == 1  # neither bad form reached the service
+    assert invoke("environments", "mash-up", "--entry", f"pbsim-common=:{commit}").exit_code != 0  # no branch
+    assert invoke("environments", "mash-up", "--entry", "pbsim-common=feat/x:").exit_code != 0  # no commit
+    assert len(seen) == 2  # none of the bad forms reached the service

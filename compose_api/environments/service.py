@@ -5,7 +5,7 @@ role; this module decides what a request means."""
 import datetime
 import logging
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 from compose_api.db.database_service import DatabaseService
 from compose_api.db.services.environments_db import VersionSource
@@ -16,6 +16,7 @@ from compose_api.registry.environments import EnvironmentSpec, load_environments
 from compose_api.registry.manifest import Manifest, load_manifest
 from compose_api.simulation import builds
 from compose_api.simulation.models import (
+    BranchCommit,
     EnvironmentExport,
     EnvironmentVersion,
     EnvironmentVersionDetail,
@@ -87,16 +88,27 @@ async def create(
     )
 
 
-async def _moved(
-    environment: EnvironmentSpec, manifest: Manifest, requested: dict[str, str]
-) -> tuple[Manifest, dict[str, dict[str, Any]]]:
-    """The manifest with the requested entries at their new commits, and what moved (docs/plan-entry-updates.md,
-    E2, E3): only an entry of this environment that the manifest flags with `updates`, only to a commit GitHub says
-    that flag allows. A commit equal to the manifest's moves nothing. A move to a commit of any branch (`updates:
-    branches`) is recorded with `branch: true`."""
+class _Move(NamedTuple):
+    """One entry's requested move, checked on its face: what asking GitHub needs."""
+
+    entry_id: str
+    access_role: str | None
+    git: str
+    pinned: str | None  # the manifest's commit
+    updates: upstream.Updates
+    ref: str
+    branch: str | None
+
+
+def _checked_moves(
+    environment: EnvironmentSpec, manifest: Manifest, requested: dict[str, str | BranchCommit]
+) -> list[_Move]:
+    """Every requested move, checked on its face (``upstream.check_request``) before any is asked of GitHub: only an
+    entry of this environment that the manifest flags with `updates`."""
     by_id = {e.id: e for e in manifest.entries}
-    moved: dict[str, dict[str, Any]] = {}
-    for entry_id, ref in sorted(requested.items()):
+    asked: list[_Move] = []
+    for entry_id, wanted in sorted(requested.items()):
+        ref, branch = (wanted.commit, wanted.branch) if isinstance(wanted, BranchCommit) else (wanted, None)
         entry = by_id.get(entry_id)
         if entry is None or entry_id not in environment.entries:
             raise VersionRequestError(f"{environment.name} has no entry {entry_id!r}")
@@ -104,23 +116,42 @@ async def _moved(
             raise VersionRequestError(
                 f"{entry_id!r} has no `updates` in the manifest: its commit moves by a pull request to manifest.yaml"
             )
-        client = None
-        if entry.access_role is not None:  # GitHub answers for a private repository to the service's own credential
-            token = await source_credentials.token_for([
-                source_credentials.PrivateSource(entry.install.git, entry.install.commit or "")
-            ])
-            client = upstream.github_client(token)
         try:
-            commit = await upstream.allowed_commit(entry.install.git, ref, entry.updates, client)
+            upstream.check_request(entry.install.git, ref, entry.updates, branch)
         except upstream.CommitRefusedError as e:
             raise VersionRequestError(f"{entry_id}: {e}") from e
+        asked.append(
+            _Move(entry_id, entry.access_role, entry.install.git, entry.install.commit, entry.updates, ref, branch)
+        )
+    return asked
+
+
+async def _moved(
+    environment: EnvironmentSpec, manifest: Manifest, requested: dict[str, str | BranchCommit]
+) -> tuple[Manifest, dict[str, dict[str, Any]]]:
+    """The manifest with the requested entries at their new commits, and what moved (docs/plan-entry-updates.md,
+    E2, E3): only to a commit GitHub says the entry's flag allows. A commit equal to the manifest's moves nothing. A
+    move to a commit on a branch (`updates: branches`) is recorded with the branch's name, `branch: <name>`. Every
+    request is checked first (:func:`_checked_moves`), so that one refused on its face is refused before any
+    credential is minted or GitHub is asked, for it or any other."""
+    asked = _checked_moves(environment, manifest, requested)
+    moved: dict[str, dict[str, Any]] = {}
+    for move in asked:
+        client = None
+        if move.access_role is not None:  # GitHub answers for a private repository to the service's own credential
+            token = await source_credentials.token_for([source_credentials.PrivateSource(move.git, move.pinned or "")])
+            client = upstream.github_client(token)
+        try:
+            commit = await upstream.allowed_commit(move.git, move.ref, move.updates, client, branch=move.branch)
+        except upstream.CommitRefusedError as e:
+            raise VersionRequestError(f"{move.entry_id}: {e}") from e
         except upstream.UpstreamUnavailableError as e:
-            raise UpstreamCheckError(f"{entry_id}: {e}") from e
-        if commit != entry.install.commit:
-            moved[entry_id] = {
-                "from": entry.install.commit or "",
+            raise UpstreamCheckError(f"{move.entry_id}: {e}") from e
+        if commit != move.pinned:
+            moved[move.entry_id] = {
+                "from": move.pinned or "",
                 "to": commit,
-                **({"branch": True} if entry.updates == "branches" else {}),
+                **({"branch": move.branch} if move.branch is not None else {}),
             }
     if not moved:
         return manifest, moved
@@ -147,7 +178,7 @@ async def create_composed(
     entry's bundle, and is made with its first version if it is new.
 
     The version is `restricted_to` ``created_by`` when ``restrict_to_maker`` says so, and always when an entry moved to
-    a commit of any branch (`updates: branches`): then only they and the environment administrators run it, until an
+    a commit on a branch (`updates: branches`): then only they and the environment administrators run it, until an
     administrator makes it the default. A restricted version with no maker would be one anyone may run, so it is
     refused (`VersionRequestError`), not made."""
     if request.image is not None:
@@ -162,7 +193,7 @@ async def create_composed(
     if problems:
         raise VersionRequestError("; ".join(problems))
     manifest, moved = await _moved(environment, manifest, request.entries)
-    restricted = restrict_to_maker or any(m.get("branch") for m in moved.values())
+    restricted = restrict_to_maker or any("branch" in m for m in moved.values())
     if restricted and created_by is None:
         raise VersionRequestError("a version that only its maker and the administrators run needs a maker: sign in")
     resolved_at = request.resolved_at or datetime.datetime.now(datetime.UTC)
@@ -170,7 +201,7 @@ async def create_composed(
     recorded = {
         **spec.as_json(),
         # each entry moved off its manifest commit, `{id: {"from": ..., "to": ...}}` (docs/plan-entry-updates.md, E6),
-        # with `"branch": true` for a commit of any branch
+        # with `"branch": <name>` for a commit on a branch
         **({"moved": moved} if moved else {}),
         "pixi_toml": pixi.pixi_toml(spec),
         "pixi_image": composition.pixi_image,

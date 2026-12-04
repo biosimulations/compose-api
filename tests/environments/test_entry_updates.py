@@ -168,10 +168,10 @@ async def test_an_administrator_makes_a_version_with_a_flagged_entry_moved(
     post_version: Post, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     before = _flag_pbsim_common(monkeypatch)
-    asked: list[tuple[str, str, str]] = []
+    asked: list[tuple[str, str, str, str | None]] = []
 
-    async def allowed(git_url: str, ref: str, updates: str, client: object = None) -> str:
-        asked.append((git_url, ref, updates))
+    async def allowed(git_url: str, ref: str, updates: str, client: object = None, branch: str | None = None) -> str:
+        asked.append((git_url, ref, updates, branch))
         return NEW
 
     monkeypatch.setattr(upstream, "allowed_commit", allowed)
@@ -181,7 +181,7 @@ async def test_an_administrator_makes_a_version_with_a_flagged_entry_moved(
     assert spec["moved"] == {"pbsim-common": {"from": before, "to": NEW}}
     [installed] = [e for e in spec["entries"] if e["id"] == "pbsim-common"]
     assert installed["install"]["commit"] == NEW and NEW in spec["pixi_toml"] and before not in spec["pixi_toml"]
-    assert asked == [("https://github.com/biosimulations/pbsim_common", "main", "main")]
+    assert asked == [("https://github.com/biosimulations/pbsim_common", "main", "main", None)]  # no branch for `main`
 
 
 @pytest.mark.asyncio

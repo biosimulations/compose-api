@@ -1,6 +1,7 @@
-"""A commit of any branch, built from source for an administrator (docs/plan-entry-updates.md, "A commit on any
-branch"): an entry flagged `updates: branches` moves to any commit its repository holds, and the version that makes is
-runnable by its maker and the other environment administrators; `POST /registry/mash-ups/versions` makes the
+"""A commit on a branch, built from source for an administrator (docs/plan-entry-updates.md, "A commit on any
+branch"): an entry flagged `updates: branches` moves to `{branch, commit}`, a commit on that branch of its own
+repository (never a fork's, though GitHub serves a fork's commit as the repository's own), and the version that makes
+is runnable by its maker and the other environment administrators; `POST /registry/mash-ups/versions` makes the
 mash-up of exactly some entries at such commits, restricted so whatever the flag.
 
 GitHub answers as it did when its answers were captured (tests/fixtures/resources/github-commits/); the service's own
@@ -26,13 +27,22 @@ from compose_api.environments import lifecycle, source_credentials
 from compose_api.environments import service as environment_service
 from compose_api.registry import upstream
 from compose_api.registry.manifest import Manifest, RegistryEntry, load_manifest
-from compose_api.simulation.models import NewEnvironmentVersion, SimulationFileType, VersionState
+from compose_api.simulation.models import BranchCommit, NewEnvironmentVersion, SimulationFileType, VersionState
 from tests.environments.test_mash_up_creation import COPASI, DOSE, NEEDED, USER, fresh  # noqa: F401
 from tests.fixtures.mash_up_fixtures import Locks
 
 CAPTURES = Path(__file__).resolve().parents[1] / "fixtures" / "resources" / "github-commits"
 REPOSITORY = "/repos/biosimulations/pbsim_common"
 ON_A_BRANCH = "04f5dd23a4c7d3f7db01af0ea5c3c5fc8d1ee220"  # dependabot/uv/cryptography-48.0.1: not on main
+BRANCH = "dependabot/uv/cryptography-48.0.1"  # ON_A_BRANCH is its head
+BEHIND = "2161fd491bc7a230aa139101ef1cdc06003e4f8a"  # ON_A_BRANCH's parent: on BRANCH, behind its head
+OTHER_BRANCHS_HEAD = "175e52d2391cba0a2decd2634490cb946dd345ef"  # feat/utc-step-options: BRANCH does not hold it
+MAIN_HEAD = "8479cdd00d8fd52f39c0831aa9da03dad4a8efd0"
+BEHIND_MAIN = "chore/version-0.1.3.dev0"  # its head is ON_MAIN: MAIN_HEAD is ahead of it
+# A commit only a fork holds: AryaSingh22/process-bigraph's branch debug-check-updates. process-bigraph answers for it.
+PROCESS_BIGRAPH = "/repos/vivarium-collective/process-bigraph"
+FORKS_COMMIT = "79b2ed869ec25d083ce67b434bd1bb82656d81c5"
+PROCESS_BIGRAPH_MAIN_HEAD = "2756dff6bbb55e43970ee3fe914bfb8d4a234da0"
 ON_MAIN = "93ae0b590f00c8cc602f16fb0afaa97e37a09193"  # chore/version-0.1.3.dev0: main contains it
 NOBODY_HAS = "e" * 40
 _PINNED = next(e for e in load_manifest().entries if e.id == "pbsim-common").install
@@ -65,12 +75,22 @@ def github(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)  # whatever this machine has, the requests start anonymous
     answers = {
         REPOSITORY: "repository",
-        f"{REPOSITORY}/commits/{ON_A_BRANCH}": "commit-on-a-branch",
-        f"{REPOSITORY}/commits/{ON_MAIN}": "commit-on-a-branch",  # a commit GitHub has: its answer's shape is the same
-        f"{REPOSITORY}/commits/{MANIFEST_COMMIT}": "commit-on-a-branch",
-        f"{REPOSITORY}/commits/{NOBODY_HAS}": "commit-not-found",
         f"{REPOSITORY}/compare/main...{ON_A_BRANCH}": "compare-diverged",
         f"{REPOSITORY}/compare/main...{ON_MAIN}": "compare-on-main",
+        f"{REPOSITORY}/branches/{BRANCH}": "branch-of-the-commit",
+        f"{REPOSITORY}/branches/main": "branch-main",
+        f"{REPOSITORY}/branches/no-such-branch-xyz": "branch-not-found",
+        f"{REPOSITORY}/branches/{BEHIND_MAIN}": "branch-behind-main",
+        f"{REPOSITORY}/compare/{ON_MAIN}...{MAIN_HEAD}": "compare-ahead",
+        f"{PROCESS_BIGRAPH}/branches/master": "branch-renamed",
+        f"{REPOSITORY}/compare/{ON_A_BRANCH}...{ON_A_BRANCH}": "compare-identical",
+        f"{REPOSITORY}/compare/{ON_A_BRANCH}...{BEHIND}": "compare-behind",
+        f"{REPOSITORY}/compare/{ON_A_BRANCH}...{OTHER_BRANCHS_HEAD}": "compare-other-branch",
+        f"{REPOSITORY}/compare/{ON_A_BRANCH}...{NOBODY_HAS}": "compare-nobody-has",
+        f"{REPOSITORY}/compare/{MAIN_HEAD}...{MANIFEST_COMMIT}": "compare-manifest-on-main",
+        f"{PROCESS_BIGRAPH}/commits/{FORKS_COMMIT}": "fork-commit-on-the-parent",
+        f"{PROCESS_BIGRAPH}/branches/main": "fork-parent-branch-main",
+        f"{PROCESS_BIGRAPH}/compare/{PROCESS_BIGRAPH_MAIN_HEAD}...{FORKS_COMMIT}": "fork-compare",
     }
     seen: list[httpx.Request] = []
 
@@ -131,8 +151,13 @@ def post(api: FastAPI) -> Post:
 MASH_UPS = "/registry/mash-ups/versions"
 
 
-def _body(commit: str = ON_A_BRANCH) -> dict[str, Any]:
-    return {"entries": {ENTRY: commit}, "with": OTHERS, "note": "a branch of pbsim_common"}
+def _at(commit: str = ON_A_BRANCH, branch: str | None = BRANCH) -> str | dict[str, str]:
+    """An entry's move: ``{branch, commit}``, or the bare commit (or name) when ``branch`` is None."""
+    return commit if branch is None else {"branch": branch, "commit": commit}
+
+
+def _body(commit: str = ON_A_BRANCH, branch: str | None = BRANCH) -> dict[str, Any]:
+    return {"entries": {ENTRY: _at(commit, branch)}, "with": OTHERS, "note": "a branch of pbsim_common"}
 
 
 async def _versions(database_service: DatabaseServiceSQL) -> list[Any]:
@@ -156,15 +181,19 @@ async def test_an_administrator_makes_a_mash_up_version_at_a_commit_of_a_branch(
     version = created.json()
     name = lifecycle.mash_up_name(NEEDED)
     assert (version["environment"], version["state"], version["restricted_to"]) == (name, "resolving", ADMIN.subject)
-    assert version["spec"]["moved"] == {ENTRY: {"from": manifest_commit, "to": ON_A_BRANCH, "branch": True}}
+    assert version["spec"]["moved"] == {ENTRY: {"from": manifest_commit, "to": ON_A_BRANCH, "branch": BRANCH}}
     # made by the route: the mash-up of exactly these entries, never the default
     environments_db = database_service.get_environments_db()
     record = next(r for r in await environments_db.environments() if r.name == name)
     assert (record.kind, record.entries) == ("mash-up", sorted(NEEDED))
     assert await environments_db.get_default(name) is None
-    # asked of GitHub as anyone: the entry is public
-    assert [r.url.path for r in github] == [f"{REPOSITORY}/commits/{ON_A_BRANCH}"]
-    assert "authorization" not in github[0].headers
+    # asked of GitHub as anyone (the entry is public): the branch, in the entry's own repository, then the commit
+    # against the branch's head; never whether the commit exists, which a fork's commit passes
+    assert [r.url.path for r in github] == [
+        f"{REPOSITORY}/branches/{BRANCH}",
+        f"{REPOSITORY}/compare/{ON_A_BRANCH}...{ON_A_BRANCH}",
+    ]
+    assert all("authorization" not in r.headers for r in github)
 
 
 @pytest.mark.asyncio
@@ -287,9 +316,10 @@ async def test_only_forty_lowercase_hex_characters_are_a_commit(
 ) -> None:
     """The commit goes into the path of a request to GitHub, so what is not one is refused before any request names
     it: the `main` flag takes the same word, and answers a name that is not one only for its default branch."""
+    branch = BRANCH if updates == "branches" else None
     with pytest.raises(upstream.CommitRefusedError):
-        await upstream.allowed_commit("https://github.com/biosimulations/pbsim_common", ref, updates)
-    assert [r.url.path for r in github if "/commits/" in r.url.path or "/compare/" in r.url.path] == []
+        await upstream.allowed_commit("https://github.com/biosimulations/pbsim_common", ref, updates, branch=branch)
+    assert [r.url.path for r in github if "/repos/" in r.url.path and r.url.path != REPOSITORY] == []
 
 
 @pytest.mark.asyncio
@@ -306,7 +336,9 @@ async def test_a_commit_with_a_trailing_newline_is_a_422_and_makes_nothing(
 @pytest.mark.asyncio
 async def test_a_refusal_says_what_is_wrong_with_a_commit_that_is_not_lowercase() -> None:
     with pytest.raises(upstream.CommitRefusedError, match="lowercase"):
-        await upstream.allowed_commit("https://github.com/biosimulations/pbsim_common", ON_A_BRANCH.upper(), "branches")
+        await upstream.allowed_commit(
+            "https://github.com/biosimulations/pbsim_common", ON_A_BRANCH.upper(), "branches", branch=BRANCH
+        )
 
 
 @pytest.mark.asyncio
@@ -314,14 +346,14 @@ async def test_a_commit_off_the_default_branch_is_taken_only_for_an_entry_flagge
     post: Post, github: list[httpx.Request], database_service: DatabaseServiceSQL, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _flagged(monkeypatch, "main")
-    refused = await post(MASH_UPS, _body())
+    refused = await post(MASH_UPS, _body(branch=None))
     assert refused.status_code == 422 and "not on" in refused.json()["detail"]
     assert "diverged" in refused.json()["detail"]
     await _nothing_was_made(database_service)
 
 
 async def _administrators_own_route(
-    api: FastAPI, database_service: DatabaseServiceSQL, entries: dict[str, str]
+    api: FastAPI, database_service: DatabaseServiceSQL, entries: dict[str, Any]
 ) -> httpx.Response:
     """`POST …/environments/{name}/versions` with `entries`, the route a flagged entry's commit moved by already
     (docs/plan-entry-updates.md, step 1), for a mash-up that exists."""
@@ -350,17 +382,18 @@ async def test_a_commit_of_the_default_branch_makes_a_version_anyone_may_see_on_
 
 
 FLAGGED_AND_MOVED = {
-    "a commit of the default branch, for `main`": ("main", ON_MAIN),
-    "a commit of a branch, for `branches`": ("branches", ON_A_BRANCH),
-    "the manifest's own commit, for `branches`": ("branches", "the manifest's"),
+    "a commit of the default branch, for `main`": ("main", ON_MAIN, None),
+    "a commit of a branch, for `branches`": ("branches", ON_A_BRANCH, BRANCH),
+    "the manifest's own commit, for `branches`": ("branches", "the manifest's", "main"),
 }
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("flag", "commit"), FLAGGED_AND_MOVED.values(), ids=FLAGGED_AND_MOVED.keys())
+@pytest.mark.parametrize(("flag", "commit", "branch"), FLAGGED_AND_MOVED.values(), ids=FLAGGED_AND_MOVED.keys())
 async def test_the_mash_up_route_makes_a_version_only_administrators_may_see_whatever_the_flag(
     flag: str,
     commit: str,
+    branch: str | None,
     post: Post,
     github: list[httpx.Request],
     database_service: DatabaseServiceSQL,
@@ -369,7 +402,7 @@ async def test_the_mash_up_route_makes_a_version_only_administrators_may_see_wha
     """It is built from what the administrator gave, so it is theirs to run until one makes it the default: a
     mash-up has no default when this version is made, and a run is given the first version a mash-up has."""
     manifest_commit = _flagged(monkeypatch, flag)
-    made = await post(MASH_UPS, _body(manifest_commit if commit == "the manifest's" else commit))
+    made = await post(MASH_UPS, _body(manifest_commit if commit == "the manifest's" else commit, branch))
     assert made.status_code == 201, made.text
     assert made.json()["restricted_to"] == ADMIN.subject
     assert made.json()["state"] == "resolving"
@@ -377,10 +410,11 @@ async def test_the_mash_up_route_makes_a_version_only_administrators_may_see_wha
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("flag", "commit"), FLAGGED_AND_MOVED.values(), ids=FLAGGED_AND_MOVED.keys())
+@pytest.mark.parametrize(("flag", "commit", "branch"), FLAGGED_AND_MOVED.values(), ids=FLAGGED_AND_MOVED.keys())
 async def test_a_mash_up_version_made_here_is_not_used_by_a_run_that_needs_the_same_entries(
     flag: str,
     commit: str,
+    branch: str | None,
     post: Post,
     github: list[httpx.Request],
     database_service: DatabaseServiceSQL,
@@ -390,7 +424,7 @@ async def test_a_mash_up_version_made_here_is_not_used_by_a_run_that_needs_the_s
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     manifest_commit = _flagged(monkeypatch, flag)
-    made = await post(MASH_UPS, _body(manifest_commit if commit == "the manifest's" else commit))
+    made = await post(MASH_UPS, _body(manifest_commit if commit == "the manifest's" else commit, branch))
     assert made.status_code == 201, made.text
     document = {f"p{i}": {"_type": "process", "address": a} for i, a in enumerate((COPASI, DOSE))}
     path = tmp_path / "doc.pbg"
@@ -430,7 +464,7 @@ async def test_a_run_with_the_lock_of_a_restricted_version_is_refused_until_it_i
 
     monkeypatch.setattr(build_k8s, "lock_composed", the_same_packages)
     manifest_commit = _flagged(monkeypatch, "branches")
-    made = await post(MASH_UPS, _body(manifest_commit))
+    made = await post(MASH_UPS, _body(manifest_commit, "main"))
     assert made.status_code == 201, made.text
     name = lifecycle.mash_up_name(NEEDED)
     environments_db = database_service.get_environments_db()
@@ -468,7 +502,7 @@ async def test_a_private_entrys_commit_is_asked_of_github_with_the_services_toke
     monkeypatch.setattr(source_credentials, "token_for", token_for)
     created = await post(MASH_UPS, _body(), ADMIN_WITH_THE_ROLE)
     assert created.status_code == 201, created.text
-    assert [r.headers.get("authorization") for r in github] == ["Bearer the-apps-token"]
+    assert [r.headers.get("authorization") for r in github] == ["Bearer the-apps-token"] * 2  # branch, compare
     # the token is asked for the entry's own repository, and for no other
     assert asked and set(asked) == {("biosimulations", "pbsim_common")}
 
@@ -512,7 +546,7 @@ async def test_the_administrators_own_route_makes_a_version_of_a_branch_commit_t
     """A branch's commit makes a restricted version on the route a flagged entry's commit moved by already
     (docs/plan-entry-updates.md, step 1) as well."""
     _flagged(monkeypatch, "branches")
-    created = await _administrators_own_route(api, database_service, {ENTRY: ON_A_BRANCH})
+    created = await _administrators_own_route(api, database_service, {ENTRY: _at()})
     assert created.status_code == 201, created.text
     assert created.json()["restricted_to"] == ADMIN.subject
 
@@ -523,7 +557,7 @@ async def test_what_the_entries_require_must_be_named_and_nothing_is_made_withou
 ) -> None:
     """A mash-up is of exactly the entries named: one that needs another is a 422 that says which."""
     _flagged(monkeypatch, "branches")
-    refused = await post(MASH_UPS, {"entries": {ENTRY: ON_A_BRANCH}})
+    refused = await post(MASH_UPS, {"entries": {ENTRY: _at()}})
     assert refused.status_code == 422, refused.text
     missing = sorted(NEEDED - {ENTRY})[0]
     assert missing in refused.json()["detail"]
@@ -541,7 +575,7 @@ async def test_an_entry_the_manifest_does_not_flag_is_a_422_and_nothing_is_made(
     await _nothing_was_made(database_service)
 
 
-MOVED_TO_A_BRANCH = NewEnvironmentVersion(entries={ENTRY: ON_A_BRANCH})
+MOVED_TO_A_BRANCH = NewEnvironmentVersion(entries={ENTRY: BranchCommit(branch=BRANCH, commit=ON_A_BRANCH)})
 
 
 @pytest.mark.asyncio
@@ -581,17 +615,225 @@ async def test_upstream_takes_a_commit_the_repository_holds_and_says_why_it_does
     github: list[httpx.Request],
 ) -> None:
     url = "https://github.com/biosimulations/pbsim_common"
-    assert await upstream.allowed_commit(url, ON_A_BRANCH, "branches") == ON_A_BRANCH
+    assert await upstream.allowed_commit(url, ON_A_BRANCH, "branches", branch=BRANCH) == ON_A_BRANCH
     with pytest.raises(upstream.CommitRefusedError, match="has no commit"):
-        await upstream.allowed_commit(url, NOBODY_HAS, "branches")
-    with pytest.raises(upstream.CommitRefusedError, match="has no commit"):
-        await upstream.allowed_commit("https://github.com/biosimulations/no-such-repo-xyz", ON_A_BRANCH, "branches")
+        await upstream.allowed_commit(url, NOBODY_HAS, "branches", branch=BRANCH)
+    with pytest.raises(upstream.CommitRefusedError, match="has no branch"):
+        await upstream.allowed_commit(
+            "https://github.com/biosimulations/no-such-repo-xyz", ON_A_BRANCH, "branches", branch=BRANCH
+        )
     with pytest.raises(upstream.CommitRefusedError, match="not a GitHub repository"):
-        await upstream.allowed_commit("https://gitlab.com/example/thing", ON_A_BRANCH, "branches")
+        await upstream.allowed_commit("https://gitlab.com/example/thing", ON_A_BRANCH, "branches", branch=BRANCH)
 
 
 @pytest.mark.asyncio
 async def test_upstream_unavailable_is_not_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(upstream, "transport", httpx.MockTransport(lambda request: httpx.Response(503)))
     with pytest.raises(upstream.UpstreamUnavailableError, match="503"):
-        await upstream.allowed_commit("https://github.com/biosimulations/pbsim_common", ON_A_BRANCH, "branches")
+        await upstream.allowed_commit(
+            "https://github.com/biosimulations/pbsim_common", ON_A_BRANCH, "branches", branch=BRANCH
+        )
+
+
+PROCESS_BIGRAPH_URL = "https://github.com/vivarium-collective/process-bigraph"
+
+
+@pytest.mark.asyncio
+async def test_a_forks_commit_is_refused_though_github_serves_it_as_the_repositorys_own(
+    github: list[httpx.Request],
+) -> None:
+    """The fork hole: GitHub answers `GET /repos/{repository}/commits/{sha}` with 200 for a commit only a fork holds
+    (captured: process-bigraph answering for AryaSingh22/process-bigraph's merge commit, which no branch of
+    process-bigraph holds). A check that the commit exists would let anyone with a fork choose what an administrator
+    builds as root. The branch is looked up in the repository itself, and the commit compared with its head."""
+    served = json.loads((CAPTURES / "fork-commit-on-the-parent.json").read_text())
+    assert (served["status"], served["body"]["sha"]) == (200, FORKS_COMMIT)  # what made existence no proof
+    with pytest.raises(
+        upstream.CommitRefusedError, match=r"not on vivarium-collective/process-bigraph's branch 'main' \(diverged\)"
+    ):
+        await upstream.allowed_commit(PROCESS_BIGRAPH_URL, FORKS_COMMIT, "branches", branch="main")
+    assert [r.url.path for r in github] == [
+        f"{PROCESS_BIGRAPH}/branches/main",
+        f"{PROCESS_BIGRAPH}/compare/{PROCESS_BIGRAPH_MAIN_HEAD}...{FORKS_COMMIT}",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_behind_the_branchs_head_is_taken_and_one_the_branch_does_not_hold_is_not(
+    github: list[httpx.Request],
+) -> None:
+    url = "https://github.com/biosimulations/pbsim_common"
+    assert await upstream.allowed_commit(url, BEHIND, "branches", branch=BRANCH) == BEHIND
+    with pytest.raises(
+        upstream.CommitRefusedError, match=r"not on biosimulations/pbsim_common's branch .* \(diverged\)"
+    ):
+        await upstream.allowed_commit(url, OTHER_BRANCHS_HEAD, "branches", branch=BRANCH)
+
+
+@pytest.mark.asyncio
+async def test_a_branch_the_repository_does_not_have_is_a_422_and_nothing_is_made(
+    post: Post, github: list[httpx.Request], database_service: DatabaseServiceSQL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _flagged(monkeypatch, "branches")
+    refused = await post(MASH_UPS, _body(branch="no-such-branch-xyz"))
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == f"{ENTRY}: biosimulations/pbsim_common has no branch 'no-such-branch-xyz'"
+    await _nothing_was_made(database_service)
+
+
+@pytest.mark.asyncio
+async def test_a_branchs_name_is_one_segment_of_the_path(github: list[httpx.Request]) -> None:
+    """A name's `/` is escaped, so the name cannot reach another of GitHub's paths."""
+    await upstream.allowed_commit(
+        "https://github.com/biosimulations/pbsim_common", ON_A_BRANCH, "branches", branch=BRANCH
+    )
+    assert github[0].url.raw_path.decode() == f"{REPOSITORY}/branches/dependabot%2Fuv%2Fcryptography-48.0.1"
+
+
+NOT_A_BRANCH = {
+    "another repository's branch": "AryaSingh22:debug-check-updates",
+    "empty": "",
+    "a dot": ".",
+    "two dots": "..",
+    "two dots inside": "a..b",
+    "a part starting with a dot": "feat/.hidden",
+    "ending with .lock": "feat.lock",
+    "a space": "a b",
+    "a query": "a?b",
+    "a newline": "a\nb",
+    "a backslash": "a\\b",
+    "a tilde": "a~1",
+    "a caret": "a^",
+    "an asterisk": "a*",
+    "a bracket": "a[b",
+    "@{": "a@{b",
+    "@ alone": "@",
+    "HEAD": "HEAD",
+    "a leading dash": "-x",
+    "a leading slash": "/a",
+    "a trailing slash": "a/",
+    "two slashes": "a//b",
+    "a trailing dot": "a.",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("branch", NOT_A_BRANCH.values(), ids=NOT_A_BRANCH.keys())
+async def test_a_name_git_would_not_give_a_branch_is_refused_before_github_is_asked(
+    branch: str, github: list[httpx.Request]
+) -> None:
+    """git-check-ref-format(1)'s rules (`git check-ref-format --branch` agrees on every name here but `@`, which it
+    reads as the current branch). A second line, behind the lookup in the repository itself: `:` among them, which
+    GitHub's compare reads as another repository's branch (the name never reaches compare here)."""
+    with pytest.raises(upstream.CommitRefusedError, match="not a name git allows a branch"):
+        await upstream.allowed_commit(
+            "https://github.com/biosimulations/pbsim_common", ON_A_BRANCH, "branches", branch=branch
+        )
+    assert github == []
+
+
+@pytest.mark.asyncio
+async def test_an_entry_flagged_branches_names_the_branch_and_no_other_flag_is_given_one(
+    post: Post, github: list[httpx.Request], database_service: DatabaseServiceSQL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _flagged(monkeypatch, "branches")
+    refused = await post(MASH_UPS, _body(branch=None))
+    assert refused.status_code == 422 and "name the branch" in refused.json()["detail"]
+    _flagged(monkeypatch, "main")
+    refused = await post(MASH_UPS, _body())
+    assert refused.status_code == 422 and "only an entry flagged `updates: branches`" in refused.json()["detail"]
+    assert github == []
+    await _nothing_was_made(database_service)
+
+
+def test_a_request_takes_a_branch_and_a_commit_and_nothing_else() -> None:
+    from compose_api.simulation.models import NewMashUpVersion
+
+    named = NewMashUpVersion.model_validate({"entries": {ENTRY: {"branch": BRANCH, "commit": ON_A_BRANCH}}})
+    assert named.entries[ENTRY] == BranchCommit(branch=BRANCH, commit=ON_A_BRANCH)
+    with pytest.raises(ValueError, match="extra"):
+        NewMashUpVersion.model_validate({"entries": {ENTRY: {"branch": BRANCH, "commit": ON_A_BRANCH, "repo": "x"}}})
+
+
+@pytest.mark.asyncio
+async def test_a_commit_ahead_of_the_branchs_head_is_refused(github: list[httpx.Request]) -> None:
+    """A commit made on top of a branch's head anywhere else (a fork's, or another branch's) compares `ahead` of it:
+    it is not on the branch. Captured: `main`'s head is ahead of the head of a branch `main` contains."""
+    with pytest.raises(
+        upstream.CommitRefusedError, match=rf"not on biosimulations/pbsim_common's branch '{BEHIND_MAIN}' \(ahead\)"
+    ):
+        await upstream.allowed_commit(
+            "https://github.com/biosimulations/pbsim_common", MAIN_HEAD, "branches", branch=BEHIND_MAIN
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_renamed_branch_is_refused_by_its_old_name(github: list[httpx.Request]) -> None:
+    """GitHub answers for a renamed branch with the one it is now (process-bigraph's `master` is `main`): the branch
+    recorded must be the branch checked."""
+    with pytest.raises(upstream.CommitRefusedError, match="answers for 'master' with its branch 'main'"):
+        await upstream.allowed_commit(PROCESS_BIGRAPH_URL, PROCESS_BIGRAPH_MAIN_HEAD, "branches", branch="master")
+
+
+@pytest.mark.asyncio
+async def test_a_tags_entry_is_given_no_branch(
+    post: Post, github: list[httpx.Request], database_service: DatabaseServiceSQL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _flagged(monkeypatch, "tags")
+    refused = await post(MASH_UPS, _body())
+    assert refused.status_code == 422 and "only an entry flagged `updates: branches`" in refused.json()["detail"]
+    assert github == []
+    await _nothing_was_made(database_service)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("app_id", ["the service's App", ""], ids=["with an App", "with no App"])
+async def test_a_private_entrys_request_refused_on_its_face_mints_no_token(
+    app_id: str,
+    post: Post,
+    github: list[httpx.Request],
+    database_service: DatabaseServiceSQL,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request that is wrong whatever GitHub would answer is a 422, before the App is asked for a token: not a 503
+    on a deployment that has no App, and no token minted for nothing."""
+    _flagged(monkeypatch, "branches", access_role=PRIVATE_ROLE)
+    minted: list[object] = []
+
+    async def token_for(sources: Iterable[source_credentials.PrivateSource], min_lifetime: int = 0) -> str:
+        minted.append(sources)
+        return "the-apps-token"
+
+    monkeypatch.setattr(source_credentials, "token_for", token_for)
+    with override_settings(**({"github_app_id": ""} if not app_id else {})):
+        for body, why in (
+            (_body(branch=None), "name the branch"),
+            (_body(branch="AryaSingh22:debug-check-updates"), "not a name git allows a branch"),
+            (_body("zz"), "is not a full commit"),
+        ):
+            refused = await post(MASH_UPS, body, ADMIN_WITH_THE_ROLE)
+            assert refused.status_code == 422 and why in refused.json()["detail"], refused.text
+    assert minted == [] and github == []
+    await _nothing_was_made(database_service)
+
+
+@pytest.mark.asyncio
+async def test_every_entrys_request_is_checked_before_github_is_asked_for_any(
+    post: Post, github: list[httpx.Request], database_service: DatabaseServiceSQL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Entries are taken in order of their ids: pbsim-common's good request is not asked of GitHub before
+    viva-basic-processes's, refused on its face, is refused."""
+    second = "viva-basic-processes"
+    manifest = load_manifest()
+    flagged = Manifest(
+        entries=[
+            e.model_copy(update={"updates": "branches"}) if e.id in (ENTRY, second) else e for e in manifest.entries
+        ]
+    )
+    monkeypatch.setattr(environment_service, "load_manifest", lambda: flagged)
+    monkeypatch.setattr(lifecycle, "load_manifest", lambda: flagged)
+    body = {"entries": {ENTRY: _at(), second: "a" * 40}, "with": sorted(NEEDED - {ENTRY, second})}
+    refused = await post(MASH_UPS, body)
+    assert refused.status_code == 422 and f"{second}: name the branch" in refused.json()["detail"], refused.text
+    assert github == []
+    await _nothing_was_made(database_service)

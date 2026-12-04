@@ -1414,16 +1414,17 @@ paths:
         \ of their own; one that does not\nresolve is `failed`, with pixi's explanation\
         \ in `failure` (docs/plan-environment-composition.md, step 4).\n`entries`\
         \ moves a flagged entry to another commit (docs/plan-entry-updates.md): the\
-        \ default branch's, or a tag's,\nfor `updates: main|tags`; a full commit of\
-        \ any branch for `updates: branches`, which makes a version **runnable\nonly\
-        \ by you and the other environment administrators** until one makes it the\
-        \ default.\n\nAn environment administrator makes any version. Anyone else\
-        \ signed in may make a **user version** of a prebuilt\nenvironment that declares\
-        \ `user_builds`, while the service allows them (`user_image_versions`): an\
-        \ image that\nenvironment's repository's CI built, as its signed build provenance\
-        \ and its revision label both prove. It is\nrunnable, and visible, by its\
-        \ creator alone (and administrators) until an administrator makes it the default\n\
-        (docs/plan-environment-versions.md, \"User versions\")."
+        \ default branch's, or a tag's,\nfor `updates: main|tags`; `{branch, commit}`,\
+        \ a full commit on that branch of the entry's own repository (its head\nor\
+        \ behind it; never a fork's), for `updates: branches`, which makes a version\
+        \ **runnable only by you and the other\nenvironment administrators** until\
+        \ one makes it the default.\n\nAn environment administrator makes any version.\
+        \ Anyone else signed in may make a **user version** of a prebuilt\nenvironment\
+        \ that declares `user_builds`, while the service allows them (`user_image_versions`):\
+        \ an image that\nenvironment's repository's CI built, as its signed build\
+        \ provenance and its revision label both prove. It is\nrunnable, and visible,\
+        \ by its creator alone (and administrators) until an administrator makes it\
+        \ the default\n(docs/plan-environment-versions.md, \"User versions\")."
       operationId: create-environment-version
       parameters:
       - name: name
@@ -1719,19 +1720,21 @@ paths:
       tags:
       - Registry
       summary: Make a version of the mash-up of exactly these entries, some at a commit
-        of any branch
+        of a branch
       description: "The mash-up of exactly `entries` and `with` (named by its set,\
         \ made if it does not exist), with each of\n`entries` at its commit. This\
         \ version is **runnable by you and the other environment administrators**\
         \ until an\nadministrator makes it the default (`PUT \u2026/default`), whatever\
-        \ the flag of its entries: no run is given it before.\nA commit of any branch\
-        \ of an entry's repository needs `updates: branches` in the manifest, and\
-        \ a full commit (the\nname `main` is not taken for it). It is `resolving`,\
-        \ then `building`, then `ready`; it never becomes the default by\nthis call.\n\
-        \n**Administrators only, and why:** the version is built from code no one\
-        \ has reviewed, as root in the privileged\nbuild pod. A workspace that installs\
-        \ from the mash-up's entries is built without rebuilding the shared environment\n\
-        (docs/plan-entry-updates.md, \"A commit on any branch\")."
+        \ the flag of its entries: no run is given it before.\nA commit on a branch\
+        \ of an entry's repository needs `updates: branches` in the manifest and is\
+        \ given as `{branch,\ncommit}`: a full commit (the name `main` is not taken\
+        \ for it), that branch's head or behind it, checked with GitHub\nin the entry's\
+        \ own repository, so a fork's commit is refused. It is `resolving`, then `building`,\
+        \ then `ready`; it\nnever becomes the default by this call.\n\n**Administrators\
+        \ only, and why:** the version is built from code no one has reviewed, as\
+        \ root in the privileged\nbuild pod. A workspace that installs from the mash-up's\
+        \ entries is built without rebuilding the shared environment\n(docs/plan-entry-updates.md,\
+        \ \"A commit on any branch\")."
       operationId: create-mash-up-version
       requestBody:
         content:
@@ -3830,6 +3833,30 @@ components:
       required:
       - sbml
       title: Body_run-tellurium
+    BranchCommit:
+      properties:
+        branch:
+          type: string
+          title: Branch
+          description: The branch's name in the entry's repository, as git names it
+            (never owner:branch)
+        commit:
+          type: string
+          title: Commit
+          description: 40 lowercase hexadecimal characters
+      additionalProperties: false
+      type: object
+      required:
+      - branch
+      - commit
+      title: BranchCommit
+      description: 'A full commit on a branch of an entry''s own repository: that
+        branch''s head or behind it, checked with GitHub
+
+        (a fork''s commit is refused, though GitHub serves it as the repository''s
+        own). Only for an entry flagged `updates:
+
+        branches`.'
     CatalogEntry:
       properties:
         id:
@@ -5288,16 +5315,18 @@ components:
           title: Note
         entries:
           additionalProperties:
-            type: string
+            anyOf:
+            - type: string
+            - $ref: '#/components/schemas/BranchCommit'
           type: object
           title: Entries
           description: 'A composed environment''s flagged entries (`updates` in the
             manifest) moved to another commit, by entry id: a full commit on the repository''s
             default branch, or the branch''s name for its head (`updates: main`);
-            a release tag or its commit (`updates: tags`); a full commit of any branch
-            (`updates: branches`, which makes a version only its maker and the other
-            environment administrators run, until an administrator makes it the default).
-            Checked with GitHub; docs/plan-entry-updates.md'
+            a release tag or its commit (`updates: tags`); {branch, commit}, a full
+            commit on a branch of the repository (`updates: branches`, which makes
+            a version only its maker and the other environment administrators run,
+            until an administrator makes it the default). Checked with GitHub; docs/plan-entry-updates.md'
       additionalProperties: false
       type: object
       title: NewEnvironmentVersion
@@ -5315,14 +5344,16 @@ components:
       properties:
         entries:
           additionalProperties:
-            type: string
+            anyOf:
+            - type: string
+            - $ref: '#/components/schemas/BranchCommit'
           type: object
           minProperties: 1
           title: Entries
-          description: 'Entries to move, by id: a full commit their repository holds
-            on any branch. Each must be flagged `updates: branches` in the manifest.
-            The version is runnable by its maker and the other environment administrators
-            until an administrator makes it the default. docs/plan-entry-updates.md'
+          description: 'Entries to move, by id, as their `updates` flag in the manifest
+            allows (as on POST .../environments/{name}/versions): {branch, commit}
+            for `branches`. The version is runnable by its maker and the other environment
+            administrators until an administrator makes it the default. docs/plan-entry-updates.md'
         with:
           items:
             type: string
@@ -5340,9 +5371,10 @@ components:
       - entries
       title: NewMashUpVersion
       description: 'A version of the mash-up of exactly these registry entries (administrators
-        only): some at a commit of any
+        only): some moved to another commit
 
-        branch their repository has, the rest at the manifest''s own.'
+        (on a branch of their repository, for an entry flagged `branches`), the rest
+        at the manifest''s own.'
     NoTaskAccepted:
       properties:
         message:

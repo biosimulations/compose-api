@@ -197,13 +197,13 @@ async def _builds_under_way(database_service: DatabaseService) -> int:
 async def mash_up_version(
     database_service: DatabaseService, request: NewMashUpVersion, created_by: str, roles: frozenset[str]
 ) -> EnvironmentVersion:
-    """A new version of the mash-up of exactly the entries ``request`` names, resolving: some entries at commits of any
-    branch they allow (`updates: branches`). The version is always restricted to its maker (and the administrators),
-    whatever the flag, because a mash-up with no default is given to the next run that needs its entries
-    (``mash_up_for``) and this one is built from what the administrator gave. It is never made the default here. The
-    mash-up is made with this version, so a request that is refused leaves nothing behind. The entries are those
-    ``roles`` may use. `environment_service.VersionRequestError` when they cannot be composed, or a commit is refused;
-    its lock and build are the caller's to start (``resolve_and_build``)."""
+    """A new version of the mash-up of exactly the entries ``request`` names, resolving: some entries moved as their
+    flag allows (a commit on a branch of their own repository, for `updates: branches`). The version is always
+    restricted to its maker (and the administrators), whatever the flag, because a mash-up with no default is given
+    to the next run that needs its entries (``mash_up_for``) and this one is built from what the administrator gave.
+    It is never made the default here. The mash-up is made with this version, so a request that is refused leaves
+    nothing behind. The entries are those ``roles`` may use. `environment_service.VersionRequestError` when they
+    cannot be composed, or a commit is refused; its lock and build are the caller's to start (``resolve_and_build``)."""
     entries = set(request.entries) | set(request.with_entries)
     problems = composable(entries, usable(load_manifest(), roles))
     if problems:

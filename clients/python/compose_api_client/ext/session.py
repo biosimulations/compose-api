@@ -724,11 +724,12 @@ class ComposeSession:
         resolved_at: datetime.datetime | None = None,
         image: str | None = None,
         note: str | None = None,
-        entries: Mapping[str, str] | None = None,
+        entries: Mapping[str, str | Mapping[str, str]] | None = None,
     ) -> EnvironmentVersion:
         """A new version (or the existing one with the same definition): a shared environment resolved at
         ``resolved_at`` (default now), or a prebuilt one's ``image`` by digest; ``entries`` moves flagged entries to
-        other commits (docs/plan-entry-updates.md). Its image is built in the background; it does not become the
+        other commits, `{"branch": ..., "commit": ...}` for one flagged `branches` (docs/plan-entry-updates.md). Its
+        image is built in the background; it does not become the
         default. Needs the environment administrator role."""
         op = Operation("POST", f"/registry/environments/{name}/versions", replayable=False)
         body = NewEnvironmentVersion(
@@ -741,10 +742,15 @@ class ComposeSession:
         return _parsed(r, EnvironmentVersion, op=op)
 
     def create_mash_up_version(
-        self, entries: Mapping[str, str], *, with_entries: Sequence[str] = (), note: str | None = None
+        self,
+        entries: Mapping[str, str | Mapping[str, str]],
+        *,
+        with_entries: Sequence[str] = (),
+        note: str | None = None,
     ) -> EnvironmentVersion:
         """A new version of the mash-up of exactly ``entries`` and ``with_entries`` (made if it does not exist):
-        ``entries`` each at a commit of any branch its repository holds (flagged `updates: branches`);
+        ``entries`` each at another commit, as its `updates` flag allows (`{"branch": ..., "commit": ...}`, a commit on
+        a branch of its own repository, for `branches`);
         ``with_entries`` at the manifest's commits. Runnable by its maker and the other environment administrators
         until an administrator makes it the default, whatever the flags. Built in the background; never the default.
         Needs the environment administrator role: it is built from unreviewed code, as root
@@ -1733,11 +1739,12 @@ class AsyncComposeSession:
         resolved_at: datetime.datetime | None = None,
         image: str | None = None,
         note: str | None = None,
-        entries: Mapping[str, str] | None = None,
+        entries: Mapping[str, str | Mapping[str, str]] | None = None,
     ) -> EnvironmentVersion:
         """A new version (or the existing one with the same definition): a shared environment resolved at
         ``resolved_at`` (default now), or a prebuilt one's ``image`` by digest; ``entries`` moves flagged entries to
-        other commits (docs/plan-entry-updates.md). Its image is built in the background; it does not become the
+        other commits, `{"branch": ..., "commit": ...}` for one flagged `branches` (docs/plan-entry-updates.md). Its
+        image is built in the background; it does not become the
         default. Needs the environment administrator role."""
         op = Operation("POST", f"/registry/environments/{name}/versions", replayable=False)
         body = NewEnvironmentVersion(
@@ -1750,10 +1757,15 @@ class AsyncComposeSession:
         return _parsed(r, EnvironmentVersion, op=op)
 
     async def create_mash_up_version(
-        self, entries: Mapping[str, str], *, with_entries: Sequence[str] = (), note: str | None = None
+        self,
+        entries: Mapping[str, str | Mapping[str, str]],
+        *,
+        with_entries: Sequence[str] = (),
+        note: str | None = None,
     ) -> EnvironmentVersion:
         """A new version of the mash-up of exactly ``entries`` and ``with_entries`` (made if it does not exist):
-        ``entries`` each at a commit of any branch its repository holds (flagged `updates: branches`);
+        ``entries`` each at another commit, as its `updates` flag allows (`{"branch": ..., "commit": ...}`, a commit on
+        a branch of its own repository, for `branches`);
         ``with_entries`` at the manifest's commits. Runnable by its maker and the other environment administrators
         until an administrator makes it the default, whatever the flags. Built in the background; never the default.
         Needs the environment administrator role: it is built from unreviewed code, as root

@@ -875,8 +875,9 @@ def environments_create(
         typer.Option(
             "--entry",
             help="Move a flagged entry to another commit, id=<commit>, or id=main for its default branch's head"
-            " (`updates: main`; an entry flagged `branches` takes a full commit of any branch, and its version runs"
-            " for administrators only until one makes it the default). Repeatable; docs/plan-entry-updates.md.",
+            " (`updates: main`); an entry flagged `branches` takes id=<branch>:<commit>, a full commit on that branch"
+            " of its own repository, and its version runs for administrators only until one makes it the default."
+            " Repeatable; docs/plan-entry-updates.md.",
         ),
     ] = None,
 ) -> None:
@@ -902,8 +903,8 @@ def environments_mash_up(
         list[str] | None,
         typer.Option(
             "--entry",
-            help="An entry at a commit of any branch its repository holds, id=<commit> (repeatable, at least one;"
-            " the manifest flags the entry `updates: branches`).",
+            help="An entry at another commit, as its `updates` flag allows: id=<branch>:<commit> for `branches`, a"
+            " full commit on that branch of its own repository (repeatable, at least one).",
         ),
     ] = None,
     with_entry: Annotated[
@@ -918,22 +919,25 @@ def environments_mash_up(
     environment administrator role: it is built from unreviewed code, as root, in the privileged build pod."""
     moves = _entry_moves(entry or [])
     if not moves:
-        raise UsageError("give at least one --entry id=<commit>")
+        raise UsageError("give at least one --entry id=<branch>:<commit>")
     settings = _settings(ctx)
     with make_session(settings) as s:
         emit(settings.output, s.create_mash_up_version(moves, with_entries=with_entry or [], note=note))
 
 
-def _entry_moves(given: list[str]) -> dict[str, str]:
-    """`--entry id=ref`, each once."""
-    moves: dict[str, str] = {}
+def _entry_moves(given: list[str]) -> dict[str, str | dict[str, str]]:
+    """`--entry id=ref`, or `--entry id=branch:commit` (git allows no `:` in a branch's name), each once."""
+    moves: dict[str, str | dict[str, str]] = {}
     for item in given:
         entry_id, eq, ref = item.partition("=")
         if not eq or not entry_id.strip() or not ref.strip():
-            raise UsageError(f"--entry {item!r}: give id=<commit>, or id=main")
+            raise UsageError(f"--entry {item!r}: give id=<commit>, id=main, or id=<branch>:<commit>")
         if entry_id.strip() in moves:
             raise UsageError(f"--entry names {entry_id.strip()!r} twice")
-        moves[entry_id.strip()] = ref.strip()
+        branch, colon, commit = (part.strip() for part in ref.strip().rpartition(":"))
+        if colon and not (branch and commit):
+            raise UsageError(f"--entry {item!r}: give id=<branch>:<commit>")
+        moves[entry_id.strip()] = {"branch": branch, "commit": commit} if colon else ref.strip()
     return moves
 
 

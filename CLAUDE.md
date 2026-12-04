@@ -187,9 +187,10 @@ runs means a manifest entry that says how it installs, listed in its environment
 `docs/plan-environment-composition.md`). An entry flagged `updates: main|tags|branches` may have its commit moved without a PR:
 an environment administrator makes a version with `entries: {id: commit}` (`compose-api environments create <env>
 --entry id=<sha|main>`), checked with GitHub by `registry/upstream.py`, recorded as the spec's `moved`
-(`docs/plan-entry-updates.md`); the manifest's commit is the default for new versions. `branches` takes a full
-commit of any branch (not the name `main`), for a version only its maker and the other administrators run until an
-administrator makes it the default, and `POST /registry/mash-ups/versions` (`compose-api environments mash-up`) makes
+(`docs/plan-entry-updates.md`); the manifest's commit is the default for new versions. `branches` takes `{branch,
+commit}`, a full commit on that branch of the entry's own repository (looked up there and compared with the branch's
+head: GitHub serves a fork's commit as the repository's own), for a version only its maker and the other
+administrators run until an administrator makes it the default, and `POST /registry/mash-ups/versions` (`compose-api environments mash-up`) makes
 the mash-up of exactly some entries so, always restricted that way: admin only, because it builds unreviewed code as
 root. `registry/catalog.yaml` is
 generated (`uv run python -m compose_api.registry.catalog`, read-only against GitHub) and lists every vivarium-collective

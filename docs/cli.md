@@ -1277,7 +1277,7 @@ $ compose-api environments create [OPTIONS] NAME
 * `--resolved-at [%Y-%m-%d|%Y-%m-%dT%H:%M:%S|%Y-%m-%d %H:%M:%S]`: A shared environment: resolve as of this time (UTC); default now.
 * `--image TEXT`: A prebuilt environment: its image, by digest.
 * `--note TEXT`: Why this version exists.
-* `--entry TEXT`: Move a flagged entry to another commit, id=&lt;commit&gt;, or id=main for its default branch's head (`updates: main`; an entry flagged `branches` takes a full commit of any branch, and its version runs for administrators only until one makes it the default). Repeatable; docs/plan-entry-updates.md.
+* `--entry TEXT`: Move a flagged entry to another commit, id=&lt;commit&gt;, or id=main for its default branch's head (`updates: main`); an entry flagged `branches` takes id=&lt;branch&gt;:&lt;commit&gt;, a full commit on that branch of its own repository, and its version runs for administrators only until one makes it the default. Repeatable; docs/plan-entry-updates.md.
 * `--json`: Print JSON (the same as --output json).
 * `--help`: Show this message and exit.
 
@@ -1296,7 +1296,7 @@ $ compose-api environments mash-up [OPTIONS]
 
 **Options**:
 
-* `--entry TEXT`: An entry at a commit of any branch its repository holds, id=&lt;commit&gt; (repeatable, at least one; the manifest flags the entry `updates: branches`).
+* `--entry TEXT`: An entry at another commit, as its `updates` flag allows: id=&lt;branch&gt;:&lt;commit&gt; for `branches`, a full commit on that branch of its own repository (repeatable, at least one).
 * `--with TEXT`: Another entry of the mash-up, at the manifest's commit (repeatable).
 * `--note TEXT`: Why this version exists.
 * `--json`: Print JSON (the same as --output json).

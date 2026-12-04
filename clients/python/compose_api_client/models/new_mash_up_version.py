@@ -16,13 +16,13 @@ T = TypeVar("T", bound="NewMashUpVersion")
 
 @_attrs_define
 class NewMashUpVersion:
-    """A version of the mash-up of exactly these registry entries (administrators only): some at a commit of any
-    branch their repository has, the rest at the manifest's own.
+    """A version of the mash-up of exactly these registry entries (administrators only): some moved to another commit
+    (on a branch of their repository, for an entry flagged `branches`), the rest at the manifest's own.
 
         Attributes:
-            entries (NewMashUpVersionEntries): Entries to move, by id: a full commit their repository holds on any branch.
-                Each must be flagged `updates: branches` in the manifest. The version is runnable by its maker and the other
-                environment administrators until an administrator makes it the default. docs/plan-entry-updates.md
+            entries (NewMashUpVersionEntries): Entries to move, by id, as their `updates` flag in the manifest allows (as on
+                POST .../environments/{name}/versions): {branch, commit} for `branches`. The version is runnable by its maker
+                and the other environment administrators until an administrator makes it the default. docs/plan-entry-updates.md
             with_ (list[str] | Unset): More entries of the mash-up, at the manifest's commits
             note (None | str | Unset):
     """

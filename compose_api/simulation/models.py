@@ -315,6 +315,17 @@ class EnvironmentVersions(BaseModel):
     versions: list[EnvironmentVersion] = Field(default_factory=list)
 
 
+class BranchCommit(BaseModel):
+    """A full commit on a branch of an entry's own repository: that branch's head or behind it, checked with GitHub
+    (a fork's commit is refused, though GitHub serves it as the repository's own). Only for an entry flagged `updates:
+    branches`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    branch: str = Field(description="The branch's name in the entry's repository, as git names it (never owner:branch)")
+    commit: str = Field(description="40 lowercase hexadecimal characters")
+
+
 class NewEnvironmentVersion(BaseModel):
     """What to make a version from. A composed environment (one that lists its registry entries): a date to resolve
     its entries at (default now); a mash-up is an environment of its own, never a version of another. A prebuilt one:
@@ -326,27 +337,28 @@ class NewEnvironmentVersion(BaseModel):
     resolved_at: datetime.datetime | None = None
     image: str | None = None
     note: str | None = None
-    entries: dict[str, str] = Field(
+    entries: dict[str, str | BranchCommit] = Field(
         default_factory=dict,
         description="A composed environment's flagged entries (`updates` in the manifest) moved to another commit, by"
         " entry id: a full commit on the repository's default branch, or the branch's name for its head (`updates:"
-        " main`); a release tag or its commit (`updates: tags`); a full commit of any branch (`updates: branches`,"
-        " which makes a version only its maker and the other environment administrators run, until an administrator"
-        " makes it the default). Checked with GitHub; docs/plan-entry-updates.md",
+        " main`); a release tag or its commit (`updates: tags`); {branch, commit}, a full commit on a branch of the"
+        " repository (`updates: branches`, which makes a version only its maker and the other environment"
+        " administrators run, until an administrator makes it the default). Checked with GitHub;"
+        " docs/plan-entry-updates.md",
     )
 
 
 class NewMashUpVersion(BaseModel):
-    """A version of the mash-up of exactly these registry entries (administrators only): some at a commit of any
-    branch their repository has, the rest at the manifest's own."""
+    """A version of the mash-up of exactly these registry entries (administrators only): some moved to another commit
+    (on a branch of their repository, for an entry flagged `branches`), the rest at the manifest's own."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-    entries: dict[str, str] = Field(
+    entries: dict[str, str | BranchCommit] = Field(
         min_length=1,
-        description="Entries to move, by id: a full commit their repository holds on any branch. Each must be flagged"
-        " `updates: branches` in the manifest. The version is runnable by its maker and the other environment"
-        " administrators until an administrator makes it the default. docs/plan-entry-updates.md",
+        description="Entries to move, by id, as their `updates` flag in the manifest allows (as on POST"
+        " .../environments/{name}/versions): {branch, commit} for `branches`. The version is runnable by its maker and"
+        " the other environment administrators until an administrator makes it the default. docs/plan-entry-updates.md",
     )
     with_entries: list[str] = Field(
         default_factory=list,
