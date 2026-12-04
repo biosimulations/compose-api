@@ -39,64 +39,12 @@ from compose_api.environments.builder_tokens import (
     aclose_builder_verifiers,
     get_builder_verifier,
 )
-from tests.fixtures.auth_fixtures import FakeAuth0
-
-APPROVED = "1" * 40
-OTHER_COMMIT = "2" * 40
-REPOSITORY = BuilderRepository(
-    name="biosimulations/compose-builder",
-    repository_id="874512",
-    owner_id="54331",
-    workflow=".github/workflows/build.yml",
-    approved_workflow_shas=frozenset({APPROVED}),
-    audience="https://compose.example.org",
-)
-
-
-class FakeGitHubActions(FakeAuth0):
-    """GitHub's OIDC issuer for the builder repository's trusted jobs: its keys, served as JWKS, and its tokens."""
-
-    def token(self, kid: str = "key-1", signing_key: rsa.RSAPrivateKey | None = None, **claim_overrides: Any) -> str:
-        now = int(time.time())
-        claims: dict[str, Any] = {
-            "jti": "example-id",
-            "sub": "repo:biosimulations/compose-builder:ref:refs/heads/main",
-            "aud": REPOSITORY.audience_of("fetch"),
-            "ref": "refs/heads/main",
-            "sha": APPROVED,
-            "repository": "biosimulations/compose-builder",
-            "repository_owner": "biosimulations",
-            "repository_id": "874512",
-            "repository_owner_id": "54331",
-            "repository_visibility": "public",
-            "run_id": "13801234567",
-            "run_number": "10",
-            "run_attempt": "1",
-            "runner_environment": "github-hosted",
-            "actor": "compose-api-builder[bot]",
-            "workflow": "build",
-            "workflow_ref": "biosimulations/compose-builder/.github/workflows/build.yml@refs/heads/main",
-            "workflow_sha": APPROVED,
-            "event_name": "workflow_dispatch",
-            "ref_type": "branch",
-            "iss": GITHUB_ACTIONS_ISSUER,
-            "nbf": now - 5,
-            "iat": now,
-            "exp": now + 300,
-        }
-        claims.update(claim_overrides)
-        claims = {name: value for name, value in claims.items() if value is not None}
-        return jwt.encode(claims, signing_key or self.keys[kid], algorithm="RS256", headers={"kid": kid})
-
-
-@pytest.fixture
-def github() -> FakeGitHubActions:
-    return FakeGitHubActions()
+from tests.fixtures.builder_fixtures import APPROVED, OTHER_COMMIT, REPOSITORY, WHOLE, FakeGitHubActions
 
 
 @pytest_asyncio.fixture
-async def verifier(github: FakeGitHubActions) -> AsyncGenerator[BuilderTokenVerifier]:
-    jwks = JwksCache(GITHUB_ACTIONS_JWKS, transport=httpx.MockTransport(github.handle_jwks))
+async def verifier(github_actions: FakeGitHubActions) -> AsyncGenerator[BuilderTokenVerifier]:
+    jwks = JwksCache(GITHUB_ACTIONS_JWKS, transport=httpx.MockTransport(github_actions.handle_jwks))
     verifier = BuilderTokenVerifier(REPOSITORY, jwks)
     yield verifier
     await verifier.aclose()
@@ -114,11 +62,11 @@ WORKFLOW_REF = "biosimulations/compose-builder/.github/workflows/build.yml@refs/
     ],
 )
 async def test_a_trusted_jobs_token_names_its_run(
-    github: FakeGitHubActions, verifier: BuilderTokenVerifier, job_claims: dict[str, Any]
+    github_actions: FakeGitHubActions, verifier: BuilderTokenVerifier, job_claims: dict[str, Any]
 ) -> None:
-    word = await verifier.verify(github.token(**job_claims), "fetch")
+    word = await verifier.verify(github_actions.token(**job_claims), "fetch")
     assert word == RunWord(run_id="13801234567", run_attempt="1", workflow_sha=APPROVED)
-    report = github.token(aud=REPOSITORY.audience_of("report"), run_attempt="2", **job_claims)
+    report = github_actions.token(aud=REPOSITORY.audience_of("report"), run_attempt="2", **job_claims)
     assert (await verifier.verify(report, "report")).run_attempt == "2"
 
 
@@ -171,14 +119,14 @@ async def test_a_trusted_jobs_token_names_its_run(
     ],
 )
 async def test_any_other_token_is_refused(
-    github: FakeGitHubActions,
+    github_actions: FakeGitHubActions,
     verifier: BuilderTokenVerifier,
     claims: dict[str, Any],
     endpoint: str,
     category: str,
 ) -> None:
     with pytest.raises(AuthenticationError) as refused:
-        await verifier.verify(github.token(**claims), endpoint)  # type: ignore[arg-type]
+        await verifier.verify(github_actions.token(**claims), endpoint)  # type: ignore[arg-type]
     assert refused.value.category == category
 
 
@@ -199,19 +147,19 @@ async def test_any_other_token_is_refused(
     ],
 )
 async def test_a_token_without_a_claim_the_word_rests_on_is_refused(
-    github: FakeGitHubActions, verifier: BuilderTokenVerifier, claim: str
+    github_actions: FakeGitHubActions, verifier: BuilderTokenVerifier, claim: str
 ) -> None:
     with pytest.raises(AuthenticationError) as refused:
-        await verifier.verify(github.token(**dict[str, Any]({claim: None})), "fetch")
+        await verifier.verify(github_actions.token(**dict[str, Any]({claim: None})), "fetch")
     assert refused.value.category == "missing_claim"
 
 
 @pytest.mark.asyncio
 async def test_a_tokens_times_hold_with_the_services_leeway(
-    github: FakeGitHubActions, verifier: BuilderTokenVerifier
+    github_actions: FakeGitHubActions, verifier: BuilderTokenVerifier
 ) -> None:
     now = int(time.time())
-    late = github.token(exp=now - JWT_LEEWAY_SECONDS // 2)
+    late = github_actions.token(exp=now - JWT_LEEWAY_SECONDS // 2)
     assert (await verifier.verify(late, "fetch")).run_id == "13801234567"  # expired within the leeway: still taken
     cases: list[tuple[dict[str, Any], str]] = [
         ({"exp": now - JWT_LEEWAY_SECONDS - 30}, "token_expired"),
@@ -220,20 +168,20 @@ async def test_a_tokens_times_hold_with_the_services_leeway(
     ]
     for claims, category in cases:
         with pytest.raises(AuthenticationError) as refused:
-            await verifier.verify(github.token(**claims), "fetch")
+            await verifier.verify(github_actions.token(**claims), "fetch")
         assert refused.value.category == category, claims
 
 
 @pytest.mark.asyncio
-async def test_only_githubs_own_keys_sign(github: FakeGitHubActions, verifier: BuilderTokenVerifier) -> None:
+async def test_only_githubs_own_keys_sign(github_actions: FakeGitHubActions, verifier: BuilderTokenVerifier) -> None:
     forger = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     with pytest.raises(AuthenticationError) as same_kid:
-        await verifier.verify(github.token(signing_key=forger), "fetch")
+        await verifier.verify(github_actions.token(signing_key=forger), "fetch")
     assert same_kid.value.category == "invalid_signature"
     with pytest.raises(AuthenticationError) as unknown:
-        await verifier.verify(github.token(kid="key-2", signing_key=forger), "fetch")
+        await verifier.verify(github_actions.token(kid="key-2", signing_key=forger), "fetch")
     assert unknown.value.category == "unknown_kid"
-    no_kid = jwt.encode({"iss": GITHUB_ACTIONS_ISSUER}, github.keys["key-1"], algorithm="RS256")
+    no_kid = jwt.encode({"iss": GITHUB_ACTIONS_ISSUER}, github_actions.keys["key-1"], algorithm="RS256")
     with pytest.raises(AuthenticationError) as unnamed:
         await verifier.verify(no_kid, "fetch")
     assert unnamed.value.category == "missing_kid"
@@ -243,15 +191,6 @@ async def test_only_githubs_own_keys_sign(github: FakeGitHubActions, verifier: B
     with pytest.raises(AuthenticationError) as hmac:
         await verifier.verify(symmetric, "fetch")
     assert hmac.value.category == "unsupported_algorithm"
-
-
-WHOLE: dict[str, Any] = {
-    "builder_repository": "biosimulations/compose-builder",
-    "builder_repository_id": "874512",
-    "builder_repository_owner_id": "54331",
-    "builder_workflow_shas": f"{APPROVED}, {OTHER_COMMIT}",
-    "builder_audience": "https://compose.example.org/",
-}
 
 
 def test_the_settings_name_one_whole_builder_repository_or_none() -> None:
@@ -273,6 +212,9 @@ def test_the_settings_name_one_whole_builder_repository_or_none() -> None:
         ({"builder_repository_id": ""}, "BUILDER_REPOSITORY_ID must be"),
         ({"builder_workflow_shas": ""}, "BUILDER_WORKFLOW_SHAS must be"),
         ({"builder_audience": " "}, "BUILDER_AUDIENCE must be"),
+        ({"builder_app_id": ""}, "BUILDER_APP_ID must be"),  # the workflow could not be started
+        ({"builder_app_key_file": ""}, "BUILDER_APP_KEY_FILE must be"),
+        ({"github_app_id": WHOLE["builder_app_id"]}, "an App of its own"),  # the private repositories' App
         ({"builder_repository": "compose-builder"}, "owner/name"),
         ({"builder_repository_owner_id": "biosimulations"}, "numeric ids"),
         ({"builder_repository_id": "0874512"}, "numeric ids"),  # GitHub's ids have no leading zero
@@ -298,7 +240,11 @@ def test_a_partial_builder_repository_fails_at_startup(change: dict[str, Any], m
 
 @pytest.mark.parametrize(
     ("name", "value"),
-    [*((name, value) for name, value in WHOLE.items() if name != "builder_repository"), ("builder_workflow", "b.yml")],
+    [
+        *((name, value) for name, value in WHOLE.items() if name != "builder_repository"),
+        ("builder_workflow", "b.yml"),
+        ("builder_app_key_file", "/run/secrets/other/private-key.pem"),
+    ],
 )
 def test_builder_settings_without_the_repository_fail_at_startup(name: str, value: str) -> None:
     """Rather than leave builder versions off without a word when it is the repository's name that is missing."""

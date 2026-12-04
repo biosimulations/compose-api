@@ -1,30 +1,26 @@
 """The builder workflow's fetch (docs/plan-builder-versions.md, B5, "The builder repository and its workflow"): a
 trusted job of the run this service dispatched is given its version's build files, as its record keeps them, while
 the version awaits its report; any other run, a re-run, a finished version or any other token gets nothing. Against
-the real app and database; only GitHub's key server is stood in for (tests/environments/test_builder_tokens.py)."""
+the real app and database; only GitHub's key server is stood in for (tests/fixtures/builder_fixtures.py)."""
 
-from collections.abc import AsyncGenerator, Iterator
 from typing import Any
 
 import httpx
 import pytest
-import pytest_asyncio
 from sqlalchemy.exc import MultipleResultsFound
 
 from compose_api.api.main import app
-from compose_api.authentication import JwksCache
 from compose_api.db.database_service import DatabaseServiceSQL
 from compose_api.db.services.environments_db import VersionSource
 from compose_api.environments import builder, lifecycle, pixi
-from compose_api.environments.builder_tokens import GITHUB_ACTIONS_JWKS, BuilderTokenVerifier, get_builder_verifier
+from compose_api.environments.builder_tokens import get_builder_verifier
 from compose_api.simulation.models import EnvironmentVersion, VersionState
 from tests.api.test_authentication import app_with_test_auth0  # noqa: F401
-from tests.environments.test_builder_tokens import REPOSITORY, FakeGitHubActions
 from tests.environments.test_mash_up_creation import NEEDED, fresh  # noqa: F401
 from tests.environments.test_pixi import COMPOSITION, _registry_env
 from tests.fixtures.auth_fixtures import FakeAuth0
+from tests.fixtures.builder_fixtures import REPOSITORY, RUN, FakeGitHubActions
 
-RUN = "13801234567"  # FakeGitHubActions' run
 CREATOR = "auth0|creator"
 RECORDED_TOML = '[workspace]\nname = "as-dispatched"\n'
 RECORDED_RUNNER = "# the runner as it was when the run was dispatched\n"
@@ -45,38 +41,25 @@ def _record() -> dict[str, Any]:
     }
 
 
-async def _dispatched(database_service: DatabaseServiceSQL, run_id: str = RUN) -> EnvironmentVersion:
-    """A builder version as its dispatch leaves it: resolving, restricted to its creator, with its run recorded."""
+async def _resolving(database_service: DatabaseServiceSQL, record: dict[str, Any] | None = None) -> EnvironmentVersion:
+    """A new builder version, before its dispatch: resolving, restricted to its creator; its record `_record()`'s."""
     environments_db = database_service.get_environments_db()
     name = lifecycle.mash_up_name(NEEDED)
     await environments_db.ensure_mash_up(name, sorted(NEEDED))
-    source = VersionSource(spec=_record(), origin="registry", created_by=CREATOR, restricted_to=CREATOR)
-    version = await environments_db.create_resolving(name, "mash-up", source)
+    spec = _record() if record is None else record
+    source = VersionSource(spec=spec, origin="registry", created_by=CREATOR, restricted_to=CREATOR)
+    return await environments_db.create_resolving(name, "mash-up", source)
+
+
+async def _dispatched(database_service: DatabaseServiceSQL, run_id: str = RUN) -> EnvironmentVersion:
+    """A builder version as its dispatch leaves it: resolving, restricted to its creator, with its run recorded."""
+    environments_db = database_service.get_environments_db()
+    version = await _resolving(database_service)
     html_url = f"https://github.com/{REPOSITORY.name}/actions/runs/{run_id}"
-    await environments_db.set_builder_run(version.database_id, builder.run_record(version, run_id, html_url))
-    return version
-
-
-@pytest.fixture
-def github() -> FakeGitHubActions:
-    return FakeGitHubActions()
-
-
-@pytest_asyncio.fixture
-async def builder_verifier(github: FakeGitHubActions) -> AsyncGenerator[BuilderTokenVerifier]:
-    """The builder repository's verifier, its keys fetched from the stand-in for GitHub's key server."""
-    verifier = BuilderTokenVerifier(
-        REPOSITORY, JwksCache(GITHUB_ACTIONS_JWKS, transport=httpx.MockTransport(github.handle_jwks))
+    await environments_db.set_builder_run(
+        version.database_id, builder.run_record(builder.recipe_of(version), run_id, html_url)
     )
-    yield verifier
-    await verifier.aclose()
-
-
-@pytest.fixture
-def builder_repository(builder_verifier: BuilderTokenVerifier) -> Iterator[None]:
-    app.dependency_overrides[get_builder_verifier] = lambda: builder_verifier
-    yield
-    app.dependency_overrides.pop(get_builder_verifier, None)
+    return version
 
 
 def _bearer(token: str) -> dict[str, str]:
@@ -86,10 +69,10 @@ def _bearer(token: str) -> dict[str, str]:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("builder_repository")
 async def test_the_dispatched_runs_trusted_job_is_given_its_versions_build_files(
-    database_service: DatabaseServiceSQL, http_api_client: httpx.AsyncClient, github: FakeGitHubActions
+    database_service: DatabaseServiceSQL, http_api_client: httpx.AsyncClient, github_actions: FakeGitHubActions
 ) -> None:
     version = await _dispatched(database_service)
-    answer = await http_api_client.get("/builder/fetch", headers=_bearer(github.token()))
+    answer = await http_api_client.get("/builder/fetch", headers=_bearer(github_actions.token()))
     assert answer.status_code == 200, answer.text
     assert answer.headers["cache-control"] == "no-store"
     body = answer.json()
@@ -112,14 +95,17 @@ async def test_the_dispatched_runs_trusted_job_is_given_its_versions_build_files
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("builder_repository")
 async def test_the_recipe_given_is_the_one_recorded_at_dispatch(
-    database_service: DatabaseServiceSQL, http_api_client: httpx.AsyncClient, github: FakeGitHubActions
+    database_service: DatabaseServiceSQL, http_api_client: httpx.AsyncClient, github_actions: FakeGitHubActions
 ) -> None:
     """The fetch and publish jobs of one run are given the same recipe, whatever this service becomes between them."""
     version = await _dispatched(database_service)
     environments_db = database_service.get_environments_db()
-    recorded = {**builder.run_record(version, RUN, "https://example.org/run"), "recipe": "FROM what-was-dispatched\n"}
+    recorded = {
+        **builder.run_record(builder.recipe_of(version), RUN, "https://example.org/run"),
+        "recipe": "FROM what-was-dispatched\n",
+    }
     await environments_db.set_builder_run(version.database_id, recorded)
-    answer = await http_api_client.get("/builder/fetch", headers=_bearer(github.token()))
+    answer = await http_api_client.get("/builder/fetch", headers=_bearer(github_actions.token()))
     assert answer.json()["files"][pixi.OCI_RECIPE] == "FROM what-was-dispatched\n"
 
 
@@ -137,14 +123,14 @@ async def test_the_recipe_given_is_the_one_recorded_at_dispatch(
 async def test_no_other_run_and_no_finished_version_is_given_anything(
     database_service: DatabaseServiceSQL,
     http_api_client: httpx.AsyncClient,
-    github: FakeGitHubActions,
+    github_actions: FakeGitHubActions,
     claims: dict[str, Any],
     state: VersionState | None,
 ) -> None:
     version = await _dispatched(database_service)
     if state is not None:
         await database_service.get_environments_db().set_state(version.database_id, state)
-    answer = await http_api_client.get("/builder/fetch", headers=_bearer(github.token(**claims)))
+    answer = await http_api_client.get("/builder/fetch", headers=_bearer(github_actions.token(**claims)))
     assert answer.status_code == 404
     assert answer.json()["detail"] == "no builder version awaits this run"
     assert "pixi" not in answer.text
@@ -164,14 +150,14 @@ async def test_no_other_run_and_no_finished_version_is_given_anything(
 async def test_any_other_caller_is_refused_without_learning_why(
     database_service: DatabaseServiceSQL,
     http_api_client: httpx.AsyncClient,
-    github: FakeGitHubActions,
+    github_actions: FakeGitHubActions,
     headers: dict[str, str] | str,
 ) -> None:
     await _dispatched(database_service)
     if headers == "report":
-        headers = _bearer(github.token(aud=REPOSITORY.audience_of("report")))
+        headers = _bearer(github_actions.token(aud=REPOSITORY.audience_of("report")))
     elif headers == "other repository":
-        headers = _bearer(github.token(repository_id="874513"))
+        headers = _bearer(github_actions.token(repository_id="874513"))
     assert isinstance(headers, dict)
     answer = await http_api_client.get("/builder/fetch", headers=headers)
     assert answer.status_code == 401
@@ -181,12 +167,12 @@ async def test_any_other_caller_is_refused_without_learning_why(
 
 @pytest.mark.asyncio
 async def test_a_service_with_no_builder_repository_takes_no_builder_versions(
-    database_service: DatabaseServiceSQL, http_api_client: httpx.AsyncClient, github: FakeGitHubActions
+    database_service: DatabaseServiceSQL, http_api_client: httpx.AsyncClient, github_actions: FakeGitHubActions
 ) -> None:
     """The default settings name no builder repository: the route answers 404 to anyone, a valid token included."""
     await _dispatched(database_service)
     assert get_builder_verifier() is None
-    answer = await http_api_client.get("/builder/fetch", headers=_bearer(github.token()))
+    answer = await http_api_client.get("/builder/fetch", headers=_bearer(github_actions.token()))
     assert answer.status_code == 404
     assert answer.json()["detail"] == "this service takes no builder versions"
 
@@ -227,12 +213,12 @@ def test_the_builder_routes_are_outside_the_published_api() -> None:
 async def test_a_builder_jobs_token_is_never_taken_for_a_persons_nor_a_persons_for_it(
     database_service: DatabaseServiceSQL,
     http_api_client: httpx.AsyncClient,
-    github: FakeGitHubActions,
+    github_actions: FakeGitHubActions,
     fake_auth0: FakeAuth0,
 ) -> None:
     """With sign-in configured, the business routers check every bearer token as Auth0's: the builder routes are not
     among them, so a builder job's token reaches its own check, and a person's token is refused there."""
     await _dispatched(database_service)
-    assert (await http_api_client.get("/builder/fetch", headers=_bearer(github.token()))).status_code == 200
+    assert (await http_api_client.get("/builder/fetch", headers=_bearer(github_actions.token()))).status_code == 200
     assert (await http_api_client.get("/builder/fetch", headers=_bearer(fake_auth0.token()))).status_code == 401
-    assert (await http_api_client.get("/auth/me", headers=_bearer(github.token()))).status_code == 401
+    assert (await http_api_client.get("/auth/me", headers=_bearer(github_actions.token()))).status_code == 401

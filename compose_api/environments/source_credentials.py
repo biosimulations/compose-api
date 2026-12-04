@@ -7,20 +7,17 @@ valid for an hour. A Job receives the token in a Secret of its own (``build_k8s.
 spec, and git reads it through a credential helper that only answers ``get``. The token is never logged.
 """
 
-import datetime
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-import jwt
 
 from compose_api.config import get_settings
+from compose_api.environments.github_app import GitHubApp, GitHubAppError
 
-GITHUB_API = "https://api.github.com"
 # A cached token is reused only while it outlives what it is handed to: a lock Job runs for 30 minutes at most (a
 # build asks for more: build_k8s.BUILD_TOKEN_LIFETIME_SECONDS).
 MIN_LIFETIME_SECONDS = 40 * 60
@@ -81,44 +78,14 @@ async def _mint(repositories: list[tuple[str, str]]) -> tuple[str, float]:
     owners = {owner for owner, _ in repositories}
     if len(owners) != 1:
         raise SourceCredentialsError(f"private repositories come from one organization at a time, not {sorted(owners)}")
-    owner = owners.pop()
-    names = [name for _, name in repositories]
-    headers = {
-        "Authorization": f"Bearer {_app_jwt()}",
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    try:
-        async with httpx.AsyncClient(base_url=GITHUB_API, headers=headers, timeout=30, transport=transport) as client:
-            installation = await client.get(f"/repos/{owner}/{names[0]}/installation")
-            installation.raise_for_status()
-            minted = await client.post(
-                f"/app/installations/{installation.json()['id']}/access_tokens",
-                json={"repositories": names, "permissions": {"contents": "read"}},
-            )
-            minted.raise_for_status()
-            body = minted.json()
-        token = str(body["token"])
-        expires_at = datetime.datetime.fromisoformat(str(body["expires_at"])).timestamp()
-    except httpx.HTTPError as e:  # its message names the request and the status, never a header
-        raise SourceCredentialsError(f"GitHub gave no read access to {owner}/{{{','.join(names)}}}: {e}") from e
-    except (KeyError, TypeError, ValueError) as e:  # an answer of another shape (never the answer itself)
-        raise SourceCredentialsError(f"GitHub's answer for {owner}/{{{','.join(names)}}} was not a token") from e
-    return token, expires_at
-
-
-def _app_jwt() -> str:
-    """The App's own credential, for the two requests that mint a token: RS256, ten minutes at most (GitHub's limit),
-    issued a minute early for clock drift."""
     settings = get_settings()
     if not settings.github_app_id:
         raise SourceCredentialsError("this deployment has no GitHub App (GITHUB_APP_ID) to read private repositories")
+    app = GitHubApp(settings.github_app_id, settings.github_app_key_file)
+    names = [name for _, name in repositories]
     try:
-        private_key = Path(settings.github_app_key_file).read_text()
-    except OSError as e:
-        raise SourceCredentialsError(f"the GitHub App's key could not be read: {type(e).__name__}") from e
-    now = int(time.time())
-    try:
-        return jwt.encode({"iat": now - 60, "exp": now + 540, "iss": settings.github_app_id}, private_key, "RS256")
-    except jwt.PyJWTError as e:
-        raise SourceCredentialsError(f"the GitHub App's key is not an RSA private key: {type(e).__name__}") from e
+        return await app.installation_token(
+            owners.pop(), names, {"contents": "read"}, access="read access", transport=transport
+        )
+    except GitHubAppError as e:
+        raise SourceCredentialsError(str(e)) from e

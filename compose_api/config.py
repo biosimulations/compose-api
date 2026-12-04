@@ -222,14 +222,18 @@ class Settings(BaseSettings):
     # (directly under .github/workflows/, as GitHub requires) at main, at a commit an administrator approved
     # (`builder_workflow_shas`, full SHAs, comma-separated), addressed to `builder_audience` (this service's URL) plus
     # the endpoint. Tokens name the repository as GitHub spells it, so `builder_repository` must match it, case too;
-    # after a rename or a transfer (a new owner id) these settings change with it, or every token is refused. Empty:
-    # no builder versions.
+    # after a rename or a transfer (a new owner id) these settings change with it, or every token is refused. The
+    # service starts the workflow through `builder_app_id`'s GitHub App, installed on the builder repository alone (an
+    # App's `actions: write` reaches every workflow of every repository it is installed on), its key mounted from the
+    # Secret `builder-app`; not the App that reads private repositories. Empty: no builder versions.
     builder_repository: str = ""  # owner/name
     builder_repository_id: str = ""
     builder_repository_owner_id: str = ""
     builder_workflow: str = ".github/workflows/build.yml"
     builder_workflow_shas: str = ""
     builder_audience: str = ""
+    builder_app_id: str = ""
+    builder_app_key_file: str = "/run/secrets/builder-app/private-key.pem"
 
     # The static web UI build served at /ui (webapp/, `npm run generate`). Absent: the API runs without a UI.
     webapp_dist_dir: str = f"{REPO_ROOT}/webapp/.output/public"
@@ -251,7 +255,14 @@ class Settings(BaseSettings):
         # Fails at startup rather than taking a word it cannot check: a builder repository with no id, no approved
         # workflow commit or no audience would match any run, or none; and rather than leave builder versions off
         # without a word when the repository's name is what is missing (or misspelled).
-        others = ("builder_repository_id", "builder_repository_owner_id", "builder_workflow_shas", "builder_audience")
+        others = (
+            "builder_repository_id",
+            "builder_repository_owner_id",
+            "builder_workflow_shas",
+            "builder_audience",
+            "builder_app_id",
+            "builder_app_key_file",
+        )
         if not self.builder_repository:
             given = [
                 name.upper()
@@ -274,6 +285,9 @@ class Settings(BaseSettings):
             raise ValueError("BUILDER_REPOSITORY_ID and BUILDER_REPOSITORY_OWNER_ID are GitHub's numeric ids")
         if not all(re.fullmatch(r"[0-9a-f]{40}", sha.strip()) for sha in self.builder_workflow_shas.split(",")):
             raise ValueError("BUILDER_WORKFLOW_SHAS are full commit SHAs, comma-separated")
+        if self.builder_app_id.strip() == self.github_app_id.strip():
+            # its `actions: write` would then reach every repository that App reads (docs/plan-builder-versions.md, B3)
+            raise ValueError("BUILDER_APP_ID must be an App of its own, not GITHUB_APP_ID's")
         return self
 
     @field_validator("admin_role", "environment_admin_role", "environment_builder_role", "suite_curator_role")

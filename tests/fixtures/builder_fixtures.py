@@ -1,0 +1,173 @@
+"""Stand-ins for what a builder version talks to (docs/plan-builder-versions.md, B5): GitHub's OIDC issuer, whose tokens
+the builder workflow's trusted jobs bring, and GitHub's REST API as the builder App sees it, which starts the workflow.
+
+The tokens are shaped as GitHub's example (docs.github.com, actions/concepts/security/openid-connect: ids and run
+numbers are strings), and every claim the service checks is in GitHub's live `claims_supported`
+(token.actions.githubusercontent.com/.well-known/openid-configuration, read 2026-12-04). The dispatch is answered as
+its documentation gives it (rest/actions/workflows, "Create a workflow dispatch event", API version 2026-03-10: a 200
+with `workflow_run_id`, `run_url`, `html_url`). That GitHub answers so for a real builder repository, and what a real
+job's token carries, are proven live only once one exists (docs/plan-builder-versions.md, open question 1)."""
+
+import json
+import time
+from collections.abc import AsyncGenerator, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+import jwt
+import pytest
+import pytest_asyncio
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from compose_api.api.main import app
+from compose_api.authentication import JwksCache
+from compose_api.config import override_settings
+from compose_api.environments import builder
+from compose_api.environments.builder_tokens import (
+    GITHUB_ACTIONS_ISSUER,
+    GITHUB_ACTIONS_JWKS,
+    BuilderRepository,
+    BuilderTokenVerifier,
+    get_builder_verifier,
+)
+from tests.fixtures.auth_fixtures import FakeAuth0
+from tests.fixtures.private_source_fixtures import APP_ID, TOKEN, FakeGitHub
+
+APPROVED = "1" * 40
+OTHER_COMMIT = "2" * 40
+RUN = "13801234567"  # the run FakeGitHubActions' tokens come from, and the one FakeBuilderGitHub's dispatch starts
+REPOSITORY = BuilderRepository(
+    name="biosimulations/compose-builder",
+    repository_id="874512",
+    owner_id="54331",
+    workflow=".github/workflows/build.yml",
+    approved_workflow_shas=frozenset({APPROVED}),
+    audience="https://compose.example.org",
+)
+#: the settings of that builder repository, whole
+WHOLE: dict[str, Any] = {
+    "builder_repository": "biosimulations/compose-builder",
+    "builder_repository_id": "874512",
+    "builder_repository_owner_id": "54331",
+    "builder_workflow_shas": f"{APPROVED}, {OTHER_COMMIT}",
+    "builder_audience": "https://compose.example.org/",
+    "builder_app_id": "1024512",
+}
+OWNER, NAME = REPOSITORY.name.split("/")
+HTML_URL = f"https://github.com/{REPOSITORY.name}/actions/runs/{RUN}"
+DOCUMENTED = {
+    "workflow_run_id": int(RUN),
+    "run_url": f"https://api.github.com/repos/{REPOSITORY.name}/actions/runs/{RUN}",
+    "html_url": HTML_URL,
+}
+
+
+class FakeGitHubActions(FakeAuth0):
+    """GitHub's OIDC issuer for the builder repository's trusted jobs: its keys, served as JWKS, and its tokens."""
+
+    def token(self, kid: str = "key-1", signing_key: rsa.RSAPrivateKey | None = None, **claim_overrides: Any) -> str:
+        now = int(time.time())
+        claims: dict[str, Any] = {
+            "jti": "example-id",
+            "sub": "repo:biosimulations/compose-builder:ref:refs/heads/main",
+            "aud": REPOSITORY.audience_of("fetch"),
+            "ref": "refs/heads/main",
+            "sha": APPROVED,
+            "repository": "biosimulations/compose-builder",
+            "repository_owner": "biosimulations",
+            "repository_id": "874512",
+            "repository_owner_id": "54331",
+            "repository_visibility": "public",
+            "run_id": RUN,
+            "run_number": "10",
+            "run_attempt": "1",
+            "runner_environment": "github-hosted",
+            "actor": "compose-api-builder[bot]",
+            "workflow": "build",
+            "workflow_ref": "biosimulations/compose-builder/.github/workflows/build.yml@refs/heads/main",
+            "workflow_sha": APPROVED,
+            "event_name": "workflow_dispatch",
+            "ref_type": "branch",
+            "iss": GITHUB_ACTIONS_ISSUER,
+            "nbf": now - 5,
+            "iat": now,
+            "exp": now + 300,
+        }
+        claims.update(claim_overrides)
+        claims = {name: value for name, value in claims.items() if value is not None}
+        return jwt.encode(claims, signing_key or self.keys[kid], algorithm="RS256", headers={"kid": kid})
+
+
+@pytest.fixture
+def github_actions() -> FakeGitHubActions:
+    return FakeGitHubActions()
+
+
+@pytest_asyncio.fixture
+async def builder_verifier(github_actions: FakeGitHubActions) -> AsyncGenerator[BuilderTokenVerifier]:
+    """The builder repository's verifier, its keys fetched from the stand-in for GitHub's key server."""
+    verifier = BuilderTokenVerifier(
+        REPOSITORY, JwksCache(GITHUB_ACTIONS_JWKS, transport=httpx.MockTransport(github_actions.handle_jwks))
+    )
+    yield verifier
+    await verifier.aclose()
+
+
+@pytest.fixture
+def builder_repository(builder_verifier: BuilderTokenVerifier) -> Iterator[None]:
+    """The app checks builder jobs' tokens with ``builder_verifier``."""
+    app.dependency_overrides[get_builder_verifier] = lambda: builder_verifier
+    yield
+    app.dependency_overrides.pop(get_builder_verifier, None)
+
+
+@dataclass
+class FakeBuilderGitHub(FakeGitHub):
+    """GitHub as the builder App sees it: its token minted as `FakeGitHub` mints one (each App JWT it was sent kept in
+    ``app_jwts``), then the dispatch, answered with ``answer`` (status, body; None for no body) when it carries that
+    token."""
+
+    answer: tuple[int, Any] = (200, DOCUMENTED)
+    dispatched: list[tuple[str, httpx.Headers, Any]] = field(default_factory=list)
+    app_jwts: list[str] = field(default_factory=list)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if "authorization" in request.headers and not request.url.path.endswith("/dispatches"):
+            self.app_jwts.append(request.headers["authorization"].removeprefix("Bearer "))
+        if request.method == "POST" and request.url.path.endswith("/dispatches"):
+            self.dispatched.append((request.url.path, request.headers, json.loads(request.content)))
+            if request.headers["authorization"] != f"Bearer {TOKEN}":
+                return httpx.Response(401, json={"message": "Bad credentials"})
+            status, body = self.answer
+            return httpx.Response(status) if body is None else httpx.Response(status, json=body)
+        return super().handle(request)
+
+
+@pytest.fixture
+def builder_github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeBuilderGitHub]:
+    """The builder repository's settings, whole, and its App, installed on the builder repository alone, its key on
+    disk where the service reads it. The App that reads private repositories is configured too, with its own key, as
+    in production: GitHub here takes only the builder App's JWT."""
+
+    def app_key(name: str) -> tuple[rsa.RSAPrivateKey, Path]:
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        path = tmp_path / f"{name}.pem"
+        encoding, private = serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8
+        path.write_bytes(key.private_bytes(encoding, private, serialization.NoEncryption()))
+        return key, path
+
+    builder_key, builder_key_file = app_key("builder-app")
+    _, github_app_key_file = app_key("github-app")
+    fake = FakeBuilderGitHub(builder_key, {OWNER: {NAME}}, app_id=WHOLE["builder_app_id"])
+    monkeypatch.setattr(builder, "transport", httpx.MockTransport(fake.handle))
+    settings = {
+        **WHOLE,
+        "builder_app_key_file": str(builder_key_file),
+        "github_app_id": APP_ID,
+        "github_app_key_file": str(github_app_key_file),
+    }
+    with override_settings(**settings):
+        yield fake

@@ -34,6 +34,7 @@ class FakeGitHub:
 
     key: rsa.RSAPrivateKey
     installed: dict[str, set[str]]
+    app_id: str = APP_ID  # the App whose JWT every request must carry
     lifetime: datetime.timedelta = datetime.timedelta(hours=1)  # GitHub's, for an installation token
     available: bool = True
     malformed: bool = False  # answers a token request with something that is not a token
@@ -48,7 +49,7 @@ class FakeGitHub:
             algorithms=["RS256"],
             options={"require": ["iat", "exp", "iss"]},
         )
-        assert claims["iss"] == APP_ID and claims["exp"] - claims["iat"] <= 600  # GitHub refuses a longer one
+        assert claims["iss"] == self.app_id and claims["exp"] - claims["iat"] <= 600  # GitHub refuses a longer one
         parts = request.url.path.strip("/").split("/")
         if request.method == "GET" and len(parts) == 4 and parts[0] == "repos" and parts[3] == "installation":
             if parts[2] in self.installed.get(parts[1], set()):
