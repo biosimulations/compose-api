@@ -1419,12 +1419,12 @@ paths:
         \ behind it; never a fork's), for `updates: branches`, which makes a version\
         \ **runnable only by you and the other\nenvironment administrators** until\
         \ one makes it the default.\n\nAn environment administrator makes any version.\
-        \ Anyone else signed in may make a **user version** of a prebuilt\nenvironment\
-        \ that declares `user_builds`, while the service allows them (`user_image_versions`):\
-        \ an image that\nenvironment's repository's CI built, as its signed build\
-        \ provenance and its revision label both prove. It is\nrunnable, and visible,\
-        \ by its creator alone (and administrators) until an administrator makes it\
-        \ the default\n(docs/plan-environment-versions.md, \"User versions\")."
+        \ A builder (`environment_builder_role`) may make a **user version**\nof a\
+        \ prebuilt environment that declares `user_builds`: an image that\nenvironment's\
+        \ repository's CI built, as its signed build provenance and its revision label\
+        \ both prove. It is\nrunnable, and visible, by its creator alone (and administrators)\
+        \ until an administrator makes it the default\n(docs/plan-environment-versions.md,\
+        \ \"User versions\")."
       operationId: create-environment-version
       parameters:
       - name: name
@@ -1465,8 +1465,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorDetail'
         '403':
-          description: Not an environment administrator, and the environment takes
-            no user versions (or the service allows none)
+          description: Not an environment administrator; or, for an environment that
+            takes user versions, not a builder (or the service has no builder role)
           content:
             application/json:
               schema:

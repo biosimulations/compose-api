@@ -129,10 +129,9 @@ def sync_detailed(
     and the other
     environment administrators** until one makes it the default.
 
-    An environment administrator makes any version. Anyone else signed in may make a **user version** of
-    a prebuilt
-    environment that declares `user_builds`, while the service allows them (`user_image_versions`): an
-    image that
+    An environment administrator makes any version. A builder (`environment_builder_role`) may make a
+    **user version**
+    of a prebuilt environment that declares `user_builds`: an image that
     environment's repository's CI built, as its signed build provenance and its revision label both
     prove. It is
     runnable, and visible, by its creator alone (and administrators) until an administrator makes it the
@@ -192,10 +191,9 @@ def sync(
     and the other
     environment administrators** until one makes it the default.
 
-    An environment administrator makes any version. Anyone else signed in may make a **user version** of
-    a prebuilt
-    environment that declares `user_builds`, while the service allows them (`user_image_versions`): an
-    image that
+    An environment administrator makes any version. A builder (`environment_builder_role`) may make a
+    **user version**
+    of a prebuilt environment that declares `user_builds`: an image that
     environment's repository's CI built, as its signed build provenance and its revision label both
     prove. It is
     runnable, and visible, by its creator alone (and administrators) until an administrator makes it the
@@ -250,10 +248,9 @@ async def asyncio_detailed(
     and the other
     environment administrators** until one makes it the default.
 
-    An environment administrator makes any version. Anyone else signed in may make a **user version** of
-    a prebuilt
-    environment that declares `user_builds`, while the service allows them (`user_image_versions`): an
-    image that
+    An environment administrator makes any version. A builder (`environment_builder_role`) may make a
+    **user version**
+    of a prebuilt environment that declares `user_builds`: an image that
     environment's repository's CI built, as its signed build provenance and its revision label both
     prove. It is
     runnable, and visible, by its creator alone (and administrators) until an administrator makes it the
@@ -311,10 +308,9 @@ async def asyncio(
     and the other
     environment administrators** until one makes it the default.
 
-    An environment administrator makes any version. Anyone else signed in may make a **user version** of
-    a prebuilt
-    environment that declares `user_builds`, while the service allows them (`user_image_versions`): an
-    image that
+    An environment administrator makes any version. A builder (`environment_builder_role`) may make a
+    **user version**
+    of a prebuilt environment that declares `user_builds`: an image that
     environment's repository's CI built, as its signed build provenance and its revision label both
     prove. It is
     runnable, and visible, by its creator alone (and administrators) until an administrator makes it the

@@ -56,7 +56,7 @@ Opened any other way, paste the template's text into the description.
   environment, since a run makes only a mash-up's first version (D7.7).
 - A package that publishes its own image is registered by an administrator as a version of a named environment (D8.3), which
   needs its own line in `environments.yaml`. If that line declares `user_builds` (the repository, workflow and image its CI
-  builds), anyone signed in may register an image of any commit of it that the workflow built and attested, as a version they
+  builds), a builder (`environment_builder_role`) may register an image of any commit of it that the workflow built and attested, as a version they
   alone run until an administrator makes it the default (`docs/plan-environment-versions.md`, "User versions").
 
 ## Writing the entry

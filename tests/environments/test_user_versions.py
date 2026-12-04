@@ -1,6 +1,6 @@
-"""User versions (docs/plan-environment-versions.md, "User versions"): a signed-in caller who is not an environment
-administrator registers an image their workspace's CI built, as a version they alone run, until an administrator makes
-it the default; and with `user_image_versions` off, the service answers exactly as before.
+"""User versions (docs/plan-environment-versions.md, "User versions"): a builder (`environment_builder_role`) who is
+not an environment administrator registers an image their workspace's CI built, as a version they alone run, until an
+administrator makes it the default; and with no `environment_builder_role` named, the service answers exactly as before.
 
 The proof is real (compose_api/environments/provenance.py against uv's attested image and viva-biogears' attested and
 unattested ones, served from the captures in tests/fixtures/resources/provenance/, with the trust root sigstore-python
@@ -53,8 +53,17 @@ from tests.environments.test_version_routes import ADMIN, ROLE, Builds, FakeCall
 
 ENVIRONMENT = "viva-biogears"  # declares user builds (environments.yaml)
 PREBUILT = "viva-pde-particle"  # declares none
-CREATOR = FakeCaller("auth0|creator")
-OTHER = FakeCaller("auth0|other")
+BUILDER_ROLE = "env-builder"
+CREATOR = FakeCaller("auth0|creator", frozenset({"user", BUILDER_ROLE}))
+OTHER = FakeCaller("auth0|other", frozenset({"user", BUILDER_ROLE}))
+UNVETTED = FakeCaller("auth0|unvetted")  # signed in, without the builder role
+
+
+def _builder() -> FakeCaller:
+    """A new caller holding the builder role."""
+    return FakeCaller(f"auth0|{uuid.uuid4().hex}", frozenset({"user", BUILDER_ROLE}))
+
+
 VERSIONS = f"/registry/environments/{ENVIRONMENT}/versions"
 
 
@@ -78,8 +87,8 @@ def builds(monkeypatch: pytest.MonkeyPatch) -> Iterator[Builds]:
 
 @pytest.fixture
 def allowed() -> Iterator[None]:
-    """The service allows user versions (`user_image_versions`)."""
-    with override_settings(user_image_versions=True):
+    """The service allows user versions: it names a builder role (`environment_builder_role`)."""
+    with override_settings(environment_builder_role=BUILDER_ROLE):
         yield
 
 
@@ -195,7 +204,7 @@ async def test_with_user_versions_off_only_an_administrator_makes_a_version(
     before what they sent is read, as an administrator's route answers: a body the request model refuses is still a 401
     or a 403."""
     bogus = {"image": UV_IMAGE, "bogus": 1}  # NewEnvironmentVersion forbids other fields
-    with override_settings(user_image_versions=False):  # as deployed until a release turns it on
+    with override_settings(environment_builder_role=""):  # as deployed until a release turns it on
         async with _as(app, None) as anonymous:
             assert (await anonymous.post(VERSIONS, json={"image": UV_IMAGE})).status_code == 401
             assert (await anonymous.post(VERSIONS, json=bogus)).status_code == 401
@@ -226,6 +235,23 @@ async def test_only_an_environment_that_declares_user_builds_takes_user_versions
         assert unsigned.status_code == 401 and "sign in" in unsigned.json()["detail"]
         assert (await anonymous.post(VERSIONS, json={"bogus": 1})).status_code == 401
     assert uv_builds.asked == [] and builds.started == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("allowed")
+async def test_being_signed_in_is_not_enough_a_user_version_needs_the_builder_role(
+    app: FastAPI, builds: Builds, uv_builds: Served
+) -> None:
+    """docs/plan-builder-versions.md B1: an administrator vets the people who may run their own code. A signed-in caller
+    without the role is refused before their request is read, and GitHub is never asked; with it, the same request
+    is read."""
+    async with _as(app, UNVETTED) as unvetted:
+        refused = await unvetted.post(VERSIONS, json={"image": UV_IMAGE})
+        assert refused.status_code == 403 and "builder role" in refused.json()["detail"]
+        assert (await unvetted.post(VERSIONS, json={"bogus": 1})).status_code == 403
+    assert uv_builds.asked == [] and builds.started == []
+    async with _as(app, CREATOR) as creator:  # control: a builder's request is read (and this body refused)
+        assert (await creator.post(VERSIONS, json={"bogus": 1})).status_code == 422
 
 
 @pytest.mark.asyncio
@@ -365,7 +391,7 @@ async def test_a_user_has_at_most_so_many_versions_building(
 ) -> None:
     """The limit is asked before GitHub is: a capped caller's request costs nothing. A version that is ready or failed
     frees its place; retiring one while it builds does not, since its pull goes on, so its creator cannot."""
-    capped = FakeCaller(f"auth0|{uuid.uuid4().hex}")
+    capped = _builder()
     building = await _restricted(database_service, PREBUILT, capped, VersionState.BUILDING)
     unknown = f"{UV.image}@sha256:{'0' * 64}"  # within the limit, then not in the registry
     retire = f"/registry/environments/{PREBUILT}/versions/{building.number}/retire"
@@ -404,7 +430,7 @@ async def test_the_count_that_decides_is_taken_as_a_pull_starts(
     environments_db = database_service.get_environments_db()
     _stale_count(monkeypatch)
 
-    late = FakeCaller(f"auth0|{uuid.uuid4().hex}")  # asks for a new version while at the limit
+    late = _builder()  # asks for a new version while at the limit
     await _restricted(database_service, PREBUILT, late, VersionState.BUILDING)
     with override_settings(user_versions_building_max=1):
         async with _as(app, late) as user:
@@ -412,7 +438,7 @@ async def test_the_count_that_decides_is_taken_as_a_pull_starts(
             assert refused.status_code == 429, refused.text
     assert served.asked and await environments_db.list_versions(name) == []  # GitHub was asked; nothing was made
 
-    capped = FakeCaller(f"auth0|{uuid.uuid4().hex}")  # asks again for their failed version while at the limit
+    capped = _builder()  # asks again for their failed version while at the limit
     builds.failing = True
     async with _as(app, capped) as user:
         made = await user.post(versions, json={"image": UV_IMAGE})
@@ -469,7 +495,7 @@ async def test_a_failed_version_asked_for_twice_at_once_is_started_once(
 ) -> None:
     """The second request finds it started already: it is neither refused for the first one's start nor counted."""
     environments_db = database_service.get_environments_db()
-    creator = FakeCaller(f"auth0|{uuid.uuid4().hex}")
+    creator = _builder()
     failed = await _restricted(database_service, PREBUILT, creator, VersionState.FAILED)
     await _restricted(database_service, PREBUILT, creator, VersionState.BUILDING)
     counted = _held_counts(monkeypatch, 2)
@@ -482,7 +508,7 @@ async def test_a_failed_version_asked_for_twice_at_once_is_started_once(
 @pytest.mark.asyncio
 async def test_a_failed_version_started_again_counts_toward_the_limit(database_service: DatabaseServiceSQL) -> None:
     environments_db = database_service.get_environments_db()
-    creator = FakeCaller(f"auth0|{uuid.uuid4().hex}")
+    creator = _builder()
     failed = await _restricted(database_service, PREBUILT, creator, VersionState.FAILED)
     await _restricted(database_service, PREBUILT, creator, VersionState.BUILDING)
 
@@ -646,7 +672,7 @@ async def test_a_user_registers_viva_biogears_image_its_ci_built_from_their_bran
     """The whole path with nothing pointed elsewhere: viva-biogears as environments.yaml declares it, and the image its
     compose-image workflow built and attested from a branch's commit (GitHub and ghcr.io answering as captured)."""
     _serve(monkeypatch, biogears_served())
-    creator = FakeCaller(f"auth0|{uuid.uuid4().hex}")
+    creator = _builder()
     async with _as(app, creator) as user:
         made = await user.post(
             VERSIONS, json={"image": BIOGEARS_ATTESTED_IMAGE, "note": "feat/compose-image-on-dispatch"}

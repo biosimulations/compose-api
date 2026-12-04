@@ -112,18 +112,36 @@ def may_run_long(caller: Caller | None) -> bool:
     return not configured or configured in caller.roles
 
 
-def may_register_own_versions(caller: Caller | None) -> bool:
-    """Whether the caller may register user versions (docs/plan-environment-versions.md, "User versions"): anyone
-    signed in, while the service allows them; each environment must also declare ``user_builds``, and the image prove
-    its provenance (compose_api/api/routers/registry.py)."""
-    return caller is not None and get_settings().user_image_versions
+def is_environment_builder(caller: Caller | None) -> bool:
+    """Whether the caller may make versions of their own commits, runnable by them alone (docs/plan-builder-versions.md,
+    B1): while the service names ``environment_builder_role``, a holder of it, or an environment administrator. An
+    administrator grants the role to people they vouch for: it vets people, not code. Each environment must also take
+    such versions (for now, declare ``user_builds``), and the image prove its provenance
+    (compose_api/api/routers/registry.py). With no role named, no one may, administrators included."""
+    configured = get_settings().environment_builder_role.strip()
+    if caller is None or not configured:
+        return False
+    return configured in caller.roles or is_environment_admin(caller)
+
+
+async def require_environment_builder(caller: OptionalCaller) -> Caller:
+    """The caller, if a builder (:func:`is_environment_builder`): otherwise 401 when anonymous, 403 when signed in."""
+    if caller is None:
+        raise HTTPException(status_code=401, detail="sign in as an environment builder")
+    if not get_settings().environment_builder_role.strip():
+        raise HTTPException(status_code=403, detail="building your own versions is not enabled on this service")
+    if not is_environment_builder(caller):
+        raise HTTPException(
+            status_code=403, detail="this needs the environment builder role: ask an environment administrator"
+        )
+    return caller
 
 
 #: what a caller may do, by name, as ``GET /auth/me`` reports it (docs/plan-webapp-admin.md, A1); each is the check
 #: that enforces it, so the two cannot disagree
 CAPABILITIES = {
     "environments:admin": is_environment_admin,
-    "environments:register-own": may_register_own_versions,
+    "environments:build-own": is_environment_builder,
     "suites:curate": is_suite_curator,
     "simulations:read-all": _is_admin,
     "simulations:long-runs": may_run_long,

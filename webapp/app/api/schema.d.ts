@@ -532,8 +532,8 @@ export interface paths {
          *     or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you and the other
          *     environment administrators** until one makes it the default.
          *
-         *     An environment administrator makes any version. Anyone else signed in may make a **user version** of a prebuilt
-         *     environment that declares `user_builds`, while the service allows them (`user_image_versions`): an image that
+         *     An environment administrator makes any version. A builder (`environment_builder_role`) may make a **user version**
+         *     of a prebuilt environment that declares `user_builds`: an image that
          *     environment's repository's CI built, as its signed build provenance and its revision label both prove. It is
          *     runnable, and visible, by its creator alone (and administrators) until an administrator makes it the default
          *     (docs/plan-environment-versions.md, "User versions").
@@ -4457,7 +4457,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
-            /** @description Not an environment administrator, and the environment takes no user versions (or the service allows none) */
+            /** @description Not an environment administrator; or, for an environment that takes user versions, not a builder (or the service has no builder role) */
             403: {
                 headers: {
                     [name: string]: unknown;

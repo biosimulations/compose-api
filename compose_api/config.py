@@ -206,12 +206,13 @@ class Settings(BaseSettings):
     # Role name allowed to mark, edit and clear a suite's known problems (docs/plan-known-problems.md, K6). Empty
     # disables those actions; suite runs still read every problem. DEFAULT_ROLE is refused, as for admin_role.
     suite_curator_role: str = ""
-    # Let a signed-in caller register a version of a prebuilt environment that declares `user_builds`: an image its own
-    # repository's CI built from a commit, as the image's signed build provenance proves
-    # (compose_api/environments/provenance.py). The version is runnable by its creator alone until an environment
-    # administrator makes it the default (docs/plan-environment-versions.md, "User versions"). False keeps making
-    # versions to administrators, as before; versions already made stay as they are.
-    user_image_versions: bool = False
+    # Role name allowed to make versions of their own commits, runnable by them alone until an environment
+    # administrator makes one the default (docs/plan-builder-versions.md, B1): for now, a user version of a prebuilt
+    # environment that declares `user_builds`, an image its own repository's CI built from a commit, as the image's
+    # signed build provenance proves (compose_api/environments/provenance.py; docs/plan-environment-versions.md, "User
+    # versions"). Environment administrators may too. Empty keeps making versions to administrators, as before;
+    # versions already made stay as they are. DEFAULT_ROLE is refused: it would vet no one.
+    environment_builder_role: str = ""
     # How many of one caller's user versions may be building at once: each is an image to pull and convert
     user_versions_building_max: Annotated[int, Field(gt=0)] = 2
 
@@ -230,7 +231,7 @@ class Settings(BaseSettings):
             raise ValueError("SLURM_MAX_TIME_LIMIT_MINUTES must not be below SLURM_TIME_LIMIT_MINUTES")
         return self
 
-    @field_validator("admin_role", "environment_admin_role", "suite_curator_role")
+    @field_validator("admin_role", "environment_admin_role", "environment_builder_role", "suite_curator_role")
     @classmethod
     def _admin_role_is_not_everyone(cls, value: str, info: ValidationInfo) -> str:
         # Fails the deployment at startup (settings load at import) rather than granting every signed-in caller.
@@ -238,6 +239,7 @@ class Settings(BaseSettings):
             what = {
                 "admin_role": "read every private simulation",
                 "environment_admin_role": "create and change environment versions",
+                "environment_builder_role": "build and run their own, unreviewed commits",
                 "suite_curator_role": "mark and clear suites' known problems",
             }[str(info.field_name)]
             raise ValueError(

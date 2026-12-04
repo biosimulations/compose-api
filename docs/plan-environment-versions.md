@@ -75,7 +75,7 @@ version's inputs came from:
 | **Refresh**: the same spec, resolved today (the libvcell case) | registry-derived, new transitive code | **admin** |
 | **Custom libraries**, not derived from the registry (`origin = custom`) | unreviewed | **admin only, and only on the privileged builder.** Offering it to users needs an unprivileged builder (rootless Apptainer, or CI); out of scope |
 | **Register a prebuilt image** (replaces the `api.env` PR) | an arbitrary image | **admin** |
-| **Register a user version**: an image the environment's own repository's CI built from a commit on any branch | unreviewed, its provenance proven | **anyone signed in**, for an environment that declares `user_builds`, while `user_image_versions` is on; runnable by its creator alone until an admin makes it the default ([User versions](#user-versions)) |
+| **Register a user version**: an image the environment's own repository's CI built from a commit on any branch | unreviewed, its provenance proven | **a builder** (`environment_builder_role`, or an admin; [plan-builder-versions](plan-builder-versions.md) B1), for an environment that declares `user_builds`, while the service names that role; runnable by its creator alone until an admin makes it the default ([User versions](#user-versions)) |
 | **Build a branch's commit from source**: an entry flagged `updates: branches` moved to any commit of its repository, alone or in a mash-up of exactly some entries ([plan-entry-updates](plan-entry-updates.md), step 1b) | unreviewed code, as root in the privileged build pod | **admin only**; runnable by its maker and the other admins until an admin makes it the default |
 | **Set the default; retire a version** | | **admin**; a user version's creator may retire it |
 
@@ -84,7 +84,7 @@ Auth0 tenant (auth0-pulumi). Until it is set, the admin actions answer 403 and t
 
 ## User versions
 
-**Status (2026-12-02): built, off until a release sets `USER_IMAGE_VERSIONS=true`.** The unprivileged builder the
+**Status (2026-12-03): built, off until a release sets `ENVIRONMENT_BUILDER_ROLE` (people, not anyone signed in: [plan-builder-versions](plan-builder-versions.md) B1).** The unprivileged builder the
 custom-libraries row asks for is the environment's own CI: a user who changes a workspace's model on a branch gets an
 image of that commit without an administrator, and runs it here without waiting for one
 (vivarium-workbench's "Commit and build"). Nothing about it runs privileged here: a prebuilt version's definition is
@@ -128,8 +128,9 @@ just `Bootstrap: docker` / `From: <image>` (`simulation/prebuilt.py`), and the r
   only users' versions have reached). They are a prebuilt image's: no compliance cases, and its classes are not
   looked up in the registry. A run its creator makes public shows the version's number in its
   `environment_version` label; the version itself stays theirs.
-- **`GET /auth/me`** reports `environments:register-own` to a signed-in caller while user versions are on.
-- **Turning it off:** `USER_IMAGE_VERSIONS=false` in `kustomize/config/compose-api-rke/api.env`, released. Callers
+- **`GET /auth/me`** reports `environments:build-own` to a builder (and to an environment administrator) while the
+  service names the role.
+- **Turning it off:** an empty `ENVIRONMENT_BUILDER_ROLE` in `kustomize/config/compose-api-rke/api.env`, released. Callers
   who are not administrators are then answered 401/403, as before, and before their request's body is read. Versions
   already made stay their creators' (administrators can retire or promote them). Removing an environment's
   `user_builds` stops new ones for it alone.
@@ -171,7 +172,7 @@ suite_run            + environment_versions  {environment: version}
   diff (`?against=<n>`).
 - `PUT /registry/environments/{name}/default` and `POST …/versions/{n}/retire` (admin; a user version's creator may
   retire it once it is not building). A retired version refuses new runs; its images are kept (E4).
-- A **user version** is made by the same `POST …/versions`, by anyone signed in ([User versions](#user-versions)).
+- A **user version** is made by the same `POST …/versions`, by a builder ([User versions](#user-versions)).
 - The existing `…/build` and `…/images` act on the default version.
 - **Runs:** `/simulation/run` and `/sedml/run` take an optional `environment_version` (`registry_env@2` or an id);
   `POST /suites/{name}/run` requires `environment_versions`. A SED-ML solver maps to its environment

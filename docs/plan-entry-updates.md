@@ -127,7 +127,7 @@ the shared environment.
 - **Administrators only, and why.** The version is built from code no one has reviewed, as root, in the privileged
   build pod (plan-environment-builds E7), and every run of it then runs that code on HPC as the service user. What
   limits it is the administrator, the flag (a reviewed manifest change, with compliance cases, opts an entry in) and the
-  restriction. The user route, for anyone signed in, is an image the workspace's own CI built, with its provenance
+  restriction. The user route, for builders (`environment_builder_role`), is an image the workspace's own CI built, with its provenance
   proven (plan-environment-versions, "User versions"); it is not this.
 - **What the check cannot say.** That the code at the commit is safe: it is the repository's own, on its own branch, but
   no one has reviewed it. An administrator reads what they build.

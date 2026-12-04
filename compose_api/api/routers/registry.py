@@ -25,6 +25,7 @@ from compose_api.authorization import (
     is_environment_admin,
     readable_clause,
     require_environment_admin,
+    require_environment_builder,
     roles_of,
 )
 from compose_api.common.gateway.models import RouterConfig
@@ -462,13 +463,12 @@ async def run_environment_version_compliance(
 
 async def _may_make_versions(name: str, caller: OptionalCaller) -> Caller:
     """Who may ask for a version of ``name``: an environment administrator; for an environment that takes user versions
-    while the service allows them (``_user_builds``), anyone signed in. Anyone else is answered 401 or 403 before the
-    request's body is read, as before user versions."""
+    while the service allows them (``_user_builds``), a builder too (``environment_builder_role``,
+    docs/plan-builder-versions.md B1). Anyone else is answered 401 or 403 before the request's body is read, as before
+    user versions."""
     if _user_builds(environment_service.environment_spec(name)) is None:
         return await require_environment_admin(caller)
-    if caller is None:
-        raise HTTPException(status_code=401, detail=f"sign in to make a version of {name}")
-    return caller
+    return await require_environment_builder(caller)
 
 
 @config.router.post(
@@ -483,7 +483,8 @@ async def _may_make_versions(name: str, caller: OptionalCaller) -> Caller:
         **_NO_ENVIRONMENT,
         401: error("Not signed in"),
         403: error(
-            "Not an environment administrator, and the environment takes no user versions (or the service allows none)"
+            "Not an environment administrator; or, for an environment that takes user versions, not a builder (or the"
+            " service has no builder role)"
         ),
         409: error("A user version: the image is another user's version already"),
         422: error(
@@ -515,8 +516,8 @@ async def create_environment_version(
     or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you and the other
     environment administrators** until one makes it the default.
 
-    An environment administrator makes any version. Anyone else signed in may make a **user version** of a prebuilt
-    environment that declares `user_builds`, while the service allows them (`user_image_versions`): an image that
+    An environment administrator makes any version. A builder (`environment_builder_role`) may make a **user version**
+    of a prebuilt environment that declares `user_builds`: an image that
     environment's repository's CI built, as its signed build provenance and its revision label both prove. It is
     runnable, and visible, by its creator alone (and administrators) until an administrator makes it the default
     (docs/plan-environment-versions.md, "User versions")."""
@@ -567,7 +568,7 @@ def _too_many(e: TooManyBuildingError) -> HTTPException:
 
 def _user_builds(spec: EnvironmentSpec | None) -> UserBuilds | None:
     """Where the environment's user versions come from, if it has them and the service allows them."""
-    if spec is None or spec.user_builds is None or not get_settings().user_image_versions:
+    if spec is None or spec.user_builds is None or not get_settings().environment_builder_role.strip():
         return None
     return spec.user_builds
 

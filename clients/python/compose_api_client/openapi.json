@@ -2108,7 +2108,7 @@
           "Registry"
         ],
         "summary": "Make a new version: a composed environment's entries at a date, or a prebuilt one's image by digest",
-        "description": "The new version is `building` until its image is built or pulled, then `ready` (or `failed`). It does not\nbecome the default: runs get it once an administrator makes it so (`PUT \u2026/default`). A composed environment's\nversion is `resolving` first, while its entries are locked together in a Job of their own; one that does not\nresolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md, step 4).\n`entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default branch's, or a tag's,\nfor `updates: main|tags`; `{branch, commit}`, a full commit on that branch of the entry's own repository (its head\nor behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you and the other\nenvironment administrators** until one makes it the default.\n\nAn environment administrator makes any version. Anyone else signed in may make a **user version** of a prebuilt\nenvironment that declares `user_builds`, while the service allows them (`user_image_versions`): an image that\nenvironment's repository's CI built, as its signed build provenance and its revision label both prove. It is\nrunnable, and visible, by its creator alone (and administrators) until an administrator makes it the default\n(docs/plan-environment-versions.md, \"User versions\").",
+        "description": "The new version is `building` until its image is built or pulled, then `ready` (or `failed`). It does not\nbecome the default: runs get it once an administrator makes it so (`PUT \u2026/default`). A composed environment's\nversion is `resolving` first, while its entries are locked together in a Job of their own; one that does not\nresolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md, step 4).\n`entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default branch's, or a tag's,\nfor `updates: main|tags`; `{branch, commit}`, a full commit on that branch of the entry's own repository (its head\nor behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you and the other\nenvironment administrators** until one makes it the default.\n\nAn environment administrator makes any version. A builder (`environment_builder_role`) may make a **user version**\nof a prebuilt environment that declares `user_builds`: an image that\nenvironment's repository's CI built, as its signed build provenance and its revision label both prove. It is\nrunnable, and visible, by its creator alone (and administrators) until an administrator makes it the default\n(docs/plan-environment-versions.md, \"User versions\").",
         "operationId": "create-environment-version",
         "parameters": [
           {
@@ -2173,7 +2173,7 @@
             }
           },
           "403": {
-            "description": "Not an environment administrator, and the environment takes no user versions (or the service allows none)",
+            "description": "Not an environment administrator; or, for an environment that takes user versions, not a builder (or the service has no builder role)",
             "content": {
               "application/json": {
                 "schema": {
