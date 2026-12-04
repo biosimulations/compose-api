@@ -618,11 +618,11 @@ entries:
     # (branch compose-api-pin/lineage-on-f86adf05), so a run can follow one lineage through the generations. It stayed
     # off v2ecoli's main while main needed bigraph-schema 1.8.4 and compose-api's core had 1.8.3; the core moved to
     # 1.8.4 in 0.7.111, and main has EcoliWCM's `lineage` option (v2ecoli #976 and after), so the pin now follows main.
-    source: https://github.com/vivarium-collective/v2ecoli/tree/a7b9a6716353d249f4a4def57c7e0a71f5ed80a7
-    commit: a7b9a6716353d249f4a4def57c7e0a71f5ed80a7
+    source: https://github.com/vivarium-collective/v2ecoli/tree/b6e5b884ec1e902624bc20b7f54799e1fdd7ba3c
+    commit: b6e5b884ec1e902624bc20b7f54799e1fdd7ba3c
     install:
       git: https://github.com/vivarium-collective/v2ecoli
-      commit: a7b9a6716353d249f4a4def57c7e0a71f5ed80a7
+      commit: b6e5b884ec1e902624bc20b7f54799e1fdd7ba3c
     access_role: repo-v2ecoli
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
@@ -807,6 +807,29 @@ entries:
         outside the package, so no document can name it. One pin serves one environment name: a new version of this
         environment made after this release installs this commit, not eb9901d4 (the pin before it): the existing
         versions, @12 (the default) and @13 among them, keep the commit in their stored specs.
+      - >-
+        Moved on 2026-12-04 to b6e5b884 (branch compose-api-pin/dnaa-v4-batch-perturbations), so a strain arm of the
+        DnaA investigation can run through the batch runner in an untrusting process. Its parent is eb9901d4 (the pin
+        before a7b9a671, and the commit of version @13): `BatchBaselineRunner` takes `perturbations`, a map of
+        transcription unit id to a number in [0, 1], and builds the packaged input with it (`cache_dir` `packaged`, or
+        a name the runner already accepts there), as EcoliWCM does since v2ecoli #1050 (still open and unreviewed; the
+        parent carries its cherry-picks); `baseline()` takes it and passes it on; a single-cell `baseline` refuses a
+        non-empty map. No file a document names is read: the map is numbers. A value other than None, {} or such a map
+        is refused, never run as the wild type. By tree diff against eb9901d4 the pin differs in exactly three paths
+        (tests/test_batch_untrusted_documents.py, v2ecoli/composites/ecoli_baseline.py,
+        v2ecoli/steps/batch_baseline_runner.py: 323 lines added, 5 removed); the ParCa fixture is unchanged (blob
+        12a55dd1, 41553567 bytes). ecoli_baseline.py is one of v2ecoli's cache-fingerprint inputs, so a cache built
+        before this commit is stale for it; a run here builds its input in its own process and is not affected. 46
+        tests pass in the new test file, and v2ecoli's fast CI gate (scripts/pytest_gate.sh) on the commit gives 3746
+        passed and 30 failed or errored; the same 30 ids also fail on eb9901d4 unchanged. The second of two
+        fresh-context reviews found no way for a document value to reach a file read, write, import or unpickle; no
+        pull request is open for it, and it is not on v2ecoli main. It is the DnaA lineage, not a7b9a671's: a new
+        version of this environment made after this release installs this commit, so existing versions keep the commit
+        in their stored specs (@12, the default, and @13 among them, and the one made from a7b9a671). The key exists
+        only at this commit: a batch document that carries `perturbations` and runs in a version made at another
+        commit is not refused, process-bigraph drops the unknown config key and the run is the wild type, so a strain
+        arm must name a version made at this commit. Nothing here says a version at this commit has passed its
+        compliance case on the cluster or run a strain arm through the batch there.
 
   - id: viva-biogears
     package: viva-biogears
