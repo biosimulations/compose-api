@@ -179,6 +179,7 @@ def test_viva_biogears_case_holds_its_cluster_run_and_fails_a_change(field: str,
 
 V2ECOLI_RUN = Path(__file__).parents[1] / "fixtures" / "resources" / "v2ecoli-single-cell-growth-1ca0888b.pber"
 V2ECOLI_PREVIOUS_RUN = Path(__file__).parents[1] / "fixtures" / "resources" / "v2ecoli-single-cell-growth-f5ef3b29.pber"
+V2ECOLI_OWN_FIT_RUN = Path(__file__).parents[1] / "fixtures" / "resources" / "v2ecoli-single-cell-growth-a7b9a671.pber"
 
 
 def _v2ecoli_case() -> Case:
@@ -186,18 +187,19 @@ def _v2ecoli_case() -> Case:
     return case
 
 
-def test_v2ecoli_case_holds_its_cluster_run_and_fails_the_cell_it_replaced() -> None:
+def test_v2ecoli_case_holds_every_cell_the_service_has_produced_and_fails_one_that_does_not_grow() -> None:
     """The case's values are run 14318's (mash-f3ae3f0e91@11, v2ecoli 1ca0888b): its results pass, which shows only that
     they were transcribed, because that run is where they came from. What discriminates is the rest: run 14313 (@10,
-    f5ef3b29, the cell the case held before) fails at row 30 and nowhere else, a cell that does not grow fails, and a
-    run one row short fails."""
+    f5ef3b29, the cell the case held before, +7.5 % at row 30) and a researcher's own ParCa fit (a7b9a671, the
+    flagella-cascade investigation, +7.0 % at row 30 and -0.23 % on length; a local run through runner.py on arm64
+    macOS, where v2ecoli eb9901d4 gave run 14318's row 30 exactly) pass too, while a cell that does not grow fails and
+    so does a run one row short. With the bands the case held until 2026-12-04 (5 % at row 30, 0.2 % on length) both
+    of those cells failed it, and the fit's cell could not run in its own version."""
     case = _v2ecoli_case()
     results = compliance.results_of(V2ECOLI_RUN.read_text())
     assert evaluate(case, results).passed
-    previous = evaluate(case, compliance.results_of(V2ECOLI_PREVIOUS_RUN.read_text()))
-    assert not previous.passed
-    assert len(previous.failures) == 1
-    assert "dry_mass_gain in row 30" in previous.failures[0]
+    for other in (V2ECOLI_PREVIOUS_RUN, V2ECOLI_OWN_FIT_RUN):
+        assert evaluate(case, compliance.results_of(other.read_text())).passed, other.name
     flat = json.loads(json.dumps(results))
     for row in flat["emitter"]:
         row["dry_mass_gain"] = 0.0

@@ -13,7 +13,8 @@ reads them:
 - the first ``.pbg`` is run as a ``Composite`` (a document without ``state`` is taken to be the state) for the
   interval, on a core with the types the environment declares (``COMPOSE_RUNNER_TYPES``, below);
 - ``results_<date>[<tz>#<time>].pber`` is ``gather_emitter_results`` as JSON, the final state is saved as
-  ``state_<date>#<time>.pbg``, and the working directory (what the run wrote there) is copied into the output.
+  ``state_<date>#<time>.pbg``, and the working directory and the results directory beside it (``PBG_RESULTS_DIR``,
+  empty at the start: what a component writes as its own sweep) are copied into the output.
 
 And, after viva-pde-particle's runner, on an engine that has process-bigraph's events (>= 1.8.5): the run is one
 ``task`` span, and the results file is announced as an ``artifact.written`` event of kind ``results``.
@@ -276,13 +277,17 @@ def run(path: Path, output: Path, interval: float) -> Path | None:
     output.mkdir(parents=True, exist_ok=True)
     results_file: Path | None = None
     with _span(emitter, "task", document=path.name, interval=interval), tempfile.TemporaryDirectory() as tmp:
-        workdir = Path(tmp)
+        workdir = Path(tmp) / "work"
+        sweep_dir = Path(tmp) / "results"
+        workdir.mkdir()
+        sweep_dir.mkdir()
         document = load_document(path, workdir)
         apply_environment(document)  # before anything imports the model: its settings are read when it is imported
         # A component that writes a sweep of its own (v2ecoli's batch step) writes it under the results directory it is
-        # given: here the working directory, which is copied into the output when the run ends. Not a name a document
-        # may set (the declared prefixes are an image's own).
-        os.environ.setdefault("PBG_RESULTS_DIR", str(workdir))
+        # given, which is copied into the output when the run ends. It starts empty and is not the working directory:
+        # the archive's files are unpacked there, and a component may read back what it finds in its own sweep, which
+        # must be only what the run wrote. Not a name a document may set (the declared prefixes are an image's own).
+        os.environ.setdefault("PBG_RESULTS_DIR", str(sweep_dir))
         composite = Composite(document, core=build_core())
         with _checkpoints(composite, output) as checkpoint_file:
             composite.run(interval)
@@ -294,6 +299,7 @@ def run(path: Path, output: Path, interval: float) -> Path | None:
         with contextlib.suppress(Exception):  # the state is a convenience: a run never fails for want of it
             composite.save(filename=f"state_{state_stamp}.pbg", outdir=str(workdir))
         shutil.copytree(workdir, output, dirs_exist_ok=True)
+        shutil.copytree(sweep_dir, output, dirs_exist_ok=True)
         if results_file is not None:
             _announce(emitter, results_file)
     if emitter is not None:

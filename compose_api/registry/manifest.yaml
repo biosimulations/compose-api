@@ -618,11 +618,11 @@ entries:
     # (branch compose-api-pin/lineage-on-f86adf05), so a run can follow one lineage through the generations. It stayed
     # off v2ecoli's main while main needed bigraph-schema 1.8.4 and compose-api's core had 1.8.3; the core moved to
     # 1.8.4 in 0.7.111, and main has EcoliWCM's `lineage` option (v2ecoli #976 and after), so the pin now follows main.
-    source: https://github.com/vivarium-collective/v2ecoli/tree/eb9901d462f1745debe47c04de7385d3f6080f88
-    commit: eb9901d462f1745debe47c04de7385d3f6080f88
+    source: https://github.com/vivarium-collective/v2ecoli/tree/a7b9a6716353d249f4a4def57c7e0a71f5ed80a7
+    commit: a7b9a6716353d249f4a4def57c7e0a71f5ed80a7
     install:
       git: https://github.com/vivarium-collective/v2ecoli
-      commit: eb9901d462f1745debe47c04de7385d3f6080f88
+      commit: a7b9a6716353d249f4a4def57c7e0a71f5ed80a7
     access_role: repo-v2ecoli
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
@@ -784,6 +784,26 @@ entries:
         variable, so `run_environment` is unchanged. Read locally, not on the cluster: 60 s of one cell gives dry mass
         4.346675 without it and 4.342209 with TU00259[c] at 1.1e-3, and a repeat of each is bit-identical. Nothing
         here says a version at this commit reproduces simulation 14318's results or has passed its compliance case.
+      - >-
+        Moved on 2026-12-04 to a7b9a671 (branch compose-api-pin/flagella-cascade-batch-trust, tag
+        compose-api-pin-flagella-cascade-1), so the student of the flagella-cascade investigation can run on the
+        cluster: the head 9380b0c2 of `investigation/flagella-transcription-cascade` plus one commit, v2ecoli #1030
+        cherry-picked (the batch guard and ECOLI_BATCH_TYPES, which this entry's module roots and types need and a
+        commit outside the DnaA lineage lacks). Her branch is main 763f3cc8b: its `v2ecoli/`, pyproject.toml and
+        uv.lock are identical to it by tree hash, frozen there by her commit b3ea78b0, with her own ParCa fit,
+        models/parca/parca_state.pkl.gz, 41803805 bytes, sha256 9197c47b..., already a plain blob (her tree has no LFS).
+        By tree diff against her head the pin differs in exactly #1030's three paths
+        (tests/test_batch_untrusted_documents.py, v2ecoli/steps/batch_baseline_runner.py +54 -2, v2ecoli/types/__init__.py
+        +5). Installed from a local checkout on this service's core (process-bigraph 1.11.2, bigraph-schema 1.8.4,
+        vEcoli 1.1.2.post4), 18 tests pass (#1030's, and test_bridge_cache_dir.py's, which builds the packaged cell
+        from her fit). Her cell is not this case's: through runner.py on arm64 macOS the row-30 dry-mass gain is 1.9959
+        against 1.8645209954510165 (+7.0 %), 4.0237 at 60 s (+1.0 %) and length 1.80895 (-0.23 %), while v2ecoli
+        eb9901d4 on the same machine gave the case's row 30 exactly; the case's row-30 and length bands are widened for
+        that (case.yaml), its expected values unchanged. Nothing here says a version at this commit has passed its
+        compliance case on the cluster or run a batch there. Her Study 1.1 gate (sumgate.py) is code in her workspace,
+        outside the package, so no document can name it. One pin serves one environment name: a new version of this
+        environment made after this release installs this commit, not eb9901d4 (the pin before it): the existing
+        versions, @12 (the default) and @13 among them, keep the commit in their stored specs.
 
   - id: viva-biogears
     package: viva-biogears
