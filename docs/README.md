@@ -38,6 +38,7 @@ Several documents answer different questions. Start with the one that matches yo
 | a signed-in user's own runs (owners stamped at submit), favorites, and studies that group and share runs | [plan-favorites-and-studies.md](plan-favorites-and-studies.md) | 0–2b live (0.7.72); 3 (studies) next | 2026-10-29 |
 | a trusted repository's commit moved by an administrator through the API, gated by compliance, instead of by a manifest PR and release | [plan-entry-updates.md](plan-entry-updates.md) | proposed | 2026-10-29 |
 | a suite from the SBML Test Suite: its 1790 time-course cases run on every solver, judged by their own expected results and tolerances, read by feature tag | [plan-sbml-test-suite.md](plan-sbml-test-suite.md) | draft | 2026-11-05 |
+| a vetted user's own commit of a registry entry, built on GitHub's runners in a builder repository (never in the cluster), seen and run only by them and administrators, never a default; where a builder's code runs, and why | [plan-builder-versions.md](plan-builder-versions.md) | proposed | 2026-12-03 |
 | the web UI at `/ui`: pages, viewers, composite authoring, how it is built | [webapp.md](webapp.md) | user documentation | 2026-10-13 |
 | the `compose-api` command line, with its generated reference | [cli.md](cli.md) | user documentation | 2026-10-13 |
 | adding a simulator (a `viva-*` workspace or any process-bigraph package) to the registry: the checklist, what CI checks, what each level needs | [registry-onboarding.md](registry-onboarding.md) | user documentation | 2026-11-02 |

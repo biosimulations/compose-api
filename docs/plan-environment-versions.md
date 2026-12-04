@@ -75,6 +75,7 @@ version's inputs came from:
 | **Refresh**: the same spec, resolved today (the libvcell case) | registry-derived, new transitive code | **admin** |
 | **Custom libraries**, not derived from the registry (`origin = custom`) | unreviewed | **admin only, and only on the privileged builder.** Offering it to users needs an unprivileged builder (rootless Apptainer, or CI); out of scope |
 | **Register a prebuilt image** (replaces the `api.env` PR) | an arbitrary image | **admin** |
+| **A builder version** (proposed, [plan-builder-versions](plan-builder-versions.md)): a commit of a registry entry's own repository, built on GitHub's runners | unreviewed; the person vetted | **a builder** (`environment_builder_role`); seen and run only by them and environment administrators, never a default |
 | **Set the default; retire a version** | | **admin** |
 
 *Admin* is a new setting, `environment_admin_role`, matched against `principal.roles`; the role must exist in the
