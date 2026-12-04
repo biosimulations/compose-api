@@ -15,6 +15,18 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from compose_api.config import DEFAULT_ROLE
 
+# The variables a composed image sets itself (environments/pixi.py's definition and OCI recipe), which an entry's
+# `image_environment` cannot set; and PATH, which Apptainer treats apart when it converts an OCI image
+IMAGE_SETS = frozenset({
+    "COMPOSE_RUNNER_TYPES",
+    "COMPOSE_RUNNER_ENV_PREFIXES",
+    "LD_LIBRARY_PATH",
+    "TMPDIR",
+    "MPLCONFIGDIR",
+    "XDG_CACHE_HOME",
+    "PATH",
+})
+
 _MANIFEST_PATH = Path(__file__).parent / "manifest.yaml"
 # Generated from the vivarium-collective catalog by `python -m compose_api.registry.catalog`: every wrapper, at
 # level `listed`. An entry in manifest.yaml takes precedence over one here with the same id.
@@ -154,6 +166,26 @@ class RegistryEntry(BaseModel):
         for name, text in value.items():
             if not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or not re.fullmatch(r"[A-Za-z0-9_./:-]*", text):
                 raise ValueError(f"image_environment {name}={text!r}: an upper-case name and a plain value")
+            if name in IMAGE_SETS:
+                raise ValueError(f"image_environment {name}: the image sets it itself")
+        return value
+
+    # Plain words too, since the image quotes them: an Apptainer definition would expand `$` or a backtick when a run
+    # starts, a Dockerfile when the image is built (environments/pixi.py)
+    @field_validator("types")
+    @classmethod
+    def _types_are_module_attributes(cls, value: list[str]) -> list[str]:
+        for name in value:
+            if not re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*(:[A-Za-z_]\w*)?", name, flags=re.ASCII):
+                raise ValueError(f"types {name!r}: `module.path:attribute`")
+        return value
+
+    @field_validator("run_environment")
+    @classmethod
+    def _run_environment_is_prefixes(cls, value: list[str]) -> list[str]:
+        for prefix in value:
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*", prefix):
+                raise ValueError(f"run_environment {prefix!r}: an upper-case prefix")
         return value
 
     # the library entries a component needs installed beside it (an engine its package does not declare), which join
