@@ -59,6 +59,7 @@ async def test_concurrent_runs_build_once_and_a_failed_build_is_retried(
                 cast(Any, None),
                 name,
                 simulator_db=database_service.get_simulator_db(),
+                environments_db=database_service.get_environments_db(),
             )
         except RuntimeError as e:
             return e

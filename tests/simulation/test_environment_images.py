@@ -116,7 +116,13 @@ async def test_a_build_records_its_image_or_fails_without_one(
 
     async def dispatch() -> None:
         await handlers._download_or_build_container(
-            cast(Any, service), simulator, hpc_db, cast(Any, None), "r", simulator_db=simulator_db
+            cast(Any, service),
+            simulator,
+            hpc_db,
+            cast(Any, None),
+            "r",
+            simulator_db=simulator_db,
+            environments_db=database_service.get_environments_db(),
         )
 
     if not writes:
@@ -143,6 +149,7 @@ async def test_a_pull_that_leaves_no_file_fails(database_service: DatabaseServic
             cast(Any, None),
             "r",
             simulator_db=database_service.get_simulator_db(),
+            environments_db=database_service.get_environments_db(),
         )
 
 

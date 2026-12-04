@@ -39,7 +39,7 @@ from compose_api.dependencies import (
     get_required_job_monitor,
     get_required_simulation_service,
 )
-from compose_api.environments import compliance_runs, lifecycle, pixi, provenance
+from compose_api.environments import builder, compliance_runs, lifecycle, pixi, provenance
 from compose_api.environments import service as environment_service
 from compose_api.environments.contents import record_contents
 from compose_api.environments.manifests import annotated, interfaces_of, manifests_of
@@ -700,7 +700,10 @@ async def create_mash_up_version(
     responses={
         **_NO_ENVIRONMENT,
         **_ADMIN,
-        409: error("A shared version whose image is not built yet, or no Kubernetes to run the Job on"),
+        409: error(
+            "A shared version whose image is not built yet, a version whose image is a builder version's (only that "
+            "version's run reads it back), or no Kubernetes to run the Job on"
+        ),
     },
 )
 async def inspect_environment_version(
@@ -712,6 +715,9 @@ async def inspect_environment_version(
     version = await _version(name, number, caller)
     if version.image is None and version.state != VersionState.READY:
         raise HTTPException(status_code=409, detail=f"{version.label} is {version.state}: its build reads it back")
+    if await builder.from_builder(get_required_database_service(), version):  # reading imports its code (B4a)
+        detail = f"{version.label}'s image is a builder version's: only that version's run reads it back"
+        raise HTTPException(status_code=409, detail=detail)
     if get_settings().build_backend != "k8s":
         raise HTTPException(status_code=409, detail="reading an image back needs the k8s build backend")
     plain = EnvironmentVersion.model_validate(version.model_dump(exclude={"lock", "installed", "interfaces"}))

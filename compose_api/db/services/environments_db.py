@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from compose_api.db.tables.environment_tables import ORMComplianceRun, ORMEnvironment, ORMEnvironmentVersion
-from compose_api.db.tables.simulator_tables import ORMSimulation
+from compose_api.db.tables.simulator_tables import ORMSimulation, ORMSimulator
 from compose_api.simulation.models import (
     EnvironmentVersion,
     EnvironmentVersionDetail,
@@ -167,6 +167,13 @@ class EnvironmentsDatabaseService(ABC):
     @abstractmethod
     async def builder_version_of_run(self, run_id: str) -> EnvironmentVersion | None:
         """The version dispatched to the builder workflow's run ``run_id``, in whatever state it is."""
+
+    @abstractmethod
+    async def held_by_builder_version(self, container_def_hash: str) -> bool:
+        """Whether a builder version (one with a `builder` record) holds an image of this definition: its image is only
+        ever pulled, and never read back, in this cluster (docs/plan-builder-versions.md, B4a). Asked of the
+        definition, as the image on disk and the build locks are, not of one simulator: nothing stops a second
+        simulator of the same definition."""
 
     @abstractmethod
     async def set_state(self, version_id: int, state: VersionState) -> None: ...
@@ -487,6 +494,19 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
             # answer the database's row order picks
             version = (await session.execute(query)).unique().scalar_one_or_none()
             return version.to_environment_version() if version is not None else None
+
+    @override
+    async def held_by_builder_version(self, container_def_hash: str) -> bool:
+        async with self.async_session_maker() as session:
+            query = (
+                select(ORMEnvironmentVersion.id)
+                .join(ORMSimulator, ORMSimulator.id == ORMEnvironmentVersion.simulator_id)
+                .where(
+                    ORMSimulator.container_def_hash == container_def_hash,
+                    ORMEnvironmentVersion.spec.has_key("builder"),
+                )
+            )
+            return (await session.execute(query.limit(1))).first() is not None
 
     @override
     async def set_state(self, version_id: int, state: VersionState) -> None:

@@ -121,6 +121,7 @@ async def test_a_prebuilt_simulator_is_pulled_from_its_own_image() -> None:
         job_monitor=cast(Any, None),
         random_string="abc1234",
         simulator_db=cast(Any, _NoImages()),
+        environments_db=cast(Any, None),  # asked only after a failed pull
     )
     assert [p.source_url for p in service.pulled] == [f"docker://{IMAGE}"]
 
@@ -138,6 +139,7 @@ async def test_the_shared_simulator_is_still_pulled_by_hash() -> None:
             job_monitor=cast(Any, None),
             random_string="abc1234",
             simulator_db=cast(Any, _NoImages()),
+            environments_db=cast(Any, None),  # asked only after a failed pull
         )
     assert [p.source_url for p in service.pulled] == [
         f"docker://ghcr.io/example/registry_env:{version.container_def_hash}"

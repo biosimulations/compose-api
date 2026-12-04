@@ -85,6 +85,21 @@ def bundle_of(version: EnvironmentVersion) -> BuilderBundle:
     return BuilderBundle(version=version.label, pixi_image=recorded["pixi_image"], files=files)
 
 
+async def from_builder(database_service: DatabaseService, version: EnvironmentVersion) -> bool:
+    """Whether the version's code is a builder's, which this cluster runs only in a run: the version is a builder
+    version (its record as stored now, not as ``version`` was read), or its image is one a builder version holds.
+    Its read-back and its uv form are its run's, never this cluster's Jobs (docs/plan-builder-versions.md, B4a). A
+    version no longer stored, or whose simulator is not, counts as one: there is nothing to read of it."""
+    environments_db = database_service.get_environments_db()
+    stored = await environments_db.get_version(version.database_id)
+    if stored is None or "builder" in (stored.spec or {}):
+        return True
+    if stored.simulator_id is None:
+        return False
+    simulator = await database_service.get_simulator_db().get_simulator(stored.simulator_id)
+    return simulator is None or await environments_db.held_by_builder_version(simulator.container_def_hash)
+
+
 async def dispatch(database_service: DatabaseService, version: EnvironmentVersion) -> str:
     """Start the builder workflow at main for ``version`` and record the run it started (`run_record`); the run's id.
     The token is the builder App's, for the builder repository alone, with `actions: write` alone."""

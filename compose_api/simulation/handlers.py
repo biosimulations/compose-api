@@ -10,6 +10,7 @@ from fastapi import BackgroundTasks, HTTPException
 
 from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
+from compose_api.db.services.environments_db import EnvironmentsDatabaseService
 from compose_api.db.services.hpc_db import HPCDatabaseService
 from compose_api.db.services.simulators_db import SimulatorDatabaseService
 from compose_api.dependencies import (
@@ -201,7 +202,13 @@ async def ensure_image(
             job_monitor=job_monitor,
             random_string=random_string,
             simulator_db=simulator_db,
+            environments_db=database_service.get_environments_db(),
         )
+
+
+class PullOnlyError(Exception):
+    """A builder version's image could not be pulled: it is never built here instead (docs/plan-builder-versions.md,
+    B4a)."""
 
 
 async def _image_ready(simulator_db: SimulatorDatabaseService, simulator_version: SimulatorVersion) -> bool:
@@ -219,6 +226,7 @@ async def _download_or_build_container(
     job_monitor: JobMonitor,
     random_string: str,
     simulator_db: SimulatorDatabaseService,
+    environments_db: EnvironmentsDatabaseService,
 ) -> None:
     lock = _build_locks.setdefault(simulator_version.container_def_hash, asyncio.Lock())
     async with lock:
@@ -240,9 +248,7 @@ async def _download_or_build_container(
             )
             download_succeeded = True
         except Exception as e:
-            logger.exception(
-                "Failed to download simulator slurm container, will attempt to build container.", exc_info=e
-            )
+            logger.exception(f"Failed to download the image of simulator {simulator_version.database_id}.", exc_info=e)
 
         if download_succeeded:
             if images.tracked() and await images.record_sif(simulator_db, simulator_version) is None:
@@ -251,6 +257,14 @@ async def _download_or_build_container(
                     f"{images.sif_location(simulator_version)}"
                 )
             return
+        # a builder version's image comes from its run alone: never built in this cluster, by any backend, nor a
+        # build joined (docs/plan-builder-versions.md, B4a); the image of no other version is asked about
+        if await environments_db.held_by_builder_version(simulator_version.container_def_hash):
+            raise PullOnlyError(
+                f"The image of simulator {simulator_version.database_id} is a builder version's, which is only pulled, "
+                "and the pull failed"
+            )
+        logger.info(f"The image of simulator {simulator_version.database_id} will be built instead.")
         # a build of this definition that has not finished (started by another API process, or before a restart)
         # is joined: its run's status is in the database, whichever backend it runs on
         in_flight = await hpc_db.get_hpcrun_by_ref(

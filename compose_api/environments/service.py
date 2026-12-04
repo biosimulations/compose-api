@@ -9,7 +9,7 @@ from typing import Any, NamedTuple
 
 from compose_api.db.database_service import DatabaseService
 from compose_api.db.services.environments_db import VersionSource
-from compose_api.environments import pixi, source_credentials, uv_export
+from compose_api.environments import builder, pixi, source_credentials, uv_export
 from compose_api.registry import upstream
 from compose_api.registry.access import entry_roles
 from compose_api.registry.environments import EnvironmentSpec, load_environments, spec_problems
@@ -341,6 +341,8 @@ async def export_uv(database_service: DatabaseService, version: EnvironmentVersi
     environments_db = database_service.get_environments_db()
     detail = await environments_db.get_by_number(version.environment, version.number)
     if detail is None or detail.lock is None or uv_export.needs_conda(spec):
+        return False
+    if await builder.from_builder(database_service, version):  # uv would build its entries here: its run's (B4a)
         return False
     pins = uv_export.pypi_pins(detail.lock)
     project = uv_export.pyproject(version.environment, version.number, spec, pins)

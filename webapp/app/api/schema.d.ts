@@ -4854,7 +4854,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
-            /** @description A shared version whose image is not built yet, or no Kubernetes to run the Job on */
+            /** @description A shared version whose image is not built yet, a version whose image is a builder version's (only that version's run reads it back), or no Kubernetes to run the Job on */
             409: {
                 headers: {
                     [name: string]: unknown;

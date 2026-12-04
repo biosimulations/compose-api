@@ -14,7 +14,7 @@ import string
 from compose_api import dependencies
 from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
-from compose_api.environments import compliance_runs
+from compose_api.environments import builder, compliance_runs
 from compose_api.environments import service as environment_service
 from compose_api.environments.contents import inspect_prebuilt_version, inspect_shared_version, record_contents
 from compose_api.environments.source_credentials import SourceCredentialsError
@@ -57,6 +57,12 @@ async def build_version(version: EnvironmentVersion, simulator: SimulatorVersion
     except SourceCredentialsError as e:  # nothing was built; its page, and a mash-up's 409, say why
         logger.exception(f"The build of {version.label} could not read its private repositories")
         await environments_db.set_failure(version.database_id, f"its build could not read its repositories: {e}")
+        return
+    except handlers.PullOnlyError:
+        logger.exception(f"The image of {version.label} (simulator {simulator.database_id}) could not be pulled")
+        await environments_db.set_failure(
+            version.database_id, "its image could not be pulled, and a builder version's image is never built here"
+        )
         return
     except Exception:
         logger.exception(f"The image of {version.label} (simulator {simulator.database_id}) failed")
@@ -105,10 +111,14 @@ async def build_and_export(version: EnvironmentVersion, simulator: SimulatorVers
 async def read_back(version: EnvironmentVersion, reread: bool = False) -> None:
     """Store what the version's image installed and provides: left beside a built image by its build (or, with
     ``reread``, by a Job that reads the built image again), or read from a pulled (prebuilt) one by a Job of its own.
-    Never fails the version."""
+    Never fails the version. A builder's version, or image, is not read here: reading imports its code, and its
+    read-back is its run's (`builder.from_builder`)."""
     database_service = dependencies.get_required_database_service()
     k8s = get_settings().build_backend == "k8s"
     try:
+        if await builder.from_builder(database_service, version):
+            logger.info(f"{version.label}'s image is a builder version's: only that version's run reads it back")
+            return
         if version.image is not None:
             recorded = k8s and await inspect_prebuilt_version(database_service, version)
         elif reread:
