@@ -106,6 +106,46 @@ def test_an_archive_runs_with_its_files_found_and_without_the_subcommand(workdir
     assert (workdir / "out" / "rate.txt").read_text() == "5"  # the working directory is kept, as pbest kept it
 
 
+LOOKS_IN_ITS_RESULTS_DIRECTORY = """\
+import os
+from pathlib import Path
+
+from process_bigraph import Process
+
+
+class Looker(Process):
+    config_schema = {"rate": "float", "data": "string"}
+
+    def inputs(self):
+        return {"count": "float"}
+
+    def outputs(self):
+        return {"count": "float"}
+
+    def update(self, state, interval):
+        results = Path(os.environ["PBG_RESULTS_DIR"])
+        seen = results / "seen.txt"
+        if not seen.exists():
+            seen.write_text(",".join(sorted(str(p.relative_to(results)) for p in results.rglob("*"))))
+        return {"count": interval}
+"""
+
+
+def test_a_file_an_archive_carries_is_not_in_the_results_directory_a_component_reads_back(workdir: Path) -> None:
+    """A component may read back what it finds in the sweep it writes under PBG_RESULTS_DIR, so that directory is
+    what the run wrote and nothing else: it starts empty, whatever the archive holds (the archive is unpacked into the
+    working directory), and what the run writes in it still reaches the output beside the archive's own files."""
+    (workdir / "looker_mod.py").write_text(LOOKS_IN_ITS_RESULTS_DIRECTORY)
+    text = json.dumps({"state": _document()}).replace("counter_mod.Counter", "looker_mod.Looker")
+    with zipfile.ZipFile(workdir / "experiment.omex", "w") as archive:
+        archive.writestr("experiment.pbg", text)
+        archive.writestr("sweep/earlier.txt", "kept in the output")
+        archive.writestr("../results/traversal.txt", "an archive's path does not reach the results directory either")
+    _run([sys.executable], workdir, "experiment.omex", "-o", "out", "-n", "1")
+    assert (workdir / "out" / "seen.txt").read_text() == ""  # written by the component, empty when it first looked
+    assert (workdir / "out" / "sweep" / "earlier.txt").read_text() == "kept in the output"
+
+
 def test_a_document_is_found_by_name_without_partial_replacements(tmp_path: Path) -> None:
     with zipfile.ZipFile(tmp_path / "a.omex", "w") as archive:
         archive.writestr("a.pbg", json.dumps({"state": {"x": "model.xml", "y": "big-model.xml"}}))
@@ -178,8 +218,8 @@ class Counter(Process):
 
 
 def test_a_component_that_writes_a_sweep_under_the_results_directory_has_it_in_the_output(workdir: Path) -> None:
-    """v2ecoli's batch step writes its sweep under PBG_RESULTS_DIR, which the run's working directory answers: what
-    is written there is copied into the output, so it is a dataset of the run."""
+    """v2ecoli's batch step writes its sweep under PBG_RESULTS_DIR, a folder of its own beside the working directory:
+    what is written there is copied into the output, so it is a dataset of the run."""
     (workdir / "counter_mod.py").write_text(WRITES_A_SWEEP)
     (workdir / "doc.pbg").write_text(json.dumps({"state": _document()}))
     _run([sys.executable], workdir, "run", "doc.pbg", "-o", "out", "-n", "1")
