@@ -140,6 +140,7 @@ def test_a_file_an_archive_carries_is_not_in_the_results_directory_a_component_r
     with zipfile.ZipFile(workdir / "experiment.omex", "w") as archive:
         archive.writestr("experiment.pbg", text)
         archive.writestr("sweep/earlier.txt", "kept in the output")
+        archive.writestr("../results/traversal.txt", "an archive's path does not reach the results directory either")
     _run([sys.executable], workdir, "experiment.omex", "-o", "out", "-n", "1")
     assert (workdir / "out" / "seen.txt").read_text() == ""  # written by the component, empty when it first looked
     assert (workdir / "out" / "sweep" / "earlier.txt").read_text() == "kept in the output"
@@ -217,8 +218,8 @@ class Counter(Process):
 
 
 def test_a_component_that_writes_a_sweep_under_the_results_directory_has_it_in_the_output(workdir: Path) -> None:
-    """v2ecoli's batch step writes its sweep under PBG_RESULTS_DIR, which the run's working directory answers: what
-    is written there is copied into the output, so it is a dataset of the run."""
+    """v2ecoli's batch step writes its sweep under PBG_RESULTS_DIR, a folder of its own beside the working directory:
+    what is written there is copied into the output, so it is a dataset of the run."""
     (workdir / "counter_mod.py").write_text(WRITES_A_SWEEP)
     (workdir / "doc.pbg").write_text(json.dumps({"state": _document()}))
     _run([sys.executable], workdir, "run", "doc.pbg", "-o", "out", "-n", "1")

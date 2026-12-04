@@ -180,6 +180,9 @@ def test_viva_biogears_case_holds_its_cluster_run_and_fails_a_change(field: str,
 V2ECOLI_RUN = Path(__file__).parents[1] / "fixtures" / "resources" / "v2ecoli-single-cell-growth-1ca0888b.pber"
 V2ECOLI_PREVIOUS_RUN = Path(__file__).parents[1] / "fixtures" / "resources" / "v2ecoli-single-cell-growth-f5ef3b29.pber"
 V2ECOLI_OWN_FIT_RUN = Path(__file__).parents[1] / "fixtures" / "resources" / "v2ecoli-single-cell-growth-a7b9a671.pber"
+V2ECOLI_PIN_BEFORE_RUN = (
+    Path(__file__).parents[1] / "fixtures" / "resources" / "v2ecoli-single-cell-growth-eb9901d4.pber"
+)
 
 
 def _v2ecoli_case() -> Case:
@@ -207,19 +210,30 @@ def test_v2ecoli_case_holds_every_cell_the_service_has_produced_and_fails_one_th
     assert not evaluate(case, {"emitter": results["emitter"][:60]}).passed
 
 
+def test_v2ecoli_pin_before_this_release_gave_the_cases_values_on_the_laptop_that_measured_the_fit() -> None:
+    """The control for the test above: v2ecoli eb9901d4 (mash-f3ae3f0e91@13, the pin until 2026-12-04), run through
+    runner.py on the arm64 macOS laptop that measured a7b9a671, gives the case's row 30 exactly (the case's values are
+    cluster run 14318's) and its final gain and length to within 3e-7 and 2e-9. That is why the +7.0 % of the fit's cell
+    there is put down to the fit; that it holds on the cluster is not shown."""
+    rows = compliance.results_of(V2ECOLI_PIN_BEFORE_RUN.read_text())["emitter"]
+    assert rows[30]["dry_mass_gain"] == pytest.approx(1.8645209954510165, rel=1e-12)
+    assert rows[-1]["dry_mass_gain"] == pytest.approx(3.9822930135759407, rel=3e-7)
+    assert rows[-1]["length"] == pytest.approx(1.8131819399536837, rel=2e-9)
+
+
 @pytest.mark.parametrize(
     ("field", "row", "value"),
     [
         ("global_time", -1, 59.0),
-        ("dry_mass_gain", 30, 1.8645209954510165 * 1.10),
+        ("dry_mass_gain", 30, 1.8645209954510165 * 1.25),
         ("dry_mass_gain", 30, math.nan),
         ("dry_mass_gain", -1, 3.9822930135759407 * 0.90),
         ("length", -1, 1.8131819399536837 * 1.01),
     ],
 )
 def test_v2ecoli_case_fails_a_value_moved_past_its_band(field: str, row: int, value: float) -> None:
-    """Each asserted value moved well past its band (10 % on the gains, 1 % on length, which is five times its band),
-    or made NaN, or the clock stopped early, fails the case."""
+    """Each asserted value moved well past its band (25 % at row 30, 10 % on the final gain, 1 % on length, which is
+    twice its band), or made NaN, or the clock stopped early, fails the case."""
     results = compliance.results_of(V2ECOLI_RUN.read_text())
     results["emitter"][row][field] = value
     assert not evaluate(_v2ecoli_case(), results).passed
