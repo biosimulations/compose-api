@@ -195,8 +195,10 @@ async def mash_up_for(
     simulator returned, None when it is already under way or done). `MashUpError` when it cannot be made or used."""
     name = mash_up_name(entries)
     environments_db = database_service.get_environments_db()
-    # only a mash-up's first version is made for a run (D7.7): once it exists, runs use it or are told why they cannot
-    existing = await environments_db.get_default(name) or next(iter(await environments_db.list_versions(name)), None)
+    # only a mash-up's first version is made for a run (D7.7): once it exists, runs use it or are told why they cannot.
+    # A restricted version is no run's: it is its creator's, and the administrators' (environments/versions.py)
+    unrestricted = [v for v in await environments_db.list_versions(name) if v.restricted_to is None]
+    existing = await environments_db.get_default(name) or next(iter(unrestricted), None)
     if existing is not None:
         if existing.state in (VersionState.FAILED, VersionState.RETIRED):
             raise MashUpError(

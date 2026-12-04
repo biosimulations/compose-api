@@ -18,6 +18,7 @@ from compose_api.registry.environments import load_environments
 from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion, VersionState
 
 if TYPE_CHECKING:
+    from compose_api.authorization import Caller
     from compose_api.db.database_service import DatabaseService
 
 
@@ -59,6 +60,34 @@ async def chosen_version(
         raise VersionUnavailableError(f"{version.label}'s simulator {version.simulator_id} is gone")
     plain = version.model_dump(exclude={"lock", "installed", "interfaces"})
     return EnvironmentVersion.model_validate(plain), simulator
+
+
+def may_see(restricted_to: str | None, caller: "Caller | None") -> bool:
+    """Whether ``caller`` may run and see a version restricted to ``restricted_to``: a user version only its creator
+    and environment administrators, until an administrator makes it the default (docs/plan-environment-versions.md,
+    "User versions"); any other version (None), anyone."""
+    from compose_api.authorization import is_environment_admin
+
+    if restricted_to is None or is_environment_admin(caller):
+        return True
+    return caller is not None and caller.subject == restricted_to
+
+
+def runnable_by(version: EnvironmentVersion, caller: "Caller | None") -> bool:
+    """:func:`may_see` for a version."""
+    return may_see(version.restricted_to, caller)
+
+
+async def chosen_for(
+    database_service: "DatabaseService", environment: str, number: int, caller: "Caller | None"
+) -> tuple[EnvironmentVersion, SimulatorVersion]:
+    """:func:`chosen_version` for a caller who names the number: another caller's user version is no version for them,
+    reported exactly as one that does not exist. A run's default is never a user version (``set_default`` clears the
+    restriction), so this is the only way one is reached, besides the service's own runs of it."""
+    version = await database_service.get_environments_db().get_by_number(environment, number)
+    if version is None or not runnable_by(version, caller):
+        raise VersionUnavailableError(f"there is no version {environment}@{number}")
+    return await chosen_version(database_service, environment, number)
 
 
 def declared(environment: str) -> bool:
@@ -158,9 +187,15 @@ def parse_version_refs(refs: list[str] | None) -> tuple[bool, dict[str, int | No
 
 
 async def resolve_versions(
-    database_service: "DatabaseService", refs: list[str] | None, environments: set[str], *, require_all: bool
+    database_service: "DatabaseService",
+    refs: list[str] | None,
+    environments: set[str],
+    *,
+    require_all: bool,
+    caller: "Caller | None",
 ) -> dict[str, int]:
-    """The version number each of ``environments`` runs at, from ``refs``: a default resolved to its number now.
+    """The version number each of ``environments`` runs at, from ``refs``: a default resolved to its number now; a
+    number ``caller`` may not run (another caller's user version, :func:`chosen_for`) is no version.
     With ``require_all``, every environment must be named (or ``default`` given); otherwise one not named is left out
     (its runs get the default when they are recorded). `VersionUnavailableError` for a version runs cannot use, an
     environment the runs do not use, or one missing under ``require_all``; `ValueError` for a malformed reference."""
@@ -180,7 +215,7 @@ async def resolve_versions(
     for environment in sorted(environments):
         number = named.get(environment)
         if number is not None:
-            await chosen_version(database_service, environment, number)
+            await chosen_for(database_service, environment, number, caller)
             resolved[environment] = number
         elif environment in named or every:
             version, _ = await version_for(database_service, None if environment == shared else environment)

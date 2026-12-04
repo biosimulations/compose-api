@@ -213,6 +213,14 @@ class Settings(BaseSettings):
     # Role name allowed to mark, edit and clear a suite's known problems (docs/plan-known-problems.md, K6). Empty
     # disables those actions; suite runs still read every problem. DEFAULT_ROLE is refused, as for admin_role.
     suite_curator_role: str = ""
+    # Let a signed-in caller register a version of a prebuilt environment that declares `user_builds`: an image its own
+    # repository's CI built from a commit, as the image's signed build provenance proves
+    # (compose_api/environments/provenance.py). The version is runnable by its creator alone until an environment
+    # administrator makes it the default (docs/plan-environment-versions.md, "User versions"). False keeps making
+    # versions to administrators, as before; versions already made stay as they are.
+    user_image_versions: bool = False
+    # How many of one caller's user versions may be building at once: each is an image to pull and convert
+    user_versions_building_max: Annotated[int, Field(gt=0)] = 2
 
     # The static web UI build served at /ui (webapp/, `npm run generate`). Absent: the API runs without a UI.
     webapp_dist_dir: str = f"{REPO_ROOT}/webapp/.output/public"

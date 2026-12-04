@@ -180,3 +180,9 @@ async def test_capabilities_are_what_the_configured_roles_grant(
         assert both["capabilities"] == ["environments:admin", "suites:curate"]
         plain = (await authenticated_identity_client.get("/auth/me", headers=headers())).json()
         assert plain["capabilities"] == []
+    # anyone signed in may register user versions, while the service allows them (docs/plan-environment-versions.md)
+    with override_settings(user_image_versions=True):
+        plain = (await authenticated_identity_client.get("/auth/me", headers=headers())).json()
+        assert plain["capabilities"] == ["environments:register-own"]
+        anonymous = await authenticated_identity_client.get("/auth/me")
+        assert anonymous.status_code == 401 or "environments:register-own" not in anonymous.json()["capabilities"]

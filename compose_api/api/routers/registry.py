@@ -18,10 +18,19 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 
 from compose_api.api.errors import UnprocessableError, error
 from compose_api.authentication import OptionalPrincipal, get_optional_principal
-from compose_api.authorization import Caller, EnvironmentAdmin, OptionalCaller, readable_clause, roles_of
+from compose_api.authorization import (
+    Caller,
+    EnvironmentAdmin,
+    OptionalCaller,
+    is_environment_admin,
+    readable_clause,
+    require_environment_admin,
+    roles_of,
+)
 from compose_api.common.gateway.models import RouterConfig
 from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
+from compose_api.db.services.environments_db import TooManyBuildingError
 from compose_api.db.services.simulators_db import SimulatorUse
 from compose_api.dependencies import (
     get_database_service,
@@ -29,20 +38,21 @@ from compose_api.dependencies import (
     get_required_job_monitor,
     get_required_simulation_service,
 )
-from compose_api.environments import compliance_runs, lifecycle, pixi
+from compose_api.environments import compliance_runs, lifecycle, pixi, provenance
 from compose_api.environments import service as environment_service
 from compose_api.environments.contents import record_contents
 from compose_api.environments.manifests import annotated, interfaces_of, manifests_of
 from compose_api.environments.packages import package_changes
 from compose_api.environments.service import VersionRequestError
 from compose_api.environments.source_credentials import SourceCredentialsError
-from compose_api.environments.versions import prebuilt_images, version_for
+from compose_api.environments.versions import may_see, prebuilt_images, runnable_by, version_for
 from compose_api.registry.access import hidden_environments, hidden_simulators, may_use, version_roles
 from compose_api.registry.environments import (
     CatalogEntry,
     EnvironmentSpec,
     EnvironmentSummary,
     InterfaceManifest,
+    UserBuilds,
     catalog_entries,
     load_environments,
     offered,
@@ -229,7 +239,7 @@ async def _environment_simulator(name: str, caller: Caller | None) -> SimulatorV
 async def _simulator(simulator_id: int, caller: Caller | None) -> SimulatorVersion:
     database_service = get_required_database_service()
     simulator = await database_service.get_simulator_db().get_simulator(simulator_id)
-    hidden = await hidden_simulators(database_service, await _hidden(caller))
+    hidden = await hidden_simulators(database_service, await _hidden(caller), caller)
     if simulator is None or simulator_id in hidden:
         raise HTTPException(status_code=404, detail=f"no simulator {simulator_id}")
     return simulator
@@ -320,6 +330,8 @@ async def _version(name: str, number: int, caller: Caller | None) -> Environment
     version = await get_required_database_service().get_environments_db().get_by_number(name, number)
     if version is None or not may_use(version_roles(version.spec, load_manifest()), roles_of(caller)):
         raise HTTPException(status_code=404, detail=f"no version {name}@{number}")
+    if not runnable_by(version, caller):  # another caller's user version: as one that does not exist
+        raise HTTPException(status_code=404, detail=f"no version {name}@{number}")
     return version
 
 
@@ -333,7 +345,8 @@ async def _version(name: str, number: int, caller: Caller | None) -> Environment
 )
 async def list_environment_versions(name: str, caller: OptionalCaller) -> EnvironmentVersions:
     kind = await _known_kind(name, caller)
-    return await get_required_database_service().get_environments_db().describe(name, kind)
+    described = await get_required_database_service().get_environments_db().describe(name, kind)
+    return described.model_copy(update={"versions": [v for v in described.versions if runnable_by(v, caller)]})
 
 
 @config.router.get(
@@ -446,6 +459,17 @@ async def run_environment_version_compliance(
     return await compliance_runs.report(get_required_database_service(), version)
 
 
+async def _may_make_versions(name: str, caller: OptionalCaller) -> Caller:
+    """Who may ask for a version of ``name``: an environment administrator; for an environment that takes user versions
+    while the service allows them (``_user_builds``), anyone signed in. Anyone else is answered 401 or 403 before the
+    request's body is read, as before user versions."""
+    if _user_builds(environment_service.environment_spec(name)) is None:
+        return await require_environment_admin(caller)
+    if caller is None:
+        raise HTTPException(status_code=401, detail=f"sign in to make a version of {name}")
+    return caller
+
+
 @config.router.post(
     path="/environments/{name}/versions",
     response_model=EnvironmentVersion,
@@ -456,8 +480,18 @@ async def run_environment_version_compliance(
     responses={
         200: {"model": EnvironmentVersion, "description": "A version with this very definition exists: that one"},
         **_NO_ENVIRONMENT,
-        **_ADMIN,
-        422: error("The request cannot make a version of this environment", UnprocessableError),
+        401: error("Not signed in"),
+        403: error(
+            "Not an environment administrator, and the environment takes no user versions (or the service allows none)"
+        ),
+        409: error("A user version: the image is another user's version already"),
+        422: error(
+            "The request cannot make a version of this environment; for a user version, the image's provenance is not"
+            " proven",
+            UnprocessableError,
+        ),
+        429: error("A user version: too many of the caller's versions are building"),
+        502: error("A user version: GitHub, the image registry or Sigstore could not be asked; nothing was recorded"),
         503: error("Its private repositories cannot be read now; nothing was recorded"),
     },
 )
@@ -466,40 +500,139 @@ async def create_environment_version(
     request: NewEnvironmentVersion,
     background_tasks: BackgroundTasks,
     response: Response,
-    caller: EnvironmentAdmin,
+    caller: Annotated[Caller, Depends(_may_make_versions)],
 ) -> EnvironmentVersion:
     """The new version is `building` until its image is built or pulled, then `ready` (or `failed`). It does not
     become the default: runs get it once an administrator makes it so (`PUT …/default`). A composed environment's
     version is `resolving` first, while its entries are locked together in a Job of their own; one that does not
-    resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md, step 4)."""
+    resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md, step 4).
+
+    An environment administrator makes any version. Anyone else signed in may make a **user version** of a prebuilt
+    environment that declares `user_builds`, while the service allows them (`user_image_versions`): an image that
+    environment's repository's CI built, as its signed build provenance and its revision label both prove. It is
+    runnable, and visible, by its creator alone (and administrators) until an administrator makes it the default
+    (docs/plan-environment-versions.md, "User versions")."""
     database_service = get_required_database_service()
     declared = environment_service.environment_spec(name)
+    builds = None if is_environment_admin(caller) else _user_builds(declared)
+    if declared is not None and builds is not None:
+        return await _create_user_version(declared, request, background_tasks, response, caller, builds)
+    admin = await require_environment_admin(caller)  # an administrator: _may_make_versions let no one else this far
     spec = declared or await lifecycle.mash_up_spec(database_service, name)  # a mash-up's later versions (D7.7)
-    if spec is None or name in await _hidden(caller):
+    if spec is None or name in await _hidden(admin):
         raise HTTPException(status_code=404, detail=f"no environment {name!r}")
     try:
         if environment_service.is_composed(spec):
             composed = await environment_service.create_composed(
-                database_service, spec, request, caller.subject, bundled=declared is not None
+                database_service, spec, request, admin.subject, bundled=declared is not None
             )
             background_tasks.add_task(lifecycle.resolve_and_build, composed)
-            logger.info(f"{composed.label} created by {caller.subject}, resolving")
+            logger.info(f"{composed.label} created by {admin.subject}, resolving")
             return composed
-        version, created = await environment_service.create(database_service, spec, request, caller.subject)
+        version, created = await environment_service.create(database_service, spec, request, admin.subject)
     except VersionRequestError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except SourceCredentialsError as e:
         raise HTTPException(status_code=503, detail=f"its private repositories cannot be read now: {e}") from e
+    version = await _build_if_needed(version, created, response, background_tasks)
+    logger.info(f"{version.label} {'created' if created else 'requested again'} by {admin.subject}")
+    return version
+
+
+async def _refuse_over_limit(environment: str, image: str, caller: Caller, cap: int) -> None:
+    """Over the limit, a request that would start a pull (a new version, or the caller's own failed one) is refused
+    before GitHub is asked. The count that decides is taken again as the version is made or started, where one
+    caller's requests take turns (environments_db)."""
+    environments_db = get_required_database_service().get_environments_db()
+    existing = next((v for v in await environments_db.list_versions(environment) if v.image == image), None)
+    if existing is None or (existing.restricted_to == caller.subject and existing.state == VersionState.FAILED):
+        building = await environments_db.building_for(caller.subject)
+        if building >= cap:
+            raise _too_many(TooManyBuildingError(building, cap))
+
+
+def _too_many(e: TooManyBuildingError) -> HTTPException:
+    return HTTPException(status_code=429, detail=f"{e}: ask again once one of them is ready or failed")
+
+
+def _user_builds(spec: EnvironmentSpec | None) -> UserBuilds | None:
+    """Where the environment's user versions come from, if it has them and the service allows them."""
+    if spec is None or spec.user_builds is None or not get_settings().user_image_versions:
+        return None
+    return spec.user_builds
+
+
+async def _build_if_needed(
+    version: EnvironmentVersion,
+    created: bool,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    *,
+    building_cap: int | None = None,
+) -> EnvironmentVersion:
+    """A prebuilt version asked for: 201 when new, 200 when it existed; its image pulled in the background when new,
+    building, or failed (pulled again, within ``building_cap`` for a user version: `TooManyBuildingError`)."""
+    database_service = get_required_database_service()
     if not created:
         response.status_code = 200
     if (created or version.state in (VersionState.BUILDING, VersionState.FAILED)) and version.simulator_id is not None:
         simulator = await database_service.get_simulator_db().get_simulator(version.simulator_id)
         if simulator is not None:
-            background_tasks.add_task(lifecycle.build_version, version, simulator)
             if version.state == VersionState.FAILED:
-                await database_service.get_environments_db().set_state(version.database_id, VersionState.BUILDING)
+                await database_service.get_environments_db().build_again(version.database_id, building_cap=building_cap)
                 version = version.model_copy(update={"state": VersionState.BUILDING})
-    logger.info(f"{version.label} {'created' if created else 'requested again'} by {caller.subject}")
+            background_tasks.add_task(lifecycle.build_version, version, simulator)
+    return version
+
+
+async def _create_user_version(
+    spec: EnvironmentSpec,
+    request: NewEnvironmentVersion,
+    background_tasks: BackgroundTasks,
+    response: Response,
+    caller: Caller,
+    builds: UserBuilds,
+) -> EnvironmentVersion:
+    """A user version of ``spec`` for ``caller`` (not an administrator): see ``create_environment_version``."""
+    if spec.name in await _hidden(caller):
+        raise HTTPException(status_code=404, detail=f"no environment {spec.name!r}")
+    database_service = get_required_database_service()
+    try:
+        image = environment_service.check_prebuilt(spec, request)
+    except VersionRequestError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    cap = get_settings().user_versions_building_max
+    await _refuse_over_limit(spec.name, image, caller, cap)
+    try:
+        proven = await provenance.verify_image(builds, image)
+    except provenance.ProvenanceError as e:
+        raise HTTPException(status_code=422, detail=f"{image} is not proven to be {builds.repository}'s: {e}") from e
+    except provenance.ProvenanceUnavailableError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
+    try:
+        version, created = await environment_service.create(
+            database_service,
+            spec,
+            request,
+            caller.subject,
+            restricted_to=caller.subject,
+            provenance=proven.as_json(),
+            building_cap=cap,
+        )
+        if not created and not runnable_by(version, caller):
+            raise HTTPException(
+                status_code=409,
+                detail="this image is another user's version already: an environment administrator can make it the"
+                " default",
+            )
+        if not created and version.restricted_to is None:  # everyone's version already: as it is, nothing started
+            response.status_code = 200
+            return version
+        version = await _build_if_needed(version, created, response, background_tasks, building_cap=cap)
+    except TooManyBuildingError as e:
+        raise _too_many(e) from e
+    what = "created" if created else "requested again"
+    logger.info(f"{version.label} {what} by {caller.subject}: {proven.repository}@{proven.commit} ({proven.ref})")
     return version
 
 
@@ -557,9 +690,29 @@ async def set_environment_default(name: str, request: DefaultVersion, caller: En
     operation_id="retire-environment-version",
     tags=["Registry"],
     summary="Retire a version: it refuses new runs, and its images are kept for the runs that used it",
-    responses={**_NO_ENVIRONMENT, **_ADMIN, 409: error("It is the default; make another the default first")},
+    responses={
+        **_NO_ENVIRONMENT,
+        401: error("Not signed in"),
+        403: error("Not an environment administrator, nor the creator of this user version"),
+        409: error(
+            "It is the default (make another the default first); or a user version its creator retires while it is"
+            " building"
+        ),
+    },
 )
-async def retire_environment_version(name: str, number: int, caller: EnvironmentAdmin) -> EnvironmentVersion:
+async def retire_environment_version(name: str, number: int, caller: OptionalCaller) -> EnvironmentVersion:
+    """An environment administrator retires any version but the default; the creator of a user version retires their
+    own, once it is no longer building (docs/plan-environment-versions.md, "User versions")."""
+    if not is_environment_admin(caller):
+        own = await get_required_database_service().get_environments_db().get_by_number(name, number)
+        if own is None or caller is None or own.restricted_to != caller.subject:
+            await require_environment_admin(caller)  # what anyone else is answered: 401, or 403
+        elif own.state == VersionState.BUILDING:
+            # retiring does not stop the pull, so it would free a place under user_versions_building_max while the
+            # pull goes on
+            raise HTTPException(
+                status_code=409, detail=f"{own.label} is building: retire it once it is ready or failed"
+            )
     await _known_kind(name, caller)
     version = await _version(name, number, caller)
     environments_db = get_required_database_service().get_environments_db()
@@ -567,7 +720,7 @@ async def retire_environment_version(name: str, number: int, caller: Environment
     if default is not None and default.database_id == version.database_id:
         raise HTTPException(status_code=409, detail=f"{version.label} is the default")
     await environments_db.set_state(version.database_id, VersionState.RETIRED)
-    logger.info(f"{version.label} retired by {caller.subject}")
+    logger.info(f"{version.label} retired by {caller.subject if caller else None}")
     retired = version.model_dump(exclude={"lock", "installed", "interfaces"}) | {"state": VersionState.RETIRED}
     return EnvironmentVersion.model_validate(retired)
 
@@ -591,10 +744,10 @@ def _simulator_summary(use: SimulatorUse, versions: dict[int, list[VersionRef]])
 
 async def _simulator_uses(caller: OptionalCaller, only: int | None = None) -> list[SimulatorSummary]:
     db = get_required_database_service()
-    hidden = await hidden_simulators(db, await _hidden(caller))  # a private repository's, without its role
+    hidden = await hidden_simulators(db, await _hidden(caller), caller)  # private, or another's user version
     versions: dict[int, list[VersionRef]] = {}
     for link in await db.get_environments_db().version_links():
-        if link.simulator_id is not None and link.simulator_id not in hidden:
+        if link.simulator_id is not None and link.simulator_id not in hidden and may_see(link.restricted_to, caller):
             versions.setdefault(link.simulator_id, []).append(link.ref)
     uses = await db.get_simulator_db().simulator_uses(readable_clause(caller), list(versions), only)
     return [_simulator_summary(use, versions) for use in uses if use.simulator_id not in hidden]

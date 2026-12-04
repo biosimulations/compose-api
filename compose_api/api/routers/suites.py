@@ -90,7 +90,11 @@ async def run_suite(
     s = _suite(name)
     try:
         versions = await resolve_versions(
-            get_required_database_service(), environment_version, suite_runs.suite_environments(s), require_all=True
+            get_required_database_service(),
+            environment_version,
+            suite_runs.suite_environments(s),
+            require_all=True,
+            caller=principal,
         )
     except (VersionUnavailableError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

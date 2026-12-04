@@ -27,7 +27,7 @@ from compose_api.db.services.datasets_db import DatasetQuery
 from compose_api.db.services.environments_db import VersionLink
 from compose_api.db.services.simulators_db import SUBMITTING, SimulationQuery, SimulationRow
 from compose_api.dependencies import get_database_service, get_required_database_service, get_simulation_service
-from compose_api.environments.versions import prebuilt_images, prebuilt_names
+from compose_api.environments.versions import may_see, prebuilt_images, prebuilt_names
 from compose_api.favorites import FavoriteKind
 from compose_api.registry.access import hidden_environments
 from compose_api.simulation import handlers
@@ -226,9 +226,14 @@ async def list_simulations(
             detail="Listing your own or your favorite simulations needs a signed-in caller",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    # a private repository's environment is unknown to a caller without its role (registry/access.py)
+    # a private repository's environment is unknown to a caller without its role (registry/access.py), and another
+    # caller's user version to anyone but its creator (environments/versions.py)
     hidden = await hidden_environments(get_database_service(), roles_of(caller))
-    links = [link for link in await _version_links() if link.ref.environment not in hidden]
+    links = [
+        link
+        for link in await _version_links()
+        if link.ref.environment not in hidden and may_see(link.restricted_to, caller)
+    ]
     query = SimulationQuery(
         status=status,
         container_def_hash=_container_hash(simulator, await prebuilt_images(get_database_service()))

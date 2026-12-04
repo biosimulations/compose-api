@@ -49,7 +49,7 @@ config = RouterConfig(router=APIRouter(), prefix="/core", dependencies=[Depends(
 )
 async def get_simulator_list(caller: OptionalCaller) -> RegisteredSimulators:
     registered = await get_simulator_versions()
-    hidden = await simulators_hidden_from(get_database_service(), roles_of(caller))  # a private repository's
+    hidden = await simulators_hidden_from(get_database_service(), roles_of(caller), caller)  # private, or not theirs
     return RegisteredSimulators(versions=[v for v in registered.versions if v.database_id not in hidden])
 
 

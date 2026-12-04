@@ -2108,7 +2108,7 @@
           "Registry"
         ],
         "summary": "Make a new version: a composed environment's entries at a date, or a prebuilt one's image by digest",
-        "description": "The new version is `building` until its image is built or pulled, then `ready` (or `failed`). It does not\nbecome the default: runs get it once an administrator makes it so (`PUT \u2026/default`). A composed environment's\nversion is `resolving` first, while its entries are locked together in a Job of their own; one that does not\nresolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md, step 4).",
+        "description": "The new version is `building` until its image is built or pulled, then `ready` (or `failed`). It does not\nbecome the default: runs get it once an administrator makes it so (`PUT \u2026/default`). A composed environment's\nversion is `resolving` first, while its entries are locked together in a Job of their own; one that does not\nresolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md, step 4).\n\nAn environment administrator makes any version. Anyone else signed in may make a **user version** of a prebuilt\nenvironment that declares `user_builds`, while the service allows them (`user_image_versions`): an image that\nenvironment's repository's CI built, as its signed build provenance and its revision label both prove. It is\nrunnable, and visible, by its creator alone (and administrators) until an administrator makes it the default\n(docs/plan-environment-versions.md, \"User versions\").",
         "operationId": "create-environment-version",
         "parameters": [
           {
@@ -2173,7 +2173,17 @@
             }
           },
           "403": {
-            "description": "Not an environment administrator, or environment administration is not configured",
+            "description": "Not an environment administrator, and the environment takes no user versions (or the service allows none)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A user version: the image is another user's version already",
             "content": {
               "application/json": {
                 "schema": {
@@ -2183,11 +2193,31 @@
             }
           },
           "422": {
-            "description": "The request cannot make a version of this environment",
+            "description": "The request cannot make a version of this environment; for a user version, the image's provenance is not proven",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnprocessableError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A user version: too many of the caller's versions are building",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "A user version: GitHub, the image registry or Sigstore could not be asked; nothing was recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
                 }
               }
             }
@@ -2723,6 +2753,7 @@
           "Registry"
         ],
         "summary": "Retire a version: it refuses new runs, and its images are kept for the runs that used it",
+        "description": "An environment administrator retires any version but the default; the creator of a user version retires their\nown, once it is no longer building (docs/plan-environment-versions.md, \"User versions\").",
         "operationId": "retire-environment-version",
         "parameters": [
           {
@@ -2776,7 +2807,7 @@
             }
           },
           "403": {
-            "description": "Not an environment administrator, or environment administration is not configured",
+            "description": "Not an environment administrator, nor the creator of this user version",
             "content": {
               "application/json": {
                 "schema": {
@@ -2786,7 +2817,7 @@
             }
           },
           "409": {
-            "description": "It is the default; make another the default first",
+            "description": "It is the default (make another the default first); or a user version its creator retires while it is building",
             "content": {
               "application/json": {
                 "schema": {
@@ -6847,6 +6878,18 @@
             ],
             "title": "Created By"
           },
+          "restricted_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restricted To",
+            "description": "A user version's creator, the only caller who may run it (and see it, besides administrators) until an administrator makes it the default (docs/plan-environment-versions.md, User versions)"
+          },
           "created_at": {
             "anyOf": [
               {
@@ -7018,6 +7061,18 @@
               }
             ],
             "title": "Created By"
+          },
+          "restricted_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restricted To",
+            "description": "A user version's creator, the only caller who may run it (and see it, besides administrators) until an administrator makes it the default (docs/plan-environment-versions.md, User versions)"
           },
           "created_at": {
             "anyOf": [

@@ -23,6 +23,14 @@ DEPLOYMENT = "deployment"  # the default is the deployment's own definition, ado
 API = "api"  # an administrator chose the default; the deployment's definition no longer overrides it
 
 
+class TooManyBuildingError(Exception):
+    """A user version refused: as many of its creator's versions are building as their cap allows."""
+
+    def __init__(self, building: int, cap: int) -> None:
+        super().__init__(f"{building} of your versions are building (at most {cap})")
+        self.building, self.cap = building, cap
+
+
 @dataclass(frozen=True)
 class VersionSource:
     """What a version is made from: a shared one's spec and lock, a prebuilt one's image."""
@@ -36,6 +44,7 @@ class VersionSource:
     created_by: str | None = None
     note: str | None = None
     runtime_contract: int = 1
+    restricted_to: str | None = None  # a user version's creator (docs/plan-environment-versions.md, User versions)
 
 
 @dataclass(frozen=True)
@@ -57,6 +66,7 @@ class VersionLink:
     ref: VersionRef
     # the roles its spec recorded when it was made, a private repository's (compose_api.registry.access)
     access_roles: frozenset[str] = frozenset()
+    restricted_to: str | None = None  # a user version's creator: whom else it is hidden from
 
 
 @dataclass(frozen=True)
@@ -89,10 +99,18 @@ class EnvironmentsDatabaseService(ABC):
 
     @abstractmethod
     async def create_version(
-        self, environment: str, kind: str, simulator_id: int, source: VersionSource
+        self,
+        environment: str,
+        kind: str,
+        simulator_id: int,
+        source: VersionSource,
+        *,
+        building_cap: int | None = None,
     ) -> tuple[EnvironmentVersion, bool]:
         """A new version, `building`, as the next number; or, with False, the existing version of the same simulator
-        (the same definition, so the same lock). The default does not move."""
+        (the same definition, so the same lock). The default does not move. With ``building_cap``, a new user version
+        (``source.restricted_to``) is refused with `TooManyBuildingError` when that many of its creator's versions are
+        building, counted under a lock on the creator so that requests at the same moment cannot all pass."""
 
     @abstractmethod
     async def rename(self, environment: str, new_name: str) -> None:
@@ -143,7 +161,17 @@ class EnvironmentsDatabaseService(ABC):
 
     @abstractmethod
     async def set_default(self, environment: str, version_id: int) -> None:
-        """Make it the default, as an administrator's choice (``default_source`` `api`)."""
+        """Make it the default, as an administrator's choice (``default_source`` `api`): everyone's, so a user version
+        made the default is no longer restricted to its creator."""
+
+    @abstractmethod
+    async def building_for(self, subject: str) -> int:
+        """How many user versions restricted to ``subject`` are building (``user_versions_building_max``)."""
+
+    @abstractmethod
+    async def build_again(self, version_id: int, *, building_cap: int | None = None) -> None:
+        """A failed version `building` again, as its image is started again; a user version is refused, as a new one
+        is, while ``building_cap`` of its creator's versions are building (`TooManyBuildingError`)."""
 
     @abstractmethod
     async def set_contents(self, version_id: int, installed: str | None, interfaces: dict[str, Any] | None) -> None:
@@ -281,13 +309,21 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
 
     @override
     async def create_version(
-        self, environment: str, kind: str, simulator_id: int, source: VersionSource
+        self,
+        environment: str,
+        kind: str,
+        simulator_id: int,
+        source: VersionSource,
+        *,
+        building_cap: int | None = None,
     ) -> tuple[EnvironmentVersion, bool]:
         async with self.async_session_maker() as session, session.begin():
             env = await self._lock_environment(session, environment, kind)
             existing = await self._of_simulator(session, env.id, simulator_id)
             if existing is not None:
                 return existing.to_environment_version(), False
+            if building_cap is not None and source.restricted_to is not None:
+                await self._within_cap(session, source.restricted_to, building_cap)
             version = ORMEnvironmentVersion(
                 environment_id=env.id,
                 env=env,
@@ -303,6 +339,7 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                 created_by=source.created_by,
                 note=source.note,
                 runtime_contract=source.runtime_contract,
+                restricted_to=source.restricted_to,
             )
             session.add(version)
             await session.flush()
@@ -332,6 +369,7 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                 runtime_contract=source.runtime_contract,
                 created_by=source.created_by,
                 note=source.note,
+                restricted_to=source.restricted_to,
             )
             session.add(version)
             await session.flush()
@@ -424,6 +462,55 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
         async with self.async_session_maker() as session, session.begin():
             query = update(ORMEnvironment).where(ORMEnvironment.name == environment)
             await session.execute(query.values(default_version_id=version_id, default_source=API))
+            # the default is everyone's: a user version made the default is no longer its creator's alone
+            promoted = update(ORMEnvironmentVersion).where(ORMEnvironmentVersion.id == version_id)
+            await session.execute(promoted.values(restricted_to=None))
+
+    @override
+    async def building_for(self, subject: str) -> int:
+        async with self.async_session_maker() as session:
+            return await self._building_for(session, subject)
+
+    @override
+    async def build_again(self, version_id: int, *, building_cap: int | None = None) -> None:
+        async with self.async_session_maker() as session, session.begin():
+            row = ORMEnvironmentVersion.id == version_id
+            subject = await session.scalar(select(ORMEnvironmentVersion.restricted_to).where(row))
+            if building_cap is not None and subject is not None:
+                await self._lock_creator(session, subject)
+            # read under the lock: what a request at the same moment started is neither counted nor started again
+            if await session.scalar(select(ORMEnvironmentVersion.state).where(row)) != VersionState.FAILED.value:
+                return
+            if building_cap is not None and subject is not None:
+                await self._within_cap(session, subject, building_cap)
+            await session.execute(update(ORMEnvironmentVersion).where(row).values(state=VersionState.BUILDING.value))
+
+    @staticmethod
+    async def _lock_creator(session: AsyncSession, subject: str) -> None:
+        """A lock on ``subject``'s user versions until the transaction ends (taken again in it, it is still held)."""
+        await session.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"user-versions:{subject}"))))
+
+    @classmethod
+    async def _within_cap(cls, session: AsyncSession, subject: str, cap: int) -> None:
+        """`TooManyBuildingError` when ``cap`` of ``subject``'s user versions are building. The count is taken under a
+        lock on ``subject`` held until the transaction ends, so one creator's requests at the same moment take turns and
+        each counts what the one before it started."""
+        await cls._lock_creator(session, subject)
+        building = await cls._building_for(session, subject)
+        if building >= cap:
+            raise TooManyBuildingError(building, cap)
+
+    @staticmethod
+    async def _building_for(session: AsyncSession, subject: str) -> int:
+        count = await session.scalar(
+            select(func.count())
+            .select_from(ORMEnvironmentVersion)
+            .where(
+                ORMEnvironmentVersion.restricted_to == subject,
+                ORMEnvironmentVersion.state == VersionState.BUILDING.value,
+            )
+        )
+        return int(count or 0)
 
     @override
     async def set_contents(self, version_id: int, installed: str | None, interfaces: dict[str, Any] | None) -> None:
@@ -518,6 +605,7 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                 ORMEnvironment.name,
                 ORMEnvironmentVersion.number,
                 ORMEnvironmentVersion.spec["access_roles"],
+                ORMEnvironmentVersion.restricted_to,
             )
             .join(ORMEnvironment, ORMEnvironment.id == ORMEnvironmentVersion.environment_id)
             .order_by(ORMEnvironment.name, ORMEnvironmentVersion.number)
@@ -525,8 +613,8 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
         async with self.async_session_maker() as session:
             rows = (await session.execute(query)).tuples().all()
         return [
-            VersionLink(v, sim, VersionRef(environment=name, number=n), frozenset(roles or ()))
-            for v, sim, name, n, roles in rows
+            VersionLink(v, sim, VersionRef(environment=name, number=n), frozenset(roles or ()), restricted)
+            for v, sim, name, n, roles, restricted in rows
         ]
 
     @override
