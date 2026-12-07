@@ -714,3 +714,26 @@ async def test_a_run_stopped_by_slurm_keeps_its_rows_so_far(
         if job_id is not None:
             await ssh.run_command(f"scancel {job_id}")
         await ssh.run_command(f"rm -rf {shlex.quote(str(experiment))}")
+
+
+def test_a_structured_array_in_a_document_is_read_back_as_the_same_array(tmp_path: Path) -> None:
+    """The exporter writes a cell's structured table as bigraph-schema's tagged dtype-and-rows form; the runner reads
+    it back as the same structured array, so the composite is built from the same starting state."""
+    import numpy as np
+
+    table = np.array(
+        [("GENE-A[c]", 3, 1.5), ("GENE-B[c]", 0, 2.25)],
+        dtype=np.dtype([("id", "<U50"), ("count", "<i8"), ("mass", "<f8")]),
+    )
+    from bigraph_schema.json_codec import BigraphJSONEncoder
+
+    document = {"state": {"bulk": table, "time": 0.0}}
+    text = json.dumps(document, cls=BigraphJSONEncoder)
+    path = tmp_path / "doc.pbg"
+    path.write_text(text)
+
+    loaded = runner.load_document(path, tmp_path / "work")["state"]
+    assert loaded["time"] == 0.0
+    assert isinstance(loaded["bulk"], np.ndarray)
+    assert loaded["bulk"].dtype == table.dtype
+    assert loaded["bulk"].tolist() == table.tolist()
