@@ -39,14 +39,6 @@ DIGEST = "sha256:" + "ab" * 32
 PACKAGE = "ghcr.io/biosimulations/compose-builder"
 
 
-def test_a_read_back_nested_past_the_parsers_depth_is_said_as_nesting() -> None:
-    """Python's JSON parser raises RecursionError for nesting deeper than its thread's stack allows (here, the main
-    thread's), not a ValueError: a read-back file that deep is refused as nested too deep, never raised past the
-    route."""
-    with pytest.raises(builder.ReportError, match=r"^its types.json is nested too deep to read$"):
-        builder._checked("[" * 100_000, "types.json", None, stored=False)
-
-
 @pytest.mark.parametrize(
     ("stored", "said"),
     [(True, "is nested deeper than 64 levels"), (False, "is nested too deep to read")],
