@@ -77,7 +77,8 @@ version's inputs came from:
 | **Register a prebuilt image** (replaces the `api.env` PR) | an arbitrary image | **admin** |
 | **Register a user version**: an image the environment's own repository's CI built from a commit on any branch | unreviewed, its provenance proven | **a builder** (`environment_builder_role`, or an admin; [plan-builder-versions](plan-builder-versions.md) B1), for an environment that declares `user_builds`, while the service names that role; runnable by its creator alone until an admin makes it the default ([User versions](#user-versions)) |
 | **Build a branch's commit from source**: an entry flagged `updates: branches` moved to any commit of its repository, alone or in a mash-up of exactly some entries ([plan-entry-updates](plan-entry-updates.md), step 1b) | unreviewed code, as root in the privileged build pod | **admin only**; runnable by its maker and the other admins until an admin makes it the default |
-| **Set the default; retire a version** | | **admin**; a user version's creator may retire it |
+| **A builder version** ([plan-builder-versions](plan-builder-versions.md)): a commit on a branch of a registry entry's own repository, built on GitHub's runners (`POST /registry/mash-ups/versions`) | unreviewed; the person vetted | **a builder** (`environment_builder_role`, on a service with a builder repository); seen and run only by them and environment administrators, never a default |
+| **Set the default; retire a version** | | **admin**; a user or builder version's creator may retire it once it is ready or failed |
 
 *Admin* is a new setting, `environment_admin_role`, matched against `principal.roles`; the role must exist in the
 Auth0 tenant (auth0-pulumi). Until it is set, the admin actions answer 403 and the service behaves as today.
