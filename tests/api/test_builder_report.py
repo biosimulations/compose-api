@@ -39,11 +39,30 @@ DIGEST = "sha256:" + "ab" * 32
 PACKAGE = "ghcr.io/biosimulations/compose-builder"
 
 
-def test_a_read_back_nested_past_the_parsers_depth_is_not_json() -> None:
+def test_a_read_back_nested_past_the_parsers_depth_is_said_as_nesting() -> None:
     """Python's JSON parser raises RecursionError for nesting deeper than its thread's stack allows (here, the main
-    thread's), not a ValueError: a read-back file that deep is refused as not JSON, never raised past the route."""
-    with pytest.raises(builder.ReportError, match=r"^its types.json is not JSON$"):
+    thread's), not a ValueError: a read-back file that deep is refused as nested too deep, never raised past the
+    route."""
+    with pytest.raises(builder.ReportError, match=r"^its types.json is nested too deep to read$"):
         builder._checked("[" * 100_000, "types.json", None, stored=False)
+
+
+@pytest.mark.parametrize(
+    ("stored", "said"),
+    [(True, "is nested deeper than 64 levels"), (False, "is nested too deep to read")],
+)
+def test_nesting_the_parser_cannot_follow_is_said_as_nesting_whatever_the_python(
+    monkeypatch: pytest.MonkeyPatch, stored: bool, said: str
+) -> None:
+    """Where Python's parser stops is the Python's (3.13 at about 1,000 levels, 3.14 far past 20,000): whichever stops
+    it, a read-back the parser gives up on for its depth is said as nesting, as the same file is on a deeper parser."""
+
+    def gives_up(*_args: object, **_kwargs: object) -> object:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(json, "loads", gives_up)
+    with pytest.raises(builder.ReportError, match=rf"^its interfaces.json {said}$"):
+        builder._checked(_nested(65), "interfaces.json", None, stored=stored)
 
 
 def test_a_kept_read_back_may_nest_64_levels_deep() -> None:
@@ -326,7 +345,11 @@ def _nested(depth: int, inner: str = "") -> str:
             TAKE + "its interfaces.json is not in the form an inspection writes",
         ),
         (_report(read_back={"types.json": "{"}), 422, TAKE + "its types.json is not JSON"),
-        (_report(read_back={"types.json": "[" * 100_000}), 422, TAKE + "its types.json is not JSON"),
+        (  # unclosed and deep: which the parser meets first is the Python's and its thread's stack's; never a 500
+            _report(read_back={"types.json": "[" * 100_000}),
+            422,
+            (TAKE + "its types.json is not JSON", TAKE + "its types.json is nested too deep to read"),
+        ),
         # text Postgres cannot store, in text or as JSON decodes it: a version would be left awaiting, its report lost
         (_report(lock=LOCK + "\x00"), 422, f"its report is not a builder report: lock: Value error, it {UNSTORABLE}"),
         (
@@ -355,7 +378,7 @@ async def test_a_report_that_cannot_be_taken_fails_its_version_saying_why(
     pulls: list[tuple[EnvironmentVersion, SimulatorVersion]],
     body: dict[str, Any] | bytes,
     status: int,
-    why: str,
+    why: str | tuple[str, ...],
 ) -> None:
     version = await _dispatched(database_service)
     unseen = "sha256:" + uuid.uuid4().hex * 2  # an image no other test reported

@@ -418,20 +418,29 @@ def _walk(value: object) -> Iterator[tuple[object, int]]:
             pending.extend((child, depth + 1) for child in item)
 
 
+def _parsed(text: str, file: str, *, stored: bool) -> object:
+    """``text`` as JSON, or `ReportError` saying why not. Nesting past Python's recursion limit is said as nesting
+    whatever the Python: 3.13's parser stops at about 1,000 levels, 3.14's goes on (and `_checked` then counts)."""
+    try:
+        return json.loads(text, parse_constant=_not_finite, parse_float=_finite) if stored else json.loads(text)
+    except _UnstorableNumberError:
+        raise ReportError(
+            f"its {file} holds a number the service cannot store (NaN, or past a float's range)"
+        ) from None
+    except RecursionError:
+        deep = f"is nested deeper than {MAX_JSON_DEPTH} levels" if stored else "is nested too deep to read"
+        raise ReportError(f"its {file} {deep}") from None
+    except ValueError:
+        raise ReportError(f"its {file} is not JSON") from None
+
+
 def _checked(text: str | None, file: str, model: type[BaseModel] | None, *, stored: bool) -> None:
     """`ReportError` unless ``text``, when given, is a JSON object (an instance of ``model``, when given) whose strings
     Postgres can store (they reach the version's findings), as decoded: no NUL, no half of a surrogate pair. A file
     the version keeps (``stored``) must be storable whole: no NaN or infinite number, none past ``MAX_JSON_DEPTH``."""
     if text is None:
         return
-    try:
-        value = json.loads(text, parse_constant=_not_finite, parse_float=_finite) if stored else json.loads(text)
-    except _UnstorableNumberError:
-        raise ReportError(
-            f"its {file} holds a number the service cannot store (NaN, or past a float's range)"
-        ) from None
-    except (ValueError, RecursionError):
-        raise ReportError(f"its {file} is not JSON") from None
+    value = _parsed(text, file, stored=stored)
     if not isinstance(value, dict):
         raise ReportError(f"its {file} is not a JSON object")
     for item, depth in _walk(value):
