@@ -9,6 +9,7 @@ import base64
 import hashlib
 import logging
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -65,8 +66,9 @@ def inline_script_hashes(dist_dir: Path) -> list[str]:
     return sorted(hashes)
 
 
-def content_security_policy(auth0_domain: str, script_hashes: list[str]) -> str:
-    """The policy for the UI's pages: its own origin, plus the Auth0 tenant it signs in with.
+def content_security_policy(auth0_domain: str, script_hashes: list[str], document_origins: Sequence[str] = ()) -> str:
+    """The policy for the UI's pages: its own origin, plus the Auth0 tenant it signs in with and the origins it may
+    fetch a re-run document from (``settings.webapp_document_origins``; connections only, never scripts or frames).
 
     Styles keep 'unsafe-inline': Vue's style bindings and Plotly write inline styles, and a stylesheet cannot run code.
     """
@@ -77,7 +79,7 @@ def content_security_policy(auth0_domain: str, script_hashes: list[str]) -> str:
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data: blob: https:",  # profile pictures come from the identity provider's hosts
         "font-src": "'self' data:",
-        "connect-src": f"'self'{tenant}",
+        "connect-src": f"'self'{tenant}{''.join(f' {origin}' for origin in document_origins)}",
         "frame-src": tenant.strip() or "'none'",
         "worker-src": "'self' blob:",
         "object-src": "'none'",
@@ -110,7 +112,9 @@ class SpaStaticFiles(StaticFiles):
         policy_header = (
             "Content-Security-Policy" if settings.webapp_csp_enforce else "Content-Security-Policy-Report-Only"
         )
-        response.headers[policy_header] = content_security_policy(settings.auth0_domain, self.script_hashes)
+        response.headers[policy_header] = content_security_policy(
+            settings.auth0_domain, self.script_hashes, settings.webapp_document_origins
+        )
         response.headers["X-Frame-Options"] = "DENY"  # frame-ancestors is not enforced while the policy only reports
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"

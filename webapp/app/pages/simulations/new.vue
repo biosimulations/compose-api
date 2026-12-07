@@ -16,6 +16,8 @@ const intervalTime = ref(1)
 const batch = ref(false)
 // none: the service picks the smallest environment that provides every class the document names, or makes a mash-up
 const environment = ref<string | undefined>(undefined)
+// the environment's version, from 1; none: its default
+const environmentVersion = ref<number | null>(null)
 const environments = ref<EnvironmentSummary[]>([])
 const environmentsError = ref<string | null>(null)
 listEnvironments().then((list) => { environments.value = list }, (e: Error) => { environmentsError.value = e.message })
@@ -28,7 +30,7 @@ const chosenEnvironment = computed(() => environments.value.find(e => e.name ===
 const tags = ref<string[]>([])
 const description = ref('')
 const visibility = ref<Schemas['Visibility']>('private')
-const { isAuthenticated } = useAuth()
+const { isAuthenticated, isLoading: authLoading, enabled: authEnabled, login } = useAuth()
 const maxIntervalTime = useMaxIntervalTime()
 // what to send: nothing signed out (an anonymous run is public)
 const chosenVisibility = computed(() => (isAuthenticated.value ? visibility.value : undefined))
@@ -66,6 +68,39 @@ const optionsOk = computed(() => {
 watch(mode, () => {
   file.value = null
 })
+// a version belongs to a named environment
+watch(environment, (name) => {
+  if (!name) environmentVersion.value = null
+})
+
+// A published study's Re-run button opens this page with a re-run link (utils/rerun.ts): the settings fill the form
+// and the document is fetched, checked against the link's SHA-256 and attached. Nothing is sent until the reader submits.
+const rerun = parseRerunLink(useRoute().query)
+const rerunLink = rerun && 'link' in rerun ? rerun.link : null
+const rerunError = ref<string | null>(rerun && 'error' in rerun ? rerun.error : null)
+// The document the link named, once fetched and its hash checked. The reader may replace the attached file, so
+// what the banner says follows whether `file` is still that document.
+const rerunFile = shallowRef<File | null>(null)
+const status = computed(() => rerunStatus(rerunFile.value, file.value))
+if (rerunLink) {
+  environment.value = rerunLink.environment ?? undefined
+  environmentVersion.value = rerunLink.environmentVersion
+  if (rerunLink.intervalTime !== null) intervalTime.value = rerunLink.intervalTime
+  tags.value = rerunLink.tags
+  description.value = rerunLink.description
+}
+const rerunNeedsLongRuns = computed(() => !!rerunLink && rerunLink.intervalTime !== null && rerunLink.intervalTime > maxIntervalTime.value)
+onMounted(async () => {
+  if (!rerunLink) return
+  try {
+    const fetched = await fetchRerunDocument(rerunLink)
+    rerunFile.value = fetched
+    // not over a file the reader chose, or into a mode that takes another kind of file, while it was being fetched
+    if (shouldAttach(mode.value, file.value)) file.value = fetched
+  } catch (e) {
+    rerunError.value = (e as Error).message
+  }
+})
 
 // The API types an upload by its suffix and takes only `.sbml` as SBML; models usually arrive as `.xml`.
 function asSbml(f: File): File {
@@ -82,6 +117,7 @@ async function submit() {
       intervalTime: intervalTime.value,
       batch: batch.value,
       environment: environment.value,
+      environmentVersion: environmentVersion.value,
       tags: tags.value,
       description: description.value,
       visibility: chosenVisibility.value
@@ -129,6 +165,42 @@ async function submit() {
     <UContainer class="py-8 max-w-3xl flex flex-col gap-8">
       <UStepper v-model="step" :items="steps" disabled />
 
+      <template v-if="rerunLink || rerunError">
+        <UAlert
+          v-if="rerunError"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-circle-x"
+          title="This re-run link could not be used"
+          :description="`${rerunError}. You can still upload a file below.${rerunLink ? ' The settings from the link are still filled in.' : ''}`"
+        />
+        <UAlert
+          v-else-if="rerunLink"
+          color="info"
+          variant="subtle"
+          icon="i-lucide-repeat"
+          title="Re-running a published study's run"
+          :description="`${rerunLink.document.host}${rerunLink.document.pathname}, SHA-256 ${rerunLink.sha256.slice(0, 12)}…: ${status === 'verified' ? 'fetched, and its hash matches the link' : status === 'replaced' ? 'not the file now attached, so its hash does not apply to what you send (reload the page to get the link\'s document back)' : 'fetching…'}. Its settings are filled in; check them, then submit.`"
+        />
+        <UAlert
+          v-if="rerunLink && authEnabled && !authLoading && !isAuthenticated"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-user-x"
+          title="Sign in before you submit"
+          description="A run sent while signed out is public and belongs to no one."
+          :actions="[{ label: 'Sign in', onClick: () => login() }]"
+        />
+        <UAlert
+          v-if="rerunNeedsLongRuns"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-clock"
+          title="This re-run is longer than your account may ask for"
+          :description="`The link asks for an interval of ${rerunLink?.intervalTime}; you may ask for up to ${maxIntervalTime}. A longer interval needs the long-runs role.`"
+        />
+      </template>
+
       <section v-if="step === 0" class="flex flex-col gap-6">
         <URadioGroup v-model="mode" :items="modes" variant="card" />
         <!-- SED-ML is translated to process-bigraph per solver by /sedml/run, which this form does not call -->
@@ -153,6 +225,9 @@ async function submit() {
         <template v-if="mode === 'archive'">
           <UFormField label="Environment" help="Automatic picks an environment that provides every process the document uses, and makes a new one combining several when none does" :error="environmentsError ?? undefined">
             <AnySelect v-model="environment" :items="environmentItems" placeholder="Automatic" class="w-96" />
+          </UFormField>
+          <UFormField label="Environment version" help="Blank: the environment's default. A re-run names the version the study's run used, so it runs the same code">
+            <UInputNumber v-model="environmentVersion" :min="1" :step="1" :disabled="!environment" class="w-48" />
           </UFormField>
           <UFormField label="Interval time" :help="`End time point, between 0 and ${maxIntervalTime}`">
             <UInputNumber v-model="intervalTime" :min="0" :max="maxIntervalTime" :step="0.1" class="w-48" />
@@ -193,6 +268,9 @@ async function submit() {
             <dt class="text-muted">Visibility</dt><dd>{{ chosenVisibility ?? 'public (signed out)' }}</dd>
             <template v-if="mode === 'archive'">
               <dt class="text-muted">Environment</dt><dd>{{ environment ?? 'Automatic' }}</dd>
+              <template v-if="environment && environmentVersion">
+                <dt class="text-muted">Environment version</dt><dd>{{ environmentVersion }}</dd>
+              </template>
               <dt class="text-muted">Interval time</dt><dd>{{ intervalTime }}</dd>
               <dt class="text-muted">Batch</dt><dd>{{ batch ? 'yes' : 'no' }}</dd>
               <template v-if="tags.length">

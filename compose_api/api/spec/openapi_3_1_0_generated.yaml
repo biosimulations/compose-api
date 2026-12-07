@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: compose-api
-  version: 0.7.121
+  version: 0.7.126
 paths:
   /curated/copasi:
     post:
