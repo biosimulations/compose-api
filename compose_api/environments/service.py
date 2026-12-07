@@ -5,6 +5,7 @@ role; this module decides what a request means."""
 import datetime
 import logging
 import re
+from collections.abc import Iterable
 from typing import Any, NamedTuple
 
 from compose_api.db.database_service import DatabaseService
@@ -113,10 +114,11 @@ class _Move(NamedTuple):
 
 
 def _checked_moves(
-    environment: EnvironmentSpec, manifest: Manifest, requested: dict[str, str | BranchCommit]
+    environment: EnvironmentSpec, manifest: Manifest, requested: dict[str, str | BranchCommit], *, builder: bool = False
 ) -> list[_Move]:
     """Every requested move, checked on its face (``upstream.check_request``) before any is asked of GitHub: only an
-    entry of this environment that the manifest flags with `updates`."""
+    entry of this environment that the manifest flags with `updates`; for a ``builder`` version, any entry installed
+    from git, at a commit on a branch of its own repository, whatever its flag (docs/plan-builder-versions.md, B2)."""
     by_id = {e.id: e for e in manifest.entries}
     asked: list[_Move] = []
     for entry_id, wanted in sorted(requested.items()):
@@ -124,29 +126,30 @@ def _checked_moves(
         entry = by_id.get(entry_id)
         if entry is None or entry_id not in environment.entries:
             raise VersionRequestError(f"{environment.name} has no entry {entry_id!r}")
-        if entry.updates is None or entry.install is None or entry.install.git is None:
+        if entry.install is None or entry.install.git is None:
+            raise VersionRequestError(f"{entry_id!r} is not installed from git: it has no commit to move to")
+        updates: upstream.Updates | None = "branches" if builder else entry.updates
+        if updates is None:
             raise VersionRequestError(
                 f"{entry_id!r} has no `updates` in the manifest: its commit moves by a pull request to manifest.yaml"
             )
         try:
-            upstream.check_request(entry.install.git, ref, entry.updates, branch)
+            upstream.check_request(entry.install.git, ref, updates, branch)
         except upstream.CommitRefusedError as e:
             raise VersionRequestError(f"{entry_id}: {e}") from e
-        asked.append(
-            _Move(entry_id, entry.access_role, entry.install.git, entry.install.commit, entry.updates, ref, branch)
-        )
+        asked.append(_Move(entry_id, entry.access_role, entry.install.git, entry.install.commit, updates, ref, branch))
     return asked
 
 
 async def _moved(
-    environment: EnvironmentSpec, manifest: Manifest, requested: dict[str, str | BranchCommit]
+    environment: EnvironmentSpec, manifest: Manifest, requested: dict[str, str | BranchCommit], *, builder: bool = False
 ) -> tuple[Manifest, dict[str, dict[str, Any]]]:
     """The manifest with the requested entries at their new commits, and what moved (docs/plan-entry-updates.md,
     E2, E3): only to a commit GitHub says the entry's flag allows. A commit equal to the manifest's moves nothing. A
     move to a commit on a branch (`updates: branches`) is recorded with the branch's name, `branch: <name>`. Every
     request is checked first (:func:`_checked_moves`), so that one refused on its face is refused before any
     credential is minted or GitHub is asked, for it or any other."""
-    asked = _checked_moves(environment, manifest, requested)
+    asked = _checked_moves(environment, manifest, requested, builder=builder)
     moved: dict[str, dict[str, Any]] = {}
     for move in asked:
         client = None
@@ -170,6 +173,26 @@ async def _moved(
     return Manifest(entries=[e.at_commit(moved[e.id]["to"]) if e.id in moved else e for e in manifest.entries]), moved
 
 
+def _no_private_entry(entry_ids: Iterable[str], manifest: Manifest) -> None:
+    """A builder version's entries are public (docs/plan-builder-versions.md, step 3, is not built): its run's logs and
+    package are."""
+    if entry_roles(entry_ids, manifest):
+        raise VersionRequestError(
+            "a builder version of a private entry is not built yet: its run's logs and package would be public"
+        )
+
+
+def _builder_record(recorded: dict[str, Any], moved: dict[str, dict[str, Any]]) -> None:
+    """A builder version moves at least one entry, and is recorded with an empty `builder`: its run is recorded when it
+    is dispatched (`builder.dispatch`), and until then its deadline holds (`builder.watch_runs`) and it holds none of
+    this cluster's slots (`lifecycle._builds_under_way`)."""
+    if not moved:
+        raise VersionRequestError(
+            "no entry moves off the manifest's commit: a version of the shared commits is the shared version's to run"
+        )
+    recorded["builder"] = {}
+
+
 def is_composed(environment: EnvironmentSpec) -> bool:
     """Whether the environment is composed from registry entries (docs/plan-environment-composition.md): its versions
     are pixi locks, resolved in the background, run by compose-api's runner."""
@@ -184,6 +207,8 @@ async def create_composed(
     *,
     bundled: bool = True,
     restrict_to_maker: bool = False,
+    builder: bool = False,
+    building_cap: int | None = None,
 ) -> EnvironmentVersion:
     """A new composed version, `resolving`: the environment's entries composed at a date. Nothing is locked here
     (``resolve_composed`` does, in the background); the request is checked. A mash-up (``bundled=False``) is in no
@@ -192,7 +217,12 @@ async def create_composed(
     The version is `restricted_to` ``created_by`` when ``restrict_to_maker`` says so, and always when an entry moved to
     a commit on a branch (`updates: branches`): then only they and the environment administrators run it, until an
     administrator makes it the default. A restricted version with no maker would be one anyone may run, so it is
-    refused (`VersionRequestError`), not made."""
+    refused (`VersionRequestError`), not made.
+
+    A ``builder`` version (docs/plan-builder-versions.md) is built by the builder workflow's run on GitHub, never here:
+    it moves at least one entry, each to a commit on a branch (B2, whatever the entry's flag), so it is restricted to
+    its maker; no entry is private (step 3: the builder repository's logs and package are public); and it is recorded
+    with an empty `builder` (its run is recorded when it is dispatched), counted in its maker's ``building_cap``."""
     if request.image is not None:
         raise VersionRequestError(
             f"{environment.name} is composed from its registry entries: give a date, not an image"
@@ -204,7 +234,9 @@ async def create_composed(
     problems = spec_problems(environment, manifest, bundled=bundled)
     if problems:
         raise VersionRequestError("; ".join(problems))
-    manifest, moved = await _moved(environment, manifest, request.entries)
+    if builder:  # every entry it composes (`pixi.ComposedSpec.of`), before any credential is minted to ask GitHub
+        _no_private_entry(environment.entries, manifest)
+    manifest, moved = await _moved(environment, manifest, request.entries, builder=builder)
     restricted = restrict_to_maker or any("branch" in m for m in moved.values())
     if restricted and created_by is None:
         raise VersionRequestError("a version that only its maker and the administrators run needs a maker: sign in")
@@ -220,6 +252,8 @@ async def create_composed(
         "runner": pixi.runner_source(),  # what it is built and rebuilt with, whatever compose-api's runner becomes
     }
     roles = entry_roles([entry.id for entry in spec.entries], manifest)
+    if builder:
+        _builder_record(recorded, moved)
     if roles:  # a private repository's version keeps its roles, whatever the manifest says later (registry/access.py)
         recorded["access_roles"] = sorted(roles)
     sources = source_credentials.private_sources(recorded["entries"])
@@ -242,6 +276,7 @@ async def create_composed(
         environment.kind,
         source,
         entries=environment.entries if environment.kind == "mash-up" else None,
+        building_cap=building_cap,
     )
 
 

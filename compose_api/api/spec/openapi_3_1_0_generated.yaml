@@ -1730,11 +1730,20 @@ paths:
         \ given as `{branch,\ncommit}`: a full commit (the name `main` is not taken\
         \ for it), that branch's head or behind it, checked with GitHub\nin the entry's\
         \ own repository, so a fork's commit is refused. It is `resolving`, then `building`,\
-        \ then `ready`; it\nnever becomes the default by this call.\n\n**Administrators\
-        \ only, and why:** the version is built from code no one has reviewed, as\
-        \ root in the privileged\nbuild pod. A workspace that installs from the mash-up's\
-        \ entries is built without rebuilding the shared environment\n(docs/plan-entry-updates.md,\
-        \ \"A commit on any branch\")."
+        \ then `ready`; it\nnever becomes the default by this call.\n\n**An administrator's\
+        \ is built here**, from code no one has reviewed, as root in the privileged\
+        \ build pod. A\nworkspace that installs from the mash-up's entries is built\
+        \ without rebuilding the shared environment\n(docs/plan-entry-updates.md,\
+        \ \"A commit on any branch\").\n\n**A builder's** (`environment_builder_role`,\
+        \ on a service with a builder repository) is a **builder version**,\nbuilt\
+        \ from the builder's own commits on GitHub's runners, never in this cluster\
+        \ (docs/plan-builder-versions.md):\nevery entry it moves is `{branch, commit}`,\
+        \ on a branch of the entry's own repository, whatever the entry's flag;\n\
+        at least one moves; no entry is private. It is runnable, and visible, by its\
+        \ creator alone (and administrators),\nis never made the default, and counts\
+        \ in its creator's versions being built (429 over the limit). It is\n`resolving`\
+        \ while its run builds it, then `building` while its image is pulled, then\
+        \ `ready`."
       operationId: create-mash-up-version
       requestBody:
         content:
@@ -1756,8 +1765,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorDetail'
         '403':
-          description: Not an environment administrator, or environment administration
-            is not configured
+          description: Not an environment administrator, nor (on a service with a
+            builder repository) a builder; or neither is configured
           content:
             application/json:
               schema:
@@ -1769,6 +1778,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UnprocessableError'
+        '429':
+          description: 'A builder version: too many of the caller''s versions are
+            resolving or building'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorDetail'
         '502':
           description: A commit could not be checked with GitHub; nothing was recorded
           content:
@@ -1850,6 +1866,14 @@ paths:
       tags:
       - Registry
       summary: Make a ready version the one runs get when they name none
+      description: 'A builder version is never made the default (docs/plan-builder-versions.md,
+        B6): its code is unreviewed, and its
+
+        read-back and compliance verdicts are its own run''s claims. To make the change
+        everyone''s, review the commit, then
+
+        make a version at it here (POST .../versions, or POST /registry/mash-ups/versions
+        as an administrator).'
       operationId: set-environment-default
       parameters:
       - name: name
@@ -1891,7 +1915,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorDetail'
         '409':
-          description: The version is not ready
+          description: The version is not ready, or its code is a builder's (a builder
+            version, or its image)
           content:
             application/json:
               schema:
@@ -1955,7 +1980,7 @@ paths:
                 $ref: '#/components/schemas/ErrorDetail'
         '409':
           description: It is the default (make another the default first); or a user
-            version its creator retires while it is building
+            or builder version its creator retires while it is resolving or building
           content:
             application/json:
               schema:
@@ -5353,8 +5378,10 @@ components:
           title: Entries
           description: 'Entries to move, by id, as their `updates` flag in the manifest
             allows (as on POST .../environments/{name}/versions): {branch, commit}
-            for `branches`. The version is runnable by its maker and the other environment
-            administrators until an administrator makes it the default. docs/plan-entry-updates.md'
+            for `branches`; a builder gives {branch, commit} for any entry. The version
+            is runnable by its maker and the environment administrators: an administrator''s
+            until one makes it the default, a builder''s always. docs/plan-entry-updates.md,
+            docs/plan-builder-versions.md'
         with:
           items:
             type: string
@@ -5371,11 +5398,13 @@ components:
       required:
       - entries
       title: NewMashUpVersion
-      description: 'A version of the mash-up of exactly these registry entries (administrators
-        only): some moved to another commit
+      description: 'A version of the mash-up of exactly these registry entries (an
+        environment administrator''s, or a builder''s
 
-        (on a branch of their repository, for an entry flagged `branches`), the rest
-        at the manifest''s own.'
+        builder version): some moved to another commit (on a branch of their repository,
+        for an entry flagged `branches`,
+
+        or for any entry of a builder''s), the rest at the manifest''s own.'
     NoTaskAccepted:
       properties:
         message:

@@ -63,6 +63,10 @@ class BuilderDispatchError(Exception):
     """The builder workflow was not started, or GitHub did not name the run it started; never a token or a key."""
 
 
+class NotItsRunError(BuilderDispatchError):
+    """A run was started, but the version has one already or no longer awaits one: the version is left as it is."""
+
+
 #: the script a run's build job reads back the image it built with (`read_back_of`)
 READ_BACK = "read_back.sh"
 #: why a version whose image could not be read back whole is not dispatched (`build_k8s.describe_script` gave None)
@@ -149,11 +153,16 @@ async def from_builder(database_service: DatabaseService, version: EnvironmentVe
 
 async def dispatch(database_service: DatabaseService, version: EnvironmentVersion) -> str:
     """Start the builder workflow at main for ``version`` and record the run it started (`run_record`); the run's id.
-    The token is the builder App's, for the builder repository alone, with `actions: write` alone."""
+    The token is the builder App's, for the builder repository alone, with `actions: write` alone. A version that has
+    a run already, or no longer awaits one, is given none (`NotItsRunError`): asked first, so no run is started for
+    it, and again as the run is recorded, so of two dispatches at once only the first's run is its."""
     settings = get_settings()
     repository = BuilderRepository.of(settings)
     if repository is None:
         raise BuilderDispatchError("this service takes no builder versions")
+    stored = await database_service.get_environments_db().get_version(version.database_id)
+    if stored is None or stored.state != VersionState.RESOLVING or "run_id" in (stored.spec or {}).get("builder", {}):
+        raise NotItsRunError(f"{version.label} has a run already, or is no longer resolving: no run is started")
     recipe = recipe_of(version)  # a record it cannot be made from fails the version before any run is started
     inspection = await inspection_of(version)
     if inspection is None:  # a builder version is composed (`service.create_composed`)
@@ -178,9 +187,10 @@ async def dispatch(database_service: DatabaseService, version: EnvironmentVersio
     except httpx.HTTPError as e:  # its message names the request and the status, never a header
         raise BuilderDispatchError(f"GitHub did not start {repository.name}'s workflow: {e}") from e
     run_id, html_url = _run_of(answer)
-    await database_service.get_environments_db().set_builder_run(
+    if not await database_service.get_environments_db().set_builder_run(
         version.database_id, run_record(recipe, read_back, run_id, html_url)
-    )
+    ):  # its report will not be taken (`awaiting`): the run recorded first, if any, is the version's
+        raise NotItsRunError(f"{version.label} has a run already, or is no longer resolving: run {run_id} is not its")
     return run_id
 
 
@@ -202,6 +212,9 @@ async def start(database_service: DatabaseService, version: EnvironmentVersion) 
     """Dispatch a new builder version's run, as a task of its own; the version fails, saying why, if it cannot be."""
     try:
         run_id = await dispatch(database_service, version)
+    except NotItsRunError as e:  # the version's own run, if it has one, goes on
+        logger.warning("The build of %s was not started again: %s", version.label, e)
+        return
     except BuilderDispatchError as e:
         logger.warning("The build of %s was not started: %s", version.label, e)
         await database_service.get_environments_db().set_failure(

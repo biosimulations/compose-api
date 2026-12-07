@@ -19,7 +19,7 @@ from tests.api.test_authentication import app_with_test_auth0  # noqa: F401
 from tests.environments.test_mash_up_creation import NEEDED, fresh  # noqa: F401
 from tests.environments.test_pixi import COMPOSITION, _registry_env
 from tests.fixtures.auth_fixtures import FakeAuth0
-from tests.fixtures.builder_fixtures import REPOSITORY, RUN, FakeGitHubActions
+from tests.fixtures.builder_fixtures import REPOSITORY, RUN, FakeGitHubActions, stamp_builder_record
 
 CREATOR = "auth0|creator"
 RECORDED_TOML = '[workspace]\nname = "as-dispatched"\n'
@@ -111,13 +111,12 @@ async def test_the_recipe_and_read_back_given_are_the_ones_recorded_at_dispatch(
 ) -> None:
     """A run is given the recipe and read-back its dispatch recorded, whatever this service becomes while it lasts."""
     version = await _dispatched(database_service)
-    environments_db = database_service.get_environments_db()
     recorded = {
         **builder.run_record(builder.recipe_of(version), RECORDED_READ_BACK, RUN, "https://example.org/run"),
         "recipe": "FROM what-was-dispatched\n",
         "read_back": "# read back as dispatched\n",
     }
-    await environments_db.set_builder_run(version.database_id, recorded)
+    await stamp_builder_record(database_service, version.database_id, recorded)
     answer = await http_api_client.get("/builder/fetch", headers=_bearer(github_actions.token()))
     files = answer.json()["files"]
     assert files[pixi.OCI_RECIPE] == "FROM what-was-dispatched\n"

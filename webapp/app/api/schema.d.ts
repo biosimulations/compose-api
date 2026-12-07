@@ -616,9 +616,16 @@ export interface paths {
          *     in the entry's own repository, so a fork's commit is refused. It is `resolving`, then `building`, then `ready`; it
          *     never becomes the default by this call.
          *
-         *     **Administrators only, and why:** the version is built from code no one has reviewed, as root in the privileged
-         *     build pod. A workspace that installs from the mash-up's entries is built without rebuilding the shared environment
+         *     **An administrator's is built here**, from code no one has reviewed, as root in the privileged build pod. A
+         *     workspace that installs from the mash-up's entries is built without rebuilding the shared environment
          *     (docs/plan-entry-updates.md, "A commit on any branch").
+         *
+         *     **A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder version**,
+         *     built from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-versions.md):
+         *     every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the entry's flag;
+         *     at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and administrators),
+         *     is never made the default, and counts in its creator's versions being built (429 over the limit). It is
+         *     `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
          */
         post: operations["create-mash-up-version"];
         delete?: never;
@@ -656,7 +663,12 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Make a ready version the one runs get when they name none */
+        /**
+         * Make a ready version the one runs get when they name none
+         * @description A builder version is never made the default (docs/plan-builder-versions.md, B6): its code is unreviewed, and its
+         *     read-back and compliance verdicts are its own run's claims. To make the change everyone's, review the commit, then
+         *     make a version at it here (POST .../versions, or POST /registry/mash-ups/versions as an administrator).
+         */
         put: operations["set-environment-default"];
         post?: never;
         delete?: never;
@@ -2274,13 +2286,14 @@ export interface components {
         };
         /**
          * NewMashUpVersion
-         * @description A version of the mash-up of exactly these registry entries (administrators only): some moved to another commit
-         *     (on a branch of their repository, for an entry flagged `branches`), the rest at the manifest's own.
+         * @description A version of the mash-up of exactly these registry entries (an environment administrator's, or a builder's
+         *     builder version): some moved to another commit (on a branch of their repository, for an entry flagged `branches`,
+         *     or for any entry of a builder's), the rest at the manifest's own.
          */
         NewMashUpVersion: {
             /**
              * Entries
-             * @description Entries to move, by id, as their `updates` flag in the manifest allows (as on POST .../environments/{name}/versions): {branch, commit} for `branches`. The version is runnable by its maker and the other environment administrators until an administrator makes it the default. docs/plan-entry-updates.md
+             * @description Entries to move, by id, as their `updates` flag in the manifest allows (as on POST .../environments/{name}/versions): {branch, commit} for `branches`; a builder gives {branch, commit} for any entry. The version is runnable by its maker and the environment administrators: an administrator's until one makes it the default, a builder's always. docs/plan-entry-updates.md, docs/plan-builder-versions.md
              */
             entries: {
                 [key: string]: string | components["schemas"]["BranchCommit"];
@@ -4768,7 +4781,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
-            /** @description Not an environment administrator, or environment administration is not configured */
+            /** @description Not an environment administrator, nor (on a service with a builder repository) a builder; or neither is configured */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -4784,6 +4797,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UnprocessableError"];
+                };
+            };
+            /** @description A builder version: too many of the caller's versions are resolving or building */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
             /** @description A commit could not be checked with GitHub; nothing was recorded */
@@ -4925,7 +4947,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
-            /** @description The version is not ready */
+            /** @description The version is not ready, or its code is a builder's (a builder version, or its image) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4993,7 +5015,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
-            /** @description It is the default (make another the default first); or a user version its creator retires while it is building */
+            /** @description It is the default (make another the default first); or a user or builder version its creator retires while it is resolving or building */
             409: {
                 headers: {
                     [name: string]: unknown;

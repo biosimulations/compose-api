@@ -287,7 +287,12 @@ async def _builds_under_way(database_service: DatabaseService) -> int:
 
 
 async def mash_up_version(
-    database_service: DatabaseService, request: NewMashUpVersion, created_by: str, roles: frozenset[str]
+    database_service: DatabaseService,
+    request: NewMashUpVersion,
+    created_by: str,
+    roles: frozenset[str],
+    *,
+    builder: bool = False,
 ) -> EnvironmentVersion:
     """A new version of the mash-up of exactly the entries ``request`` names, resolving: some entries moved as their
     flag allows (a commit on a branch of their own repository, for `updates: branches`). The version is always
@@ -295,7 +300,11 @@ async def mash_up_version(
     to the next run that needs its entries (``mash_up_for``) and this one is built from what the administrator gave.
     It is never made the default here. The mash-up is made with this version, so a request that is refused leaves
     nothing behind. The entries are those ``roles`` may use. `environment_service.VersionRequestError` when they
-    cannot be composed, or a commit is refused; its lock and build are the caller's to start (``resolve_and_build``)."""
+    cannot be composed, or a commit is refused; its lock and build are the caller's to start (``resolve_and_build``).
+
+    A ``builder`` version (docs/plan-builder-versions.md) is the builder workflow's to lock and build on GitHub instead
+    (``builder.start``): its moves need no flag, but a branch (B2); it holds a slot of its maker's
+    ``user_versions_building_max`` (`TooManyBuildingError`) and none of this cluster's (``_builds_under_way``)."""
     entries = set(request.entries) | set(request.with_entries)
     problems = composable(entries, usable(load_manifest(), roles))
     if problems:
@@ -307,6 +316,8 @@ async def mash_up_version(
         created_by,
         bundled=False,
         restrict_to_maker=True,
+        builder=builder,
+        building_cap=get_settings().user_versions_building_max if builder else None,
     )
 
 

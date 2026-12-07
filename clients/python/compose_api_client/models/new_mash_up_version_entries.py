@@ -16,8 +16,9 @@ T = TypeVar("T", bound="NewMashUpVersionEntries")
 @_attrs_define
 class NewMashUpVersionEntries:
     """Entries to move, by id, as their `updates` flag in the manifest allows (as on POST
-    .../environments/{name}/versions): {branch, commit} for `branches`. The version is runnable by its maker and the
-    other environment administrators until an administrator makes it the default. docs/plan-entry-updates.md
+    .../environments/{name}/versions): {branch, commit} for `branches`; a builder gives {branch, commit} for any entry.
+    The version is runnable by its maker and the environment administrators: an administrator's until one makes it the
+    default, a builder's always. docs/plan-entry-updates.md, docs/plan-builder-versions.md
 
     """
 

@@ -41,6 +41,7 @@ from compose_api.dependencies import (
 )
 from compose_api.environments import builder, compliance_runs, lifecycle, pixi, provenance
 from compose_api.environments import service as environment_service
+from compose_api.environments.builder_tokens import BuilderRepository
 from compose_api.environments.contents import record_contents
 from compose_api.environments.manifests import annotated, interfaces_of, manifests_of
 from compose_api.environments.packages import package_changes
@@ -647,6 +648,16 @@ async def _create_user_version(
     return version
 
 
+async def _may_make_mash_up_versions(caller: OptionalCaller) -> Caller:
+    """Who may ask for a mash-up version: an environment administrator; while the service has a builder repository
+    and names the builder role, a builder too (docs/plan-builder-versions.md, B1). Anyone else is answered 401 or 403
+    before the request's body is read."""
+    settings = get_settings()
+    if BuilderRepository.of(settings) is None or not settings.environment_builder_role.strip():
+        return await require_environment_admin(caller)
+    return await require_environment_builder(caller)
+
+
 @config.router.post(
     path="/mash-ups/versions",
     response_model=EnvironmentVersion,
@@ -655,14 +666,21 @@ async def _create_user_version(
     tags=["Registry"],
     summary="Make a version of the mash-up of exactly these entries, some at a commit of a branch",
     responses={
-        **_ADMIN,
+        401: error("Not signed in"),
+        403: error(
+            "Not an environment administrator, nor (on a service with a builder repository) a builder; or neither is"
+            " configured"
+        ),
         422: error("The entries cannot be composed, or a commit is not one its entry may move to", UnprocessableError),
+        429: error("A builder version: too many of the caller's versions are resolving or building"),
         502: error("A commit could not be checked with GitHub; nothing was recorded"),
         503: error("Its private repositories cannot be read now; nothing was recorded"),
     },
 )
 async def create_mash_up_version(
-    request: NewMashUpVersion, background_tasks: BackgroundTasks, caller: EnvironmentAdmin
+    request: NewMashUpVersion,
+    background_tasks: BackgroundTasks,
+    caller: Annotated[Caller, Depends(_may_make_mash_up_versions)],
 ) -> EnvironmentVersion:
     """The mash-up of exactly `entries` and `with` (named by its set, made if it does not exist), with each of
     `entries` at its commit. This version is **runnable by you and the other environment administrators** until an
@@ -672,19 +690,38 @@ async def create_mash_up_version(
     in the entry's own repository, so a fork's commit is refused. It is `resolving`, then `building`, then `ready`; it
     never becomes the default by this call.
 
-    **Administrators only, and why:** the version is built from code no one has reviewed, as root in the privileged
-    build pod. A workspace that installs from the mash-up's entries is built without rebuilding the shared environment
-    (docs/plan-entry-updates.md, "A commit on any branch")."""
+    **An administrator's is built here**, from code no one has reviewed, as root in the privileged build pod. A
+    workspace that installs from the mash-up's entries is built without rebuilding the shared environment
+    (docs/plan-entry-updates.md, "A commit on any branch").
+
+    **A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder version**,
+    built from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-versions.md):
+    every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the entry's flag;
+    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and administrators),
+    is never made the default, and counts in its creator's versions being built (429 over the limit). It is
+    `resolving` while its run builds it, then `building` while its image is pulled, then `ready`."""
+    builds_on_github = not is_environment_admin(caller)
+    if builds_on_github:  # before GitHub is asked; counted again, under a lock, as the version is made
+        building = await get_required_database_service().get_environments_db().building_for(caller.subject)
+        cap = get_settings().user_versions_building_max
+        if building >= cap:
+            raise _too_many(TooManyBuildingError(building, cap))
     try:
         version = await lifecycle.mash_up_version(
-            get_required_database_service(), request, caller.subject, roles_of(caller)
+            get_required_database_service(), request, caller.subject, roles_of(caller), builder=builds_on_github
         )
+    except TooManyBuildingError as e:
+        raise _too_many(e) from e
     except VersionRequestError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except environment_service.UpstreamCheckError as e:
         raise HTTPException(status_code=502, detail=str(e)) from e
     except SourceCredentialsError as e:
         raise HTTPException(status_code=503, detail=f"its private repositories cannot be read now: {e}") from e
+    if builds_on_github:
+        background_tasks.add_task(builder.start, get_required_database_service(), version)
+        logger.info(f"{version.label} created by {caller.subject}, for the builder workflow")
+        return version
     background_tasks.add_task(lifecycle.resolve_and_build, version)
     logger.info(f"{version.label} created by {caller.subject}, resolving")
     return version
@@ -732,13 +769,26 @@ async def inspect_environment_version(
     operation_id="set-environment-default",
     tags=["Registry"],
     summary="Make a ready version the one runs get when they name none",
-    responses={**_NO_ENVIRONMENT, **_ADMIN, 409: error("The version is not ready")},
+    responses={
+        **_NO_ENVIRONMENT,
+        **_ADMIN,
+        409: error("The version is not ready, or its code is a builder's (a builder version, or its image)"),
+    },
 )
 async def set_environment_default(name: str, request: DefaultVersion, caller: EnvironmentAdmin) -> EnvironmentVersion:
+    """A builder version is never made the default (docs/plan-builder-versions.md, B6): its code is unreviewed, and its
+    read-back and compliance verdicts are its own run's claims. To make the change everyone's, review the commit, then
+    make a version at it here (POST .../versions, or POST /registry/mash-ups/versions as an administrator)."""
     await _known_kind(name, caller)
     version = await _version(name, request.number, caller)
     if version.state != VersionState.READY:
         raise HTTPException(status_code=409, detail=f"{version.label} is {version.state}, not ready")
+    if await builder.from_builder(get_required_database_service(), version):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{version.label}'s code is a builder's: review its commit, then make a version at it to make it"
+            " everyone's",
+        )
     await get_required_database_service().get_environments_db().set_default(name, version.database_id)
     logger.info(f"{version.label} made the default by {caller.subject}")
     return EnvironmentVersion.model_validate(version.model_dump(exclude={"lock", "installed", "interfaces"}))
@@ -755,8 +805,8 @@ async def set_environment_default(name: str, request: DefaultVersion, caller: En
         401: error("Not signed in"),
         403: error("Not an environment administrator, nor the creator of this user version"),
         409: error(
-            "It is the default (make another the default first); or a user version its creator retires while it is"
-            " building"
+            "It is the default (make another the default first); or a user or builder version its creator retires while"
+            " it is resolving or building"
         ),
     },
 )
@@ -767,11 +817,11 @@ async def retire_environment_version(name: str, number: int, caller: OptionalCal
         own = await get_required_database_service().get_environments_db().get_by_number(name, number)
         if own is None or caller is None or own.restricted_to != caller.subject:
             await require_environment_admin(caller)  # what anyone else is answered: 401, or 403
-        elif own.state == VersionState.BUILDING:
-            # retiring does not stop the pull, so it would free a place under user_versions_building_max while the
-            # pull goes on
+        elif own.state in (VersionState.RESOLVING, VersionState.BUILDING):
+            # retiring stops neither the builder's run on GitHub nor the pull, so it would free a place under
+            # user_versions_building_max while they go on
             raise HTTPException(
-                status_code=409, detail=f"{own.label} is building: retire it once it is ready or failed"
+                status_code=409, detail=f"{own.label} is {own.state}: retire it once it is ready or failed"
             )
     await _known_kind(name, caller)
     version = await _version(name, number, caller)

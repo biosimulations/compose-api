@@ -349,16 +349,18 @@ class NewEnvironmentVersion(BaseModel):
 
 
 class NewMashUpVersion(BaseModel):
-    """A version of the mash-up of exactly these registry entries (administrators only): some moved to another commit
-    (on a branch of their repository, for an entry flagged `branches`), the rest at the manifest's own."""
+    """A version of the mash-up of exactly these registry entries (an environment administrator's, or a builder's
+    builder version): some moved to another commit (on a branch of their repository, for an entry flagged `branches`,
+    or for any entry of a builder's), the rest at the manifest's own."""
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     entries: dict[str, str | BranchCommit] = Field(
         min_length=1,
         description="Entries to move, by id, as their `updates` flag in the manifest allows (as on POST"
-        " .../environments/{name}/versions): {branch, commit} for `branches`. The version is runnable by its maker and"
-        " the other environment administrators until an administrator makes it the default. docs/plan-entry-updates.md",
+        " .../environments/{name}/versions): {branch, commit} for `branches`; a builder gives {branch, commit} for"
+        " any entry. The version is runnable by its maker and the environment administrators: an administrator's until"
+        " one makes it the default, a builder's always. docs/plan-entry-updates.md, docs/plan-builder-versions.md",
     )
     with_entries: list[str] = Field(
         default_factory=list,

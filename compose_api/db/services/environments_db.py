@@ -146,11 +146,19 @@ class EnvironmentsDatabaseService(ABC):
 
     @abstractmethod
     async def create_resolving(
-        self, environment: str, kind: str, source: VersionSource, entries: list[str] | None = None
+        self,
+        environment: str,
+        kind: str,
+        source: VersionSource,
+        entries: list[str] | None = None,
+        *,
+        building_cap: int | None = None,
     ) -> EnvironmentVersion:
         """A new composed version, `resolving`, as the next number, with no simulator until its lock exists
         (docs/plan-environment-composition.md, step 4). A mash-up that is new is made with it, with ``entries``, in the
-        same transaction: a request that fails before this leaves no environment behind."""
+        same transaction: a request that fails before this leaves no environment behind. With ``building_cap``, a
+        version restricted to its creator (a builder version) is refused with `TooManyBuildingError` when that many of
+        the creator's versions are resolving or building, counted as `create_version` counts them."""
 
     @abstractmethod
     async def set_resolved(
@@ -188,9 +196,10 @@ class EnvironmentsDatabaseService(ABC):
         """The files kept for the version, by format ({} when none)."""
 
     @abstractmethod
-    async def set_builder_run(self, version_id: int, run: dict[str, Any]) -> None:
+    async def set_builder_run(self, version_id: int, run: dict[str, Any]) -> bool:
         """Keep the builder workflow's run a builder version was dispatched to, as its spec's `builder`
-        (docs/plan-builder-versions.md, B4, B5)."""
+        (docs/plan-builder-versions.md, B4, B5): only while it is `resolving` with no run recorded, so a version is
+        given one run, never a second in place of the first. Whether it was kept."""
 
     @abstractmethod
     async def take_builder_report(
@@ -256,7 +265,7 @@ class EnvironmentsDatabaseService(ABC):
 
     @abstractmethod
     async def building_for(self, subject: str) -> int:
-        """How many user versions restricted to ``subject`` are building (``user_versions_building_max``)."""
+        """How many versions restricted to ``subject`` are resolving or building (``user_versions_building_max``)."""
 
     @abstractmethod
     async def build_again(self, version_id: int, *, building_cap: int | None = None) -> None:
@@ -449,10 +458,18 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
 
     @override
     async def create_resolving(
-        self, environment: str, kind: str, source: VersionSource, entries: list[str] | None = None
+        self,
+        environment: str,
+        kind: str,
+        source: VersionSource,
+        entries: list[str] | None = None,
+        *,
+        building_cap: int | None = None,
     ) -> EnvironmentVersion:
         async with self.async_session_maker() as session, session.begin():
             env = await self._lock_environment(session, environment, kind, entries)
+            if building_cap is not None and source.restricted_to is not None:
+                await self._within_cap(session, source.restricted_to, building_cap)
             version = ORMEnvironmentVersion(
                 environment_id=env.id,
                 env=env,
@@ -548,7 +565,7 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
             return dict(version.exports or {}) if version is not None else {}
 
     @override
-    async def set_builder_run(self, version_id: int, run: dict[str, Any]) -> None:
+    async def set_builder_run(self, version_id: int, run: dict[str, Any]) -> bool:
         async with self.async_session_maker() as session, session.begin():
             # its row locked while its spec is read and written: no other writer's change is lost (its own row only:
             # the environment it loads with comes through an outer join, which cannot be locked)
@@ -557,7 +574,11 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
             )
             if version is None:
                 raise LookupError(f"no environment version {version_id}")
+            recorded = (version.spec or {}).get("builder") or {}
+            if version.state != VersionState.RESOLVING.value or "run_id" in recorded:
+                return False
             version.spec = {**(version.spec or {}), "builder": run}
+            return True
 
     @staticmethod
     def _awaits(run_id: str) -> ColumnElement[bool]:
@@ -759,7 +780,8 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
             .select_from(ORMEnvironmentVersion)
             .where(
                 ORMEnvironmentVersion.restricted_to == subject,
-                ORMEnvironmentVersion.state == VersionState.BUILDING.value,
+                # a builder version is resolving while its run builds it on GitHub (docs/plan-builder-versions.md, B8)
+                ORMEnvironmentVersion.state.in_([VersionState.RESOLVING.value, VersionState.BUILDING.value]),
             )
         )
         return int(count or 0)

@@ -54,6 +54,11 @@ def _parse_response(
 
         return response_422
 
+    if response.status_code == 429:
+        response_429 = ErrorDetail.from_dict(response.json())
+
+        return response_429
+
     if response.status_code == 502:
         response_502 = ErrorDetail.from_dict(response.json())
 
@@ -102,17 +107,30 @@ def sync_detailed(
     then `ready`; it
     never becomes the default by this call.
 
-    **Administrators only, and why:** the version is built from code no one has reviewed, as root in the
-    privileged
-    build pod. A workspace that installs from the mash-up's entries is built without rebuilding the
-    shared environment
+    **An administrator's is built here**, from code no one has reviewed, as root in the privileged build
+    pod. A
+    workspace that installs from the mash-up's entries is built without rebuilding the shared
+    environment
     (docs/plan-entry-updates.md, "A commit on any branch").
 
+    **A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder
+    version**,
+    built from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-
+    versions.md):
+    every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the
+    entry's flag;
+    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and
+    administrators),
+    is never made the default, and counts in its creator's versions being built (429 over the limit). It
+    is
+    `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
+
     Args:
-        body (NewMashUpVersion): A version of the mash-up of exactly these registry entries
-            (administrators only): some moved to another commit
-            (on a branch of their repository, for an entry flagged `branches`), the rest at the
-            manifest's own.
+        body (NewMashUpVersion): A version of the mash-up of exactly these registry entries (an
+            environment administrator's, or a builder's
+            builder version): some moved to another commit (on a branch of their repository, for an
+            entry flagged `branches`,
+            or for any entry of a builder's), the rest at the manifest's own.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -154,17 +172,30 @@ def sync(
     then `ready`; it
     never becomes the default by this call.
 
-    **Administrators only, and why:** the version is built from code no one has reviewed, as root in the
-    privileged
-    build pod. A workspace that installs from the mash-up's entries is built without rebuilding the
-    shared environment
+    **An administrator's is built here**, from code no one has reviewed, as root in the privileged build
+    pod. A
+    workspace that installs from the mash-up's entries is built without rebuilding the shared
+    environment
     (docs/plan-entry-updates.md, "A commit on any branch").
 
+    **A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder
+    version**,
+    built from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-
+    versions.md):
+    every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the
+    entry's flag;
+    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and
+    administrators),
+    is never made the default, and counts in its creator's versions being built (429 over the limit). It
+    is
+    `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
+
     Args:
-        body (NewMashUpVersion): A version of the mash-up of exactly these registry entries
-            (administrators only): some moved to another commit
-            (on a branch of their repository, for an entry flagged `branches`), the rest at the
-            manifest's own.
+        body (NewMashUpVersion): A version of the mash-up of exactly these registry entries (an
+            environment administrator's, or a builder's
+            builder version): some moved to another commit (on a branch of their repository, for an
+            entry flagged `branches`,
+            or for any entry of a builder's), the rest at the manifest's own.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -201,17 +232,30 @@ async def asyncio_detailed(
     then `ready`; it
     never becomes the default by this call.
 
-    **Administrators only, and why:** the version is built from code no one has reviewed, as root in the
-    privileged
-    build pod. A workspace that installs from the mash-up's entries is built without rebuilding the
-    shared environment
+    **An administrator's is built here**, from code no one has reviewed, as root in the privileged build
+    pod. A
+    workspace that installs from the mash-up's entries is built without rebuilding the shared
+    environment
     (docs/plan-entry-updates.md, "A commit on any branch").
 
+    **A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder
+    version**,
+    built from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-
+    versions.md):
+    every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the
+    entry's flag;
+    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and
+    administrators),
+    is never made the default, and counts in its creator's versions being built (429 over the limit). It
+    is
+    `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
+
     Args:
-        body (NewMashUpVersion): A version of the mash-up of exactly these registry entries
-            (administrators only): some moved to another commit
-            (on a branch of their repository, for an entry flagged `branches`), the rest at the
-            manifest's own.
+        body (NewMashUpVersion): A version of the mash-up of exactly these registry entries (an
+            environment administrator's, or a builder's
+            builder version): some moved to another commit (on a branch of their repository, for an
+            entry flagged `branches`,
+            or for any entry of a builder's), the rest at the manifest's own.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -251,17 +295,30 @@ async def asyncio(
     then `ready`; it
     never becomes the default by this call.
 
-    **Administrators only, and why:** the version is built from code no one has reviewed, as root in the
-    privileged
-    build pod. A workspace that installs from the mash-up's entries is built without rebuilding the
-    shared environment
+    **An administrator's is built here**, from code no one has reviewed, as root in the privileged build
+    pod. A
+    workspace that installs from the mash-up's entries is built without rebuilding the shared
+    environment
     (docs/plan-entry-updates.md, "A commit on any branch").
 
+    **A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder
+    version**,
+    built from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-
+    versions.md):
+    every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the
+    entry's flag;
+    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and
+    administrators),
+    is never made the default, and counts in its creator's versions being built (429 over the limit). It
+    is
+    `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
+
     Args:
-        body (NewMashUpVersion): A version of the mash-up of exactly these registry entries
-            (administrators only): some moved to another commit
-            (on a branch of their repository, for an entry flagged `branches`), the rest at the
-            manifest's own.
+        body (NewMashUpVersion): A version of the mash-up of exactly these registry entries (an
+            environment administrator's, or a builder's
+            builder version): some moved to another commit (on a branch of their repository, for an
+            entry flagged `branches`,
+            or for any entry of a builder's), the rest at the manifest's own.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

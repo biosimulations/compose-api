@@ -28,6 +28,7 @@ from compose_api.simulation.models import ContainerEngine, EnvironmentVersion, S
 from compose_api.simulation.prebuilt import prebuilt_definition
 from tests.api.test_builder_fetch import _dispatched, _resolving
 from tests.environments.test_mash_up_creation import fresh  # noqa: F401
+from tests.fixtures.builder_fixtures import stamp_builder_record
 from tests.simulation.test_environment_builds import _build_run, _NoDownload, mount  # noqa: F401
 
 CREATOR = "auth0|creator"
@@ -52,7 +53,7 @@ async def _version_of(
     name = f"pull-only-{uuid.uuid4().hex[:8]}"
     version, _ = await environments_db.create_version(name, "prebuilt", simulator.database_id, source)
     if builder:
-        await environments_db.set_builder_run(version.database_id, RECORD)
+        await stamp_builder_record(database_service, version.database_id, RECORD)
     stored = await environments_db.get_version(version.database_id)
     assert stored is not None
     return stored
@@ -216,7 +217,7 @@ async def test_an_image_a_builder_version_holds_is_not_read_back_for_any_version
     either."""
     environments_db = database_service.get_environments_db()
     stale = await _resolving(database_service)  # as it was read before its dispatch
-    await environments_db.set_builder_run(stale.database_id, RECORD)
+    assert await environments_db.set_builder_run(stale.database_id, RECORD)
     builders, simulator = await _held(database_service, builder=True)
     assert builders.image is not None
     sharing, _ = await _held(database_service, builder=False, image=builders.image)
@@ -296,7 +297,7 @@ async def test_a_builder_versions_uv_form_is_not_made_here(
     environments_db = database_service.get_environments_db()
     version = await _resolving(database_service)
     if dispatched:
-        await environments_db.set_builder_run(version.database_id, RECORD)
+        assert await environments_db.set_builder_run(version.database_id, RECORD)
     simulator = await builds.simulator_for(database_service.get_simulator_db(), prebuilt_definition(_image()))
     assert await environments_db.set_resolved(version.database_id, simulator.database_id, PIXI_LOCK, "0" * 64) is None
     kept = await environment_service.export_uv(database_service, version, "s")

@@ -25,6 +25,9 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from compose_api.api.main import app
 from compose_api.authentication import JwksCache
 from compose_api.config import override_settings
+from compose_api.db.database_service import DatabaseServiceSQL
+from compose_api.db.services.environments_db import EnvironmentsORMExecutor
+from compose_api.db.tables.environment_tables import ORMEnvironmentVersion
 from compose_api.environments import builder, lifecycle
 from compose_api.environments.builder_tokens import (
     GITHUB_ACTIONS_ISSUER,
@@ -221,3 +224,15 @@ def builder_github(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[
     }
     with override_settings(**settings):
         yield fake
+
+
+async def stamp_builder_record(database_service: DatabaseServiceSQL, version_id: int, record: dict[str, Any]) -> None:
+    """Give a version a builder record as it stands now, whatever its state, for a test that starts from a builder
+    version past its dispatch (`building`, as its run's report leaves it) or from another record than its dispatch's:
+    `set_builder_run` itself keeps only a resolving version's first run."""
+    environments_db = database_service.get_environments_db()
+    assert isinstance(environments_db, EnvironmentsORMExecutor)
+    async with environments_db.async_session_maker() as session, session.begin():
+        version = await session.get(ORMEnvironmentVersion, version_id)
+        assert version is not None
+        version.spec = {**(version.spec or {}), "builder": record}
