@@ -1,18 +1,19 @@
 # Builder versions: a vetted user's own commit, built on GitHub's runners, run on HPC
 
-**Status (2026-12-03): proposed, for review before any code.** Asked for by Alex on 2026-12-03 so that
-vivarium-workbench's "Commit and build" then "Run remotely" works for every workspace this service lists, not only the
-ones that ship their own image. It amends [strategy.md](strategy.md) decision 3 and [goals.md](goals.md) G6 (both in
-the same PR as this document). One PR per step, each merged with a merge commit; deploying is a release, as usual.
-Nothing is on until a release names the builder role.
+**Status (2026-12-07): steps 0 to 2 implemented, in review together in #622** (which includes #611, #612 and this
+document's #614); not deployed, and not proven against a real builder repository yet (open question 1). Asked for by
+Alex on 2026-12-03 so that vivarium-workbench's "Commit and build" then "Run remotely" works for every workspace this
+service lists, not only the ones that ship their own image. It amends [strategy.md](strategy.md) decision 3 and
+[goals.md](goals.md) G6. Deploying is a release, as usual. Nothing is on until a deployment names the builder role and
+its builder repository.
 
 | Step | What | State |
 |---|---|---|
-| 0 | This document, and the amendments to strategy decision 3 and goals G6 | in review |
-| 1 | The builder role, which also gates draft #611's user versions; a commit checked against a branch of the entry's own repository | — |
-| 2 | The builder repository and its workflow; dispatch, the run's report, the version recorded and pulled | — |
-| 3 | Private entries: a private builder repository | — |
-| 4 | Listed catalog entries, if admitted (open question 4); caps and clean-up | — |
+| 0 | This document, and the amendments to strategy decision 3 and goals G6 | in review (#622) |
+| 1 | The builder role, which also gates draft #611's user versions; a commit checked against a branch of the entry's own repository | in review (#622) |
+| 2 | The builder repository and its workflow; dispatch, the run's report, the version recorded and pulled | in review (#622); the workflow is `assets/builder/.github/workflows/build.yml`, for the builder repository |
+| 3 | Private entries: a private builder repository | — (a builder version with a private entry is refused) |
+| 4 | Listed catalog entries, if admitted (open question 4); caps and clean-up | the per-builder cap only (#622); the rest — |
 | 5 | The user's page on the docs site ("Building your own commits"), with the release that turns it on | — |
 
 ## Context
