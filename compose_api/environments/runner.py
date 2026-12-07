@@ -3,7 +3,8 @@
 compose-api's job runs ``singularity run --compat <image> run /experiment/<id>.<suffix> -o /experiment/output -n
 <interval>``, the command line prebuilt images already answer (``simulation/job_script.py``), and zips the output
 directory. This module answers it in place of pbest's ``main.py``, which pinned process-bigraph 1.0.5. It is written
-into every composed image as one file, so it imports the standard library and the environment's process-bigraph only,
+into every composed image as one file, so it imports the standard library and the environment's
+process-bigraph (with the bigraph-schema it depends on) only,
 never compose-api.
 
 What a run does, as pbest's did (``pbest/execution/local.py``), so results and SED-ML reports land where compose-api
@@ -56,6 +57,8 @@ import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Protocol
+
+from bigraph_schema.json_codec import bigraph_json_hook
 
 TYPES_ENV = "COMPOSE_RUNNER_TYPES"
 CHECKPOINT_ENV = "COMPOSE_CHECKPOINT_SECONDS"
@@ -112,9 +115,9 @@ def load_document(path: Path, workdir: Path) -> dict[str, Any]:
         if names:  # one pass, whole names only: `model.xml` is not replaced inside `big-model.xml` (pbest did that)
             pattern = re.compile(r"(?<![\w./-])(" + "|".join(map(re.escape, names)) + r")(?![\w.-])")
             text = pattern.sub(lambda m: str(workdir / m.group(1)), text)
-        document: dict[str, Any] = json.loads(text)
+        document: dict[str, Any] = json.loads(text, object_hook=bigraph_json_hook)
     elif path.suffix in (".pbg", ".json"):
-        document = json.loads(path.read_text())
+        document = json.loads(path.read_text(), object_hook=bigraph_json_hook)
     else:
         raise ValueError(f"expected an .omex or a .pbg, not {path.name}")
     return document if "state" in document else {"state": document}
