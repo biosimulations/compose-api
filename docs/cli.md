@@ -1286,7 +1286,9 @@ $ compose-api environments create [OPTIONS] NAME
 Make a version of the mash-up of exactly these entries (the mash-up is made if it does not exist): a branch's
 commit built from source, runnable by you and the other environment administrators until an administrator makes it
 the default (`environments default`), whatever the entries' flags; it never becomes the default itself. Needs the
-environment administrator role: it is built from unreviewed code, as root, in the privileged build pod.
+environment administrator role (built from unreviewed code, as root, in the privileged build pod), or, on a service
+with a builder repository, the builder role: then any entry moves to a commit on a branch of its own repository, and
+the version is built on GitHub's runners and is never the default. With --check, nothing is made.
 
 **Usage**:
 
@@ -1299,6 +1301,7 @@ $ compose-api environments mash-up [OPTIONS]
 * `--entry TEXT`: An entry at another commit, as its `updates` flag allows: id=&lt;branch&gt;:&lt;commit&gt; for `branches`, a full commit on that branch of its own repository (repeatable, at least one).
 * `--with TEXT`: Another entry of the mash-up, at the manifest's commit (repeatable).
 * `--note TEXT`: Why this version exists.
+* `--check`: Only ask whether the version would be made (and where it would be built), making nothing: before the commits are pushed.
 * `--json`: Print JSON (the same as --output json).
 * `--help`: Show this message and exit.
 

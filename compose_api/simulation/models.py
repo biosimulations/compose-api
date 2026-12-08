@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel as _BaseModel
 from pydantic import ConfigDict, Field
@@ -369,6 +369,17 @@ class NewMashUpVersion(BaseModel):
         description="More entries of the mash-up, at the manifest's commits",
     )
     note: str | None = None
+
+
+class MashUpVersionCheck(BaseModel):
+    """What `POST /registry/mash-ups/versions` would do with the same request, as far as it can be told before its
+    commits are pushed: it would be accepted, as a version of this mash-up, built here or on GitHub's runners."""
+
+    environment: str = Field(description="The mash-up the version would be of (made with it, if new)")
+    built_on: Literal["here", "github"] = Field(
+        description="here: an administrator's version, built in this cluster; github: a builder version, built on"
+        " GitHub's runners (docs/plan-builder-versions.md)"
+    )
 
 
 class ComplianceCase(BaseModel):

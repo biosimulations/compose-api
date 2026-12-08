@@ -634,6 +634,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/registry/mash-ups/versions/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Whether POST /registry/mash-ups/versions would make this version, asked before its commits are pushed
+         * @description The same request as `POST /registry/mash-ups/versions`, checked as it is, by the same rules, with the same
+         *     answers (401, 403, 422, 429, in the same words), but nothing is made and GitHub is not asked: so a client may ask
+         *     before it pushes the commits it names. Only GitHub's answer is left to the request itself: that each commit is
+         *     on its branch of the entry's own repository (a commit that is not yet pushed is not).
+         */
+        post: operations["check-mash-up-version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/registry/environments/{name}/versions/{number}/inspect": {
         parameters: {
             query?: never;
@@ -2262,6 +2285,24 @@ export interface components {
              * @description the suite run it was first seen in
              */
             seen_run?: number | null;
+        };
+        /**
+         * MashUpVersionCheck
+         * @description What `POST /registry/mash-ups/versions` would do with the same request, as far as it can be told before its
+         *     commits are pushed: it would be accepted, as a version of this mash-up, built here or on GitHub's runners.
+         */
+        MashUpVersionCheck: {
+            /**
+             * Environment
+             * @description The mash-up the version would be of (made with it, if new)
+             */
+            environment: string;
+            /**
+             * Built On
+             * @description here: an administrator's version, built in this cluster; github: a builder version, built on GitHub's runners (docs/plan-builder-versions.md)
+             * @enum {string}
+             */
+            built_on: "here" | "github";
         };
         /**
          * NewEnvironmentVersion
@@ -4819,6 +4860,75 @@ export interface operations {
                 };
             };
             /** @description Its private repositories cannot be read now; nothing was recorded */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+        };
+    };
+    "check-mash-up-version": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewMashUpVersion"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MashUpVersionCheck"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not an environment administrator, nor (on a service with a builder repository) a builder; or neither is configured */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description The entries cannot be composed, or a commit is not one its entry may move to */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnprocessableError"];
+                };
+            };
+            /** @description A builder version: too many of the caller's versions are resolving or building */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Its private repositories could not be read by this deployment, whatever GitHub answers */
             503: {
                 headers: {
                     [name: string]: unknown;

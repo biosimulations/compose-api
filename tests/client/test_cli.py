@@ -835,3 +835,29 @@ def test_environments_mash_up_sends_the_entries_to_move_and_the_ones_that_join(m
     assert invoke("environments", "mash-up", "--entry", f"pbsim-common=:{commit}").exit_code != 0  # no branch
     assert invoke("environments", "mash-up", "--entry", "pbsim-common=feat/x:").exit_code != 0  # no commit
     assert len(seen) == 2  # none of the bad forms reached the service
+
+
+def test_environments_mash_up_check_asks_with_the_same_request_and_makes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`--check` sends the request `mash-up` would send to the check route (docs/plan-builder-versions.md, "Asking
+    first") and prints its answer: before the commit is pushed, whether it would be made and where it would be built."""
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"environment": "mash-05956395cf", "built_on": "github"})
+
+    monkeypatch.setattr(
+        cli_module, "make_session", lambda s: ComposeSession(s.url, transport=httpx.MockTransport(answer))
+    )
+    commit = "a" * 40
+    r = invoke("environments", "mash-up", "--entry", f"pbsim-common=feat/x:{commit}", "--with", "libvcell", "--check")
+    assert r.exit_code == 0, r.output
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/registry/mash-ups/versions/check")
+    assert json.loads(request.content) == {
+        "entries": {"pbsim-common": {"branch": "feat/x", "commit": commit}},
+        "with": ["libvcell"],
+    }
+    assert "github" in r.output and "mash-05956395cf" in r.output

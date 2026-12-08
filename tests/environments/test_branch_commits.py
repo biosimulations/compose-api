@@ -500,7 +500,8 @@ async def test_a_private_entrys_commit_is_asked_of_github_with_the_services_toke
         return "the-apps-token"
 
     monkeypatch.setattr(source_credentials, "token_for", token_for)
-    created = await post(MASH_UPS, _body(), ADMIN_WITH_THE_ROLE)
+    with override_settings(github_app_id="12345"):  # a deployment that reads private entries has its App
+        created = await post(MASH_UPS, _body(), ADMIN_WITH_THE_ROLE)
     assert created.status_code == 201, created.text
     assert [r.headers.get("authorization") for r in github] == ["Bearer the-apps-token"] * 2  # branch, compare
     # the token is asked for the entry's own repository, and for no other

@@ -2655,6 +2655,88 @@
         }
       }
     },
+    "/registry/mash-ups/versions/check": {
+      "post": {
+        "tags": [
+          "Registry"
+        ],
+        "summary": "Whether POST /registry/mash-ups/versions would make this version, asked before its commits are pushed",
+        "description": "The same request as `POST /registry/mash-ups/versions`, checked as it is, by the same rules, with the same\nanswers (401, 403, 422, 429, in the same words), but nothing is made and GitHub is not asked: so a client may ask\nbefore it pushes the commits it names. Only GitHub's answer is left to the request itself: that each commit is\non its branch of the entry's own repository (a commit that is not yet pushed is not).",
+        "operationId": "check-mash-up-version",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewMashUpVersion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MashUpVersionCheck"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an environment administrator, nor (on a service with a builder repository) a builder; or neither is configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The entries cannot be composed, or a commit is not one its entry may move to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnprocessableError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A builder version: too many of the caller's versions are resolving or building",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Its private repositories could not be read by this deployment, whatever GitHub answers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/registry/environments/{name}/versions/{number}/inspect": {
       "post": {
         "tags": [
@@ -8071,6 +8153,31 @@
         ],
         "title": "KnownProblemMark",
         "description": "A known problem to record: the source and solver (none for the whole source), and why."
+      },
+      "MashUpVersionCheck": {
+        "properties": {
+          "environment": {
+            "type": "string",
+            "title": "Environment",
+            "description": "The mash-up the version would be of (made with it, if new)"
+          },
+          "built_on": {
+            "type": "string",
+            "enum": [
+              "here",
+              "github"
+            ],
+            "title": "Built On",
+            "description": "here: an administrator's version, built in this cluster; github: a builder version, built on GitHub's runners (docs/plan-builder-versions.md)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "environment",
+          "built_on"
+        ],
+        "title": "MashUpVersionCheck",
+        "description": "What `POST /registry/mash-ups/versions` would do with the same request, as far as it can be told before its\ncommits are pushed: it would be accepted, as a version of this mash-up, built here or on GitHub's runners."
       },
       "NewEnvironmentVersion": {
         "properties": {

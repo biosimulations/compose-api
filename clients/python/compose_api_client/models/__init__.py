@@ -84,6 +84,8 @@ from .known_problem_clear import KnownProblemClear
 from .known_problem_edit import KnownProblemEdit
 from .known_problem_mark import KnownProblemMark
 from .list_simulations_status_type_0 import ListSimulationsStatusType0
+from .mash_up_version_check import MashUpVersionCheck
+from .mash_up_version_check_built_on import MashUpVersionCheckBuiltOn
 from .new_environment_version import NewEnvironmentVersion
 from .new_environment_version_entries import NewEnvironmentVersionEntries
 from .new_mash_up_version import NewMashUpVersion
@@ -239,6 +241,8 @@ __all__ = (
     "KnownProblemEdit",
     "KnownProblemMark",
     "ListSimulationsStatusType0",
+    "MashUpVersionCheck",
+    "MashUpVersionCheckBuiltOn",
     "NewEnvironmentVersion",
     "NewEnvironmentVersionEntries",
     "NewMashUpVersion",

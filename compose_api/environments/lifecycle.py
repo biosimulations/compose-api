@@ -305,19 +305,38 @@ async def mash_up_version(
     A ``builder`` version (docs/plan-builder-versions.md) is the builder workflow's to lock and build on GitHub instead
     (``builder.start``): its moves need no flag, but a branch (B2); it holds a slot of its maker's
     ``user_versions_building_max`` (`TooManyBuildingError`) and none of this cluster's (``_builds_under_way``)."""
-    entries = set(request.entries) | set(request.with_entries)
-    problems = composable(entries, usable(load_manifest(), roles))
-    if problems:
-        raise environment_service.VersionRequestError("; ".join(problems))
+    spec, version_request = _mash_up_request(request, roles)
     return await environment_service.create_composed(
         database_service,
-        _mash_up_spec(mash_up_name(entries), entries),
-        NewEnvironmentVersion(entries=request.entries, note=request.note),
+        spec,
+        version_request,
         created_by,
         bundled=False,
         restrict_to_maker=True,
         builder=builder,
         building_cap=get_settings().user_versions_building_max if builder else None,
+    )
+
+
+def check_mash_up_version(request: NewMashUpVersion, roles: frozenset[str], *, builder: bool = False) -> str:
+    """The name of the mash-up `mash_up_version` would make a version of, once ``request`` has passed every check it
+    makes that asks no one: what a client may ask before its commit is pushed. Nothing is made. Only GitHub's answer
+    (that each commit is on its branch of the entry's own repository) and the caller's count of versions being built
+    are left to the request itself. `environment_service.VersionRequestError` says why it would be refused."""
+    spec, version_request = _mash_up_request(request, roles)
+    environment_service.check_composed(spec, version_request, bundled=False, builder=builder)
+    return spec.name
+
+
+def _mash_up_request(request: NewMashUpVersion, roles: frozenset[str]) -> tuple[EnvironmentSpec, NewEnvironmentVersion]:
+    """The mash-up ``request`` names and the version it asks for, once its entries, those ``roles`` may use, can be
+    composed."""
+    entries = set(request.entries) | set(request.with_entries)
+    problems = composable(entries, usable(load_manifest(), roles))
+    if problems:
+        raise environment_service.VersionRequestError("; ".join(problems))
+    return _mash_up_spec(mash_up_name(entries), entries), NewEnvironmentVersion(
+        entries=request.entries, note=request.note
     )
 
 

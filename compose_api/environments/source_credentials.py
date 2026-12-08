@@ -64,7 +64,7 @@ async def token_for(sources: Iterable[PrivateSource], min_lifetime: int = MIN_LI
     """An installation token that reads ``sources`` and nothing else, minted by the GitHub App (or one minted for the
     same repositories that still has ``min_lifetime`` seconds to live). `SourceCredentialsError` when this deployment
     has no App, the repositories span organizations, or GitHub refuses."""
-    repositories = sorted({source.repository for source in sources})
+    repositories = readable(sources)
     key = tuple(f"{owner}/{name}" for owner, name in repositories)
     cached = _tokens.get(key)
     if cached is not None and cached[1] - time.time() > min_lifetime:
@@ -74,18 +74,26 @@ async def token_for(sources: Iterable[PrivateSource], min_lifetime: int = MIN_LI
     return token
 
 
-async def _mint(repositories: list[tuple[str, str]]) -> tuple[str, float]:
+def readable(sources: Iterable[PrivateSource]) -> list[tuple[str, str]]:
+    """The repositories of ``sources``, as (organization, name), once this deployment could ask its GitHub App for a
+    token that reads them: each is on github.com, all are of one organization, and the deployment has an App. Asks no
+    one (GitHub's own answer is `token_for`'s). `SourceCredentialsError` says why not."""
+    repositories = sorted({source.repository for source in sources})
     owners = {owner for owner, _ in repositories}
     if len(owners) != 1:
         raise SourceCredentialsError(f"private repositories come from one organization at a time, not {sorted(owners)}")
-    settings = get_settings()
-    if not settings.github_app_id:
+    if not get_settings().github_app_id:
         raise SourceCredentialsError("this deployment has no GitHub App (GITHUB_APP_ID) to read private repositories")
+    return repositories
+
+
+async def _mint(repositories: list[tuple[str, str]]) -> tuple[str, float]:
+    settings = get_settings()
     app = GitHubApp(settings.github_app_id, settings.github_app_key_file)
     names = [name for _, name in repositories]
     try:
         return await app.installation_token(
-            owners.pop(), names, {"contents": "read"}, access="read access", transport=transport
+            repositories[0][0], names, {"contents": "read"}, access="read access", transport=transport
         )
     except GitHubAppError as e:
         raise SourceCredentialsError(str(e)) from e

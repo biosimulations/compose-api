@@ -52,6 +52,12 @@ Secret (`kustomize/scripts/sealed_secret_github_app.sh --name builder-app` seals
 | B7 | **Its compliance cases run and are shown, read as the version is seen; they do not refuse the creator's runs.** The service starts them with no owner; while the version is restricted, such a run is read only by those who may see the version, its creator and environment administrators (`authorization.can_read` and `readable_clause`, from the version's `restricted_to` as it stands when the run is read): an `admin_role` holder who is not an environment administrator does not read them, the creator cannot change their visibility, they are not in the creator's `mine=true` listing, and those who may read them may cancel them. Not built yet: today a version whose cases failed refuses its entry, and one whose cases are still running keeps the manifest's level (`registry/validation.py` `_registry_reason`, from `environments/admission.py`'s standing); for a builder version the creator's runs are to be admitted, a change to that check, whose standing today knows nothing of who runs | the creator is testing their own change, and the verdicts are theirs to read, not a gate (B6) |
 | B8 | **Caps:** a per-builder cap on versions building at once (draft #611's `user_versions_building_max`, counted while a version is `resolving`, its run on GitHub, and `building`, its pull; its creator retires it only once it is ready or failed), a global cap on dispatched builds, and retirement of a builder's unused versions and their images after a period an administrator sets (the last two not built yet) | GitHub minutes, package storage and HPC scratch are shared |
 
+**Asking first.** `POST /registry/mash-ups/versions/check` takes the same request and answers as
+`POST /registry/mash-ups/versions` would (401, 403, 422, 429, in the same words; 200 with where it would be built),
+making nothing and asking GitHub nothing. A client asks it before it commits or pushes, so a person learns first whether
+this service will build their commit, and why not. Only GitHub's answer, that each commit is on its branch of the
+entry's own repository, waits for the request itself.
+
 ## Where a builder's code runs, and why
 
 This table answers the question a reviewer asks first, and step 5's user page repeats it.

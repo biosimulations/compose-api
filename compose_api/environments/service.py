@@ -13,7 +13,7 @@ from compose_api.db.services.environments_db import VersionSource
 from compose_api.environments import builder, pixi, source_credentials, uv_export
 from compose_api.registry import upstream
 from compose_api.registry.access import entry_roles
-from compose_api.registry.environments import EnvironmentSpec, load_environments, spec_problems
+from compose_api.registry.environments import Composition, EnvironmentSpec, load_environments, spec_problems
 from compose_api.registry.manifest import Manifest, load_manifest
 from compose_api.simulation import builds
 from compose_api.simulation.models import (
@@ -141,15 +141,12 @@ def _checked_moves(
     return asked
 
 
-async def _moved(
-    environment: EnvironmentSpec, manifest: Manifest, requested: dict[str, str | BranchCommit], *, builder: bool = False
-) -> tuple[Manifest, dict[str, dict[str, Any]]]:
+async def _moved(manifest: Manifest, asked: list[_Move]) -> tuple[Manifest, dict[str, dict[str, Any]]]:
     """The manifest with the requested entries at their new commits, and what moved (docs/plan-entry-updates.md,
     E2, E3): only to a commit GitHub says the entry's flag allows. A commit equal to the manifest's moves nothing. A
-    move to a commit on a branch (`updates: branches`) is recorded with the branch's name, `branch: <name>`. Every
-    request is checked first (:func:`_checked_moves`), so that one refused on its face is refused before any
+    move to a commit on a branch (`updates: branches`) is recorded with the branch's name, `branch: <name>`. ``asked``
+    are the moves :func:`check_composed` checked on their face, so that one refused on its face is refused before any
     credential is minted or GitHub is asked, for it or any other."""
-    asked = _checked_moves(environment, manifest, requested, builder=builder)
     moved: dict[str, dict[str, Any]] = {}
     for move in asked:
         client = None
@@ -182,21 +179,67 @@ def _no_private_entry(entry_ids: Iterable[str], manifest: Manifest) -> None:
         )
 
 
-def _builder_record(recorded: dict[str, Any], moved: dict[str, dict[str, Any]]) -> None:
-    """A builder version moves at least one entry, and is recorded with an empty `builder`: its run is recorded when it
-    is dispatched (`builder.dispatch`), and until then its deadline holds (`builder.watch_runs`) and it holds none of
-    this cluster's slots (`lifecycle._builds_under_way`)."""
+def _private_sources_readable(environment: EnvironmentSpec, manifest: Manifest) -> None:
+    """Whether this deployment could ask for a token that reads the environment's private repositories, asking no one
+    (`source_credentials.readable`): every one its version installs is fetched with it, wherever its commit moves.
+    `source_credentials.SourceCredentialsError` says why not; GitHub's own answer is the request's."""
+    wanted = set(environment.entries)
+    sources = [
+        source_credentials.PrivateSource(url=entry.install.git, commit=entry.install.commit or "")
+        for entry in manifest.entries
+        if entry.id in wanted and entry.access_role is not None and entry.install is not None and entry.install.git
+    ]
+    if sources:
+        source_credentials.readable(sources)
+
+
+def _moves_one(moved: list[str]) -> None:
+    """A builder version moves at least one entry: the manifest's own commits are the shared version's."""
     if not moved:
         raise VersionRequestError(
             "no entry moves off the manifest's commit: a version of the shared commits is the shared version's to run"
         )
-    recorded["builder"] = {}
 
 
 def is_composed(environment: EnvironmentSpec) -> bool:
     """Whether the environment is composed from registry entries (docs/plan-environment-composition.md): its versions
     are pixi locks, resolved in the background, run by compose-api's runner."""
     return bool(environment.entries)
+
+
+class CheckedRequest(NamedTuple):
+    """A composed version's request, checked on its face (:func:`check_composed`)."""
+
+    composition: Composition
+    manifest: Manifest
+    moves: list[_Move]
+
+
+def check_composed(
+    environment: EnvironmentSpec, request: NewEnvironmentVersion, *, bundled: bool = True, builder: bool = False
+) -> CheckedRequest:
+    """Every check of a request for a composed version that asks no one (neither GitHub nor a credential): what
+    :func:`create_composed` checks first, and all a client may ask before its commit is pushed. `VersionRequestError`
+    says why it would be refused. A ``builder`` version's (docs/plan-builder-versions.md, B2) entries are public, and it
+    moves at least one: a builder gives full commits, so a move is known before GitHub is asked."""
+    if request.image is not None:
+        raise VersionRequestError(
+            f"{environment.name} is composed from its registry entries: give a date, not an image"
+        )
+    composition = load_environments().composition
+    if composition is None:
+        raise VersionRequestError("this service has no composition settings (environments.yaml, `composition`)")
+    manifest = load_manifest()
+    problems = spec_problems(environment, manifest, bundled=bundled)
+    if problems:
+        raise VersionRequestError("; ".join(problems))
+    if builder:  # every entry it composes (`pixi.ComposedSpec.of`), before any credential is minted to ask GitHub
+        _no_private_entry(environment.entries, manifest)
+    moves = _checked_moves(environment, manifest, request.entries, builder=builder)
+    if builder:
+        _moves_one([move.entry_id for move in moves if move.ref != move.pinned])
+    _private_sources_readable(environment, manifest)
+    return CheckedRequest(composition, manifest, moves)
 
 
 async def create_composed(
@@ -223,20 +266,8 @@ async def create_composed(
     it moves at least one entry, each to a commit on a branch (B2, whatever the entry's flag), so it is restricted to
     its maker; no entry is private (step 3: the builder repository's logs and package are public); and it is recorded
     with an empty `builder` (its run is recorded when it is dispatched), counted in its maker's ``building_cap``."""
-    if request.image is not None:
-        raise VersionRequestError(
-            f"{environment.name} is composed from its registry entries: give a date, not an image"
-        )
-    composition = load_environments().composition
-    if composition is None:
-        raise VersionRequestError("this service has no composition settings (environments.yaml, `composition`)")
-    manifest = load_manifest()
-    problems = spec_problems(environment, manifest, bundled=bundled)
-    if problems:
-        raise VersionRequestError("; ".join(problems))
-    if builder:  # every entry it composes (`pixi.ComposedSpec.of`), before any credential is minted to ask GitHub
-        _no_private_entry(environment.entries, manifest)
-    manifest, moved = await _moved(environment, manifest, request.entries, builder=builder)
+    composition, manifest, moves = check_composed(environment, request, bundled=bundled, builder=builder)
+    manifest, moved = await _moved(manifest, moves)
     restricted = restrict_to_maker or any("branch" in m for m in moved.values())
     if restricted and created_by is None:
         raise VersionRequestError("a version that only its maker and the administrators run needs a maker: sign in")
@@ -252,8 +283,8 @@ async def create_composed(
         "runner": pixi.runner_source(),  # what it is built and rebuilt with, whatever compose-api's runner becomes
     }
     roles = entry_roles([entry.id for entry in spec.entries], manifest)
-    if builder:
-        _builder_record(recorded, moved)
+    if builder:  # its run is recorded when it is dispatched (`builder.dispatch`); until then its deadline holds
+        recorded["builder"] = {}  # (`builder.watch_runs`), and it holds none of this cluster's slots
     if roles:  # a private repository's version keeps its roles, whatever the manifest says later (registry/access.py)
         recorded["access_roles"] = sorted(roles)
     sources = source_credentials.private_sources(recorded["entries"])

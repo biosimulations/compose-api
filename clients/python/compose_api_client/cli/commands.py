@@ -895,7 +895,7 @@ def environments_create(
 
 
 @environments_app.command("mash-up")
-@claims("environments mash-up", "create-mash-up-version")
+@claims("environments mash-up", "create-mash-up-version", "check-mash-up-version")
 @handled
 def environments_mash_up(
     ctx: typer.Context,
@@ -912,17 +912,30 @@ def environments_mash_up(
         typer.Option("--with", help="Another entry of the mash-up, at the manifest's commit (repeatable)."),
     ] = None,
     note: Annotated[str | None, typer.Option(help="Why this version exists.")] = None,
+    check: Annotated[
+        bool,
+        typer.Option(
+            "--check",
+            help="Only ask whether the version would be made (and where it would be built), making nothing: before the"
+            " commits are pushed.",
+        ),
+    ] = False,
 ) -> None:
     """Make a version of the mash-up of exactly these entries (the mash-up is made if it does not exist): a branch's
     commit built from source, runnable by you and the other environment administrators until an administrator makes it
     the default (`environments default`), whatever the entries' flags; it never becomes the default itself. Needs the
-    environment administrator role: it is built from unreviewed code, as root, in the privileged build pod."""
+    environment administrator role (built from unreviewed code, as root, in the privileged build pod), or, on a service
+    with a builder repository, the builder role: then any entry moves to a commit on a branch of its own repository, and
+    the version is built on GitHub's runners and is never the default. With --check, nothing is made."""
     moves = _entry_moves(entry or [])
     if not moves:
         raise UsageError("give at least one --entry id=<branch>:<commit>")
     settings = _settings(ctx)
     with make_session(settings) as s:
-        emit(settings.output, s.create_mash_up_version(moves, with_entries=with_entry or [], note=note))
+        if check:
+            emit(settings.output, s.check_mash_up_version(moves, with_entries=with_entry or [], note=note))
+        else:
+            emit(settings.output, s.create_mash_up_version(moves, with_entries=with_entry or [], note=note))
 
 
 def _entry_moves(given: list[str]) -> dict[str, str | dict[str, str]]:

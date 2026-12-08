@@ -74,6 +74,7 @@ from compose_api.simulation.models import (
     EnvironmentVersion,
     EnvironmentVersionDetail,
     EnvironmentVersions,
+    MashUpVersionCheck,
     NewEnvironmentVersion,
     NewMashUpVersion,
     SimulatorDetail,
@@ -700,12 +701,7 @@ async def create_mash_up_version(
     at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and administrators),
     is never made the default, and counts in its creator's versions being built (429 over the limit). It is
     `resolving` while its run builds it, then `building` while its image is pulled, then `ready`."""
-    builds_on_github = not is_environment_admin(caller)
-    if builds_on_github:  # before GitHub is asked; counted again, under a lock, as the version is made
-        building = await get_required_database_service().get_environments_db().building_for(caller.subject)
-        cap = get_settings().user_versions_building_max
-        if building >= cap:
-            raise _too_many(TooManyBuildingError(building, cap))
+    builds_on_github = await _builds_on_github_within_cap(caller)
     try:
         version = await lifecycle.mash_up_version(
             get_required_database_service(), request, caller.subject, roles_of(caller), builder=builds_on_github
@@ -725,6 +721,54 @@ async def create_mash_up_version(
     background_tasks.add_task(lifecycle.resolve_and_build, version)
     logger.info(f"{version.label} created by {caller.subject}, resolving")
     return version
+
+
+@config.router.post(
+    path="/mash-ups/versions/check",
+    response_model=MashUpVersionCheck,
+    operation_id="check-mash-up-version",
+    tags=["Registry"],
+    summary="Whether POST /registry/mash-ups/versions would make this version, asked before its commits are pushed",
+    responses={
+        401: error("Not signed in"),
+        403: error(
+            "Not an environment administrator, nor (on a service with a builder repository) a builder; or neither is"
+            " configured"
+        ),
+        422: error("The entries cannot be composed, or a commit is not one its entry may move to", UnprocessableError),
+        429: error("A builder version: too many of the caller's versions are resolving or building"),
+        503: error("Its private repositories could not be read by this deployment, whatever GitHub answers"),
+    },
+)
+async def check_mash_up_version(
+    request: NewMashUpVersion,
+    caller: Annotated[Caller, Depends(_may_make_mash_up_versions)],
+) -> MashUpVersionCheck:
+    """The same request as `POST /registry/mash-ups/versions`, checked as it is, by the same rules, with the same
+    answers (401, 403, 422, 429, in the same words), but nothing is made and GitHub is not asked: so a client may ask
+    before it pushes the commits it names. Only GitHub's answer is left to the request itself: that each commit is
+    on its branch of the entry's own repository (a commit that is not yet pushed is not)."""
+    builds_on_github = await _builds_on_github_within_cap(caller)
+    try:
+        name = lifecycle.check_mash_up_version(request, roles_of(caller), builder=builds_on_github)
+    except VersionRequestError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except SourceCredentialsError as e:
+        raise HTTPException(status_code=503, detail=f"its private repositories cannot be read now: {e}") from e
+    return MashUpVersionCheck(environment=name, built_on="github" if builds_on_github else "here")
+
+
+async def _builds_on_github_within_cap(caller: Caller) -> bool:
+    """Whether the caller's mash-up version is a builder version, built on GitHub (not an administrator's); if so, a
+    429 when they already have as many versions resolving or building as they may (before GitHub is asked; counted
+    again, under a lock, as the version is made)."""
+    if is_environment_admin(caller):
+        return False
+    building = await get_required_database_service().get_environments_db().building_for(caller.subject)
+    cap = get_settings().user_versions_building_max
+    if building >= cap:
+        raise _too_many(TooManyBuildingError(building, cap))
+    return True
 
 
 @config.router.post(
