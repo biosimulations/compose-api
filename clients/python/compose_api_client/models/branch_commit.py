@@ -11,8 +11,9 @@ T = TypeVar("T", bound="BranchCommit")
 @_attrs_define
 class BranchCommit:
     """A full commit on a branch of an entry's own repository: that branch's head or behind it, checked with GitHub
-    (a fork's commit is refused, though GitHub serves it as the repository's own). Only for an entry flagged `updates:
-    branches`.
+    (a fork's commit is refused, though GitHub serves it as the repository's own). In an administrator's version, only
+    for an entry flagged `updates: branches`; in a builder's, for any public entry installed from git
+    (docs/plan-builder-versions.md, B2).
 
         Attributes:
             branch (str): The branch's name in the entry's repository, as git names it (never owner:branch)

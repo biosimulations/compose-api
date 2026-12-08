@@ -5,7 +5,9 @@ document's #614); not deployed, and not proven against a real builder repository
 Alex on 2026-12-03 so that vivarium-workbench's "Commit and build" then "Run remotely" works for every workspace this
 service lists, not only the ones that ship their own image. It amends [strategy.md](strategy.md) decision 3 and
 [goals.md](goals.md) G6. Deploying is a release, as usual. Nothing is on until a deployment names the builder role and
-its builder repository.
+its builder repository: the production config lists the settings a deployment sets, empty, and says how to turn them on
+(`kustomize/config/compose-api-rke/api.env`), and the API mounts the builder App's key from an optional `builder-app`
+Secret (`kustomize/scripts/sealed_secret_github_app.sh --name builder-app` seals it).
 
 | Step | What | State |
 |---|---|---|
@@ -107,6 +109,10 @@ given read access to it; GitHub's organization owners can read it anyway, as the
 service serves each build's log only to holders of the entry's access role, administrators included only if they hold
 it ([plan-private-repo-usage](plan-private-repo-usage.md) decision 1, and its Design B). Administrators' in-cluster builds of
 private entries (the clone Secret) do not change.
+
+**Until step 3, a stopgap:** an administrator makes a version of a private entry at a commit on a branch of the
+entry's own repository, built in-cluster as any administrator's version is, for an entry the manifest flags `updates:
+branches`. It is manual (an administrator, each commit) and goes away once step 3 ships.
 
 ## Relation to other plans
 
