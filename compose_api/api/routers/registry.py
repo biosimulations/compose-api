@@ -32,7 +32,7 @@ from compose_api.dependencies import (
 from compose_api.environments import compliance_runs, lifecycle, pixi
 from compose_api.environments import service as environment_service
 from compose_api.environments.contents import record_contents
-from compose_api.environments.manifests import annotated, interfaces_of, manifests_of
+from compose_api.environments.manifests import annotated, environment_pins, interfaces_of, manifests_of
 from compose_api.environments.packages import package_changes
 from compose_api.environments.service import VersionRequestError
 from compose_api.environments.source_credentials import SourceCredentialsError
@@ -124,7 +124,7 @@ async def get_environment_manifest(
     etag = '"' + hashlib.sha256(json.dumps(interfaces, sort_keys=True).encode()).hexdigest()[:32] + '"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
-    manifest = annotated(interfaces)
+    manifest = annotated(interfaces, pins=environment_pins(name))
     response.headers["ETag"] = etag
     response.headers["Cache-Control"] = "no-cache"
     return manifest

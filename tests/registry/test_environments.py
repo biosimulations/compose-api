@@ -195,7 +195,10 @@ async def test_routes_list_environments_and_serve_manifests(client: httpx.AsyncC
     assert body["schema_version"] == INTERFACES_VERSION
     first = body["components"][0]
     assert first["config_schema"] == {"dt": {"_type": "float", "_default": 0.01}}
-    assert first["registry_entry"] == {"id": "viva-pde-particle", "level": "tested"}
+    pde = next(e for e in load_manifest().entries if e.id == "viva-pde-particle")
+    assert pde.install is not None
+    pde_commit = pde.install.commit
+    assert first["registry_entry"] == {"id": "viva-pde-particle", "level": "tested", "commit": pde_commit}
     etag = response.headers["etag"]
     again = await client.get("/registry/environments/viva-pde-particle/manifest", headers={"If-None-Match": etag})
     assert again.status_code == 304

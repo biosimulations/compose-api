@@ -1,6 +1,6 @@
 # Environment-scoped pins
 
-Status: design, for review. Nothing here is implemented.
+Status: implemented on feat/env-scoped-pins (12-08): pins on named shared environments, served commits, validation. Mash-up pins dropped (decided 12-08). Pending adversarial review, commit, PR and the 0.7.127 release.
 
 ## Problem
 
@@ -23,15 +23,14 @@ A pin belongs to the environment, not to the entry alone.
 1. **Entry default.** A manifest entry keeps `install.commit` as its default pin. Nothing about existing entries changes.
 2. **Environment override.** An environment in `environments.yaml` may carry `pins: {<entry id>: <commit>}`. At
    composition, the effective commit for that entry in that environment is the override if present, else the entry's
-   default. The override must be a commit of the entry's own source repository, checked when the environment is
-   composed.
+   default. The override must be a commit of the entry's own source repository, checked at lock time, not at declaration: a commit the lock
+   cannot fetch fails the version with "its entries do not resolve together". Declaration checks the form only.
 3. **Resolution unchanged.** Module-to-entry resolution (`manifest.py`, `entry_for_module`) is unchanged: one entry per
    module per environment. Overrides change which commit is installed, not which entry owns a module.
 4. **Distinct installs unchanged.** The check at `environments.py:101` still applies: two entries may not install the
    same distribution in one environment. An override is an entry's pin, not a second entry.
-5. **Identity.** A mash-up's name (D7.6) hashes its sorted entry ids and their effective commits. Same entries with
-   different pins are different environments, and the name shows it. A named environment records its effective pins
-   the same way.
+5. **Identity.** A named environment records its effective pins with its spec. Mash-ups take no pins (decided 12-08):
+   a mash-up is built from the default entries, and a mash-up's name (D7.6) is unchanged.
 6. **Evidence per environment.** Compliance cases run against the environment's effective commits. A pinned
    environment is checked on its own versions; nothing passes across environments.
 7. **Served.** `GET /registry/environments` and the manifest for an environment show the effective commit per entry, so
@@ -51,16 +50,19 @@ A pin belongs to the environment, not to the entry alone.
 
 ## Work, in order
 
-1. Schema: `pins` on environment specs in `environments.yaml`; validation of the commit against the source repo.
-2. Composition: apply overrides when an environment is built; record effective commits on the environment and version.
-3. Mash naming: include effective commits in the D7.6 hash; tests that the same entries with different pins get
-   different names, and that the existing `mash-f3ae3f0e91` name does not change.
-4. Serving: effective commits in the environment and manifest responses.
-5. Tests: override applied; override refused for a commit not in the source repo; name differs with pins; name
-   unchanged without pins; the distinct-install check still refuses two entries installing one distribution.
+1. Schema: `pins` on environment specs in `environments.yaml`; format validation (a full 40-character commit, on an entry
+   that installs from git, and listed by the environment). A commit that is not in the source repo is not checked at
+   declaration: the lock fails on it, and the version says so ("its entries do not resolve together").
+2. Composition: apply overrides when an environment is built, so the pixi TOML, the recorded entries and the evidence
+   check all carry the effective commit.
+3. Mash-ups: no pins (decided 12-08). The mash-up name is unchanged.
+4. Serving: effective commits in the environment responses (`EntryRef.commit`).
+5. Tests: override applied to the lock and not the manifest; no override leaves composition as it was; each refused
+   form (unlisted entry, non-git entry, short commit); the served commit is the pin.
 6. Docs: `docs/plan-environment-composition.md` gets a pointer to this plan.
 
 ## Review questions
 
-- Should an override be allowed only for `kind: shared` environments, or for mash-ups too?
-- Should the override's commit have to be on the source repo's main history, or any commit? (Current proposal: any commit.)
+- Resolved 12-08: overrides are for named shared environments only.
+- Open (not decided here): the override commit is any commit the lock can fetch; it is not required to be on the source
+  repo's main history.
