@@ -1,0 +1,46 @@
+# Every pod in the sandbox: nothing reaches it, and it reaches only DNS and the public internet (the package indexes
+# and git hosts a lock and an install fetch from). Never the cluster (its pods, services and API), the node, the
+# metadata address, or the campus: UConn Health's own block, 155.37.0.0/16 (UCHC-NET), holds the HPC submit nodes
+# and the shared filesystem's server on public addresses. The Job's `fence` container checks this before any
+# builder's code runs and fails the Job when it is not so (SANDBOX_FENCE_TARGETS).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-default-deny
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+
+---
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-dns-and-internet
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 155.37.0.0/16
