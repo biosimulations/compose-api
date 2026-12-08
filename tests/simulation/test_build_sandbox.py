@@ -471,15 +471,16 @@ def test_a_hostile_build_reaches_nothing_assemble_writes_and_copy_places_only_it
     build left read-only, then copy as the service user, given the sandbox's group as the pod's fsGroup gives it.
     Assemble takes only the regular lock and builds the image; copy places that image and that lock in the images
     folder, and nothing the layer holds lands there."""
-    # named volumes only: a bind mount of a host folder can hang Docker Desktop's `docker run` on macOS
-    volumes = {kind: f"sandbox-test-{tmp_path.name}-{kind}" for kind in ("work", "out", "images", "etc")}
+    # named volumes only, no host folder: a bind mount of one can hang Docker Desktop's `docker run` on macOS. The
+    # sandbox user's passwd entry, which the Job mounts from a ConfigMap, is in an image of the test's own instead.
+    volumes = {kind: f"sandbox-test-{tmp_path.name}-{kind}" for kind in ("work", "out", "images")}
     sandbox, service = f"{SANDBOX.run_as_uid}:{SANDBOX.run_as_gid}", "16997:10000"
-    passwd = f"root:x:0:0:root:/root:/bin/sh\nsandbox:x:{sandbox}::/scratch:/bin/sh\n"
-    group = f"root:x:0:\nsandbox:x:{SANDBOX.run_as_gid}:\n"
-    etc = [
-        "--mount", f"type=volume,src={volumes['etc']},dst=/etc/passwd,volume-subpath=passwd,readonly",
-        "--mount", f"type=volume,src={volumes['etc']},dst=/etc/group,volume-subpath=group,readonly",
-    ]  # fmt: skip
+    assembling = f"sandbox-test-assemble:{tmp_path.name.lower()}"
+    recipe = (
+        f"FROM {PIXI_IMAGE}\n"
+        f"RUN echo 'sandbox:x:{sandbox}::/scratch:/bin/sh' >> /etc/passwd"
+        f" && echo 'sandbox:x:{SANDBOX.run_as_gid}:' >> /etc/group\n"
+    )
 
     def restricted(user: str) -> list[str]:
         return [
@@ -495,19 +496,18 @@ def test_a_hostile_build_reaches_nothing_assemble_writes_and_copy_places_only_it
         # as the pod's fsGroup leaves its empty folders: the sandbox's group, setgid; the images folder its owner's
         owned = _docker(*["run", "--rm", "--platform", "linux/amd64", "--entrypoint", "sh"],
                         "-v", f"{volumes['work']}:/work", "-v", f"{volumes['out']}:/out",
-                        "-v", f"{volumes['images']}:/images", "-v", f"{volumes['etc']}:/etc-sandbox",
-                        "-e", f"PASSWD={passwd}", "-e", f"GROUP={group}", PIXI_IMAGE, "-c",
-                        f"chown {sandbox} /work /out && chmod 2775 /work /out && chown {service} /images && "
-                        'printf %s "$PASSWD" > /etc-sandbox/passwd && '
-                        'printf %s "$GROUP" > /etc-sandbox/group')  # fmt: skip
+                        "-v", f"{volumes['images']}:/images", PIXI_IMAGE, "-c",
+                        f"chown {sandbox} /work /out && chmod 2775 /work /out && chown {service} /images")  # fmt: skip
         assert owned.returncode == 0, owned.stderr
+        made = _docker("build", "--platform", "linux/amd64", "-t", assembling, "-", stdin=recipe)
+        assert made.returncode == 0, made.stderr[-2000:]
         built = _docker("run", *restricted(sandbox), "-v", f"{volumes['work']}:/work", PIXI_IMAGE, "-s", stdin=HOSTILE)
         assert built.returncode == 0, built.stderr
         assembled = _docker(
             "run", *restricted(sandbox), "-e", "RUNNER_B64=" + base64.b64encode(b"print(1)\n").decode(),
             "-v", f"{volumes['work']}:/work:ro", "-v", f"{volumes['out']}:/out",
             "--tmpfs", f"/scratch:exec,size=8g,uid={SANDBOX.run_as_uid},gid={SANDBOX.run_as_gid}",
-            *etc, PIXI_IMAGE, "-s",
+            assembling, "-s",
             stdin=build_sandbox.assemble_script(PIXI_IMAGE, variables, entrypoint),
         )  # fmt: skip
         assert assembled.returncode == 0, assembled.stderr[-4000:]
@@ -524,3 +524,4 @@ def test_a_hostile_build_reaches_nothing_assemble_writes_and_copy_places_only_it
     finally:
         for volume in volumes.values():
             _docker("volume", "rm", "-f", volume)
+        _docker("image", "rm", "-f", assembling)
