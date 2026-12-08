@@ -14,12 +14,15 @@ T = TypeVar("T", bound="MashUpVersionCheck")
 @_attrs_define
 class MashUpVersionCheck:
     """What `POST /registry/mash-ups/versions` would do with the same request, as far as it can be told before its
-    commits are pushed: it would be accepted, as a version of this mash-up, built here or on GitHub's runners.
+    commits are pushed: it would be accepted, as a version of this mash-up, built here, on GitHub's runners, or in
+    this cluster's sandbox.
 
         Attributes:
             environment (str): The mash-up the version would be of (made with it, if new)
             built_on (MashUpVersionCheckBuiltOn): here: an administrator's version, built in this cluster; github: a builder
-                version, built on GitHub's runners (docs/plan-builder-versions.md)
+                version, built on GitHub's runners; sandbox: a builder version with a private entry, built in this cluster's
+                sandbox, where the builder's code runs unprivileged, with no credential and no way into the cluster's network
+                (docs/plan-builder-versions.md)
     """
 
     environment: str
