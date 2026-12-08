@@ -116,6 +116,17 @@ service serves each build's log only to holders of the entry's access role, admi
 it ([plan-private-repo-usage](plan-private-repo-usage.md) decision 1, and its Design B). Administrators' in-cluster builds of
 private entries (the clone Secret) do not change.
 
+**Decided (open questions 7 and 9):**
+- **One private builder repository per access role** (v2ecoli's `repo-v2ecoli` first). What one holds (its packages,
+  Actions logs and artifacts) is then only that role's code, so access to one repository, granted or leaked, reaches no
+  other role's entries: the same boundary the access roles already draw. Each new private role adds a repository and
+  its App installation.
+- **The pull credential is short-lived and travels on standard input.** For each pull the service mints a token that can
+  only read packages, valid for about an hour, and sends it over the SSH connection's standard input into the pull
+  command's environment, never in its arguments or a file, so it shows in no process list or log, and a leaked one
+  expires. Before it is built: check that the container registry accepts such a token for a private package, and a
+  test shows the token in neither the command line nor any log.
+
 **Until step 3, a stopgap:** an administrator makes a version of a private entry at a commit on a branch of the
 entry's own repository, built in-cluster as any administrator's version is, for an entry the manifest flags `updates:
 branches`. It is manual (an administrator, each commit) and goes away once step 3 ships.
@@ -142,10 +153,12 @@ branches`. It is manual (an administrator, each commit) and goes away once step 
 5. Whether B7 is right, or compliance should refuse a builder's runs as it refuses others.
 6. The read-back: the workflow's claim (as above), or a first-hand one in the cluster, which runs the builder's code
    there.
-7. One private builder repository for every private entry, or one per access role.
+7. ~~One private builder repository for every private entry, or one per access role.~~ Decided: one per access role
+   ([Private entries](#private-entries-step-3)).
 8. Whether draft #611's user versions should stop being promotable too, for B6's reason.
-9. How step 3 hands the private package's pull credential to the HPC pull over SSH without it showing in a process
-   list or a log.
+9. ~~How step 3 hands the private package's pull credential to the HPC pull over SSH without it showing in a process
+   list or a log.~~ Decided: a short-lived, read-only token on the SSH connection's standard input
+   ([Private entries](#private-entries-step-3)).
 
 ## Verification
 
