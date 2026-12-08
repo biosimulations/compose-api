@@ -188,9 +188,9 @@ async def test_no_entry_of_a_builder_version_is_private(
     monkeypatch: pytest.MonkeyPatch,
     moved: bool,
 ) -> None:
-    """The builder repository's logs and package are public (step 3, a private one, is not built): a private entry is
-    refused before GitHub is asked about any commit, and before any credential of the service's is minted, though
-    the builder holds its role."""
+    """The builder repository's logs and package are public: on a service that builds none in its sandbox (the
+    default, PRIVATE_BUILDER_ROUTE=off), a private entry is refused before GitHub is asked about any commit, and before
+    any credential of the service's is minted, though the builder holds its role."""
     private = ENTRY if moved else OTHERS[0]  # the entry moved, or one of those it is composed with
 
     def changed(entry: RegistryEntry) -> RegistryEntry:
@@ -205,7 +205,7 @@ async def test_no_entry_of_a_builder_version_is_private(
     body = _body()
     holder = _Caller(subject=BUILDER.subject, roles=BUILDER.roles | {PRIVATE_ROLE})
     refused = await _post(api, body, holder)
-    assert refused.status_code == 422 and "private entry is not built yet" in refused.json()["detail"]
+    assert refused.status_code == 422 and "private entry is not built on this service" in refused.json()["detail"]
     assert github == []
     assert builder_github.dispatched == [] and builder_github.minted == []
     await _nothing_was_made(database_service)

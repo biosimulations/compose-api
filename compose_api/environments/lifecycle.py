@@ -123,9 +123,12 @@ async def resume_builder_pulls(database_service: DatabaseService) -> list[asynci
 
 async def watch_builder_versions(database_service: DatabaseService) -> None:
     """One pass over the builder versions not yet done, so none is left waiting: those a restart left `building` are
-    pulled again (`resume_builder_pulls`), and those awaiting a run that will not report fail (`builder.watch_runs`,
-    which asks GitHub). Each step is tried whatever the other did."""
-    for step in (resume_builder_pulls, builder.watch_runs):
+    pulled again (`resume_builder_pulls`), those awaiting a run that will not report fail (`builder.watch_runs`,
+    which asks GitHub), and those whose sandbox Job ended unfollowed are taken or failed (`sandbox.watch`). Each step
+    is tried whatever the others did."""
+    from compose_api.environments import sandbox
+
+    for step in (resume_builder_pulls, builder.watch_runs, sandbox.watch):
         try:
             await step(database_service)
         except Exception:
@@ -318,14 +321,17 @@ async def mash_up_version(
     )
 
 
-def check_mash_up_version(request: NewMashUpVersion, roles: frozenset[str], *, builder: bool = False) -> str:
-    """The name of the mash-up `mash_up_version` would make a version of, once ``request`` has passed every check it
-    makes that asks no one: what a client may ask before its commit is pushed. Nothing is made. Only GitHub's answer
-    (that each commit is on its branch of the entry's own repository) and the caller's count of versions being built
-    are left to the request itself. `environment_service.VersionRequestError` says why it would be refused."""
+def check_mash_up_version(
+    request: NewMashUpVersion, roles: frozenset[str], *, builder: bool = False
+) -> tuple[str, bool]:
+    """The name of the mash-up `mash_up_version` would make a version of, and whether a builder's is built in the
+    sandbox (`environment_service.check_composed`), once ``request`` has passed every check it makes that asks no
+    one: what a client may ask before its commit is pushed. Nothing is made. Only GitHub's answer (that each commit is
+    on its branch of the entry's own repository) and the caller's count of versions being built are left to the
+    request itself. `environment_service.VersionRequestError` says why it would be refused."""
     spec, version_request = _mash_up_request(request, roles)
-    environment_service.check_composed(spec, version_request, bundled=False, builder=builder)
-    return spec.name
+    checked = environment_service.check_composed(spec, version_request, bundled=False, builder=builder)
+    return spec.name, checked.in_sandbox
 
 
 def _mash_up_request(request: NewMashUpVersion, roles: frozenset[str]) -> tuple[EnvironmentSpec, NewEnvironmentVersion]:

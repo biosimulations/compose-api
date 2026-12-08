@@ -373,12 +373,15 @@ class NewMashUpVersion(BaseModel):
 
 class MashUpVersionCheck(BaseModel):
     """What `POST /registry/mash-ups/versions` would do with the same request, as far as it can be told before its
-    commits are pushed: it would be accepted, as a version of this mash-up, built here or on GitHub's runners."""
+    commits are pushed: it would be accepted, as a version of this mash-up, built here, on GitHub's runners, or in
+    this cluster's sandbox."""
 
     environment: str = Field(description="The mash-up the version would be of (made with it, if new)")
-    built_on: Literal["here", "github"] = Field(
+    built_on: Literal["here", "github", "sandbox"] = Field(
         description="here: an administrator's version, built in this cluster; github: a builder version, built on"
-        " GitHub's runners (docs/plan-builder-versions.md)"
+        " GitHub's runners; sandbox: a builder version with a private entry, built in this cluster's sandbox, where"
+        " the builder's code runs unprivileged, with no credential and no way into the cluster's network"
+        " (docs/plan-builder-versions.md)"
     )
 
 

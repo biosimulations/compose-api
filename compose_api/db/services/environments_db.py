@@ -54,7 +54,7 @@ class BuilderBuild:
     and that image's simulator, the lock its run claims, and what its run read back from the image, judged."""
 
     simulator_id: int
-    image: str
+    image: str | None  # None for a sandbox build's (environments/sandbox.py): its image is no registry's
     lock: str
     lock_sha256: str
     installed: str | None

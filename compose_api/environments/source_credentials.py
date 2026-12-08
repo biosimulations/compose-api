@@ -7,6 +7,7 @@ valid for an hour. A Job receives the token in a Secret of its own (``build_k8s.
 spec, and git reads it through a credential helper that only answers ``get``. The token is never logged.
 """
 
+import logging
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -16,7 +17,9 @@ from urllib.parse import urlparse
 import httpx
 
 from compose_api.config import get_settings
-from compose_api.environments.github_app import GitHubApp, GitHubAppError
+from compose_api.environments.github_app import GITHUB_API, GitHubApp, GitHubAppError
+
+logger = logging.getLogger(__name__)
 
 # A cached token is reused only while it outlives what it is handed to: a lock Job runs for 30 minutes at most (a
 # build asks for more: build_k8s.BUILD_TOKEN_LIFETIME_SECONDS).
@@ -72,6 +75,31 @@ async def token_for(sources: Iterable[PrivateSource], min_lifetime: int = MIN_LI
     token, expires_at = await _mint(repositories)
     _tokens[key] = (token, expires_at)
     return token
+
+
+async def fresh_token_for(sources: Iterable[PrivateSource]) -> str:
+    """A token that reads ``sources`` and nothing else, minted for one Job alone and never cached: a sandbox build's
+    (`simulation/build_sandbox.py`), which revokes it (`revoke`) once the build has cloned, so no other Job holds it."""
+    token, _expires_at = await _mint(readable(sources))
+    return token
+
+
+async def revoke(token: str) -> bool:
+    """Revoke an installation token (`DELETE /installation/token`, authenticated by the token itself); whether GitHub
+    says it did (204). Never raises: an unrevoked token still expires within its hour."""
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    try:
+        async with httpx.AsyncClient(base_url=GITHUB_API, timeout=30, transport=transport) as client:
+            answer = await client.delete("/installation/token", headers=headers)
+    except httpx.HTTPError as e:
+        logger.warning("A build's token could not be revoked (it expires within its hour): %s", type(e).__name__)
+        return False
+    if answer.status_code != 204:
+        logger.warning(
+            "A build's token was not revoked (it expires within its hour): GitHub said %s", answer.status_code
+        )
+        return False
+    return True
 
 
 def readable(sources: Iterable[PrivateSource]) -> list[tuple[str, str]]:
