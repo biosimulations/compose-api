@@ -74,7 +74,9 @@ This table answers the question a reviewer asks first, and step 5's user page re
 
 ## The builder repository and its workflow (step 2)
 
-A repository holding only the workflow, under the same organization; its `main` is protected (open question 1).
+A repository holding only the workflow, in any organization the builder App is installed on (the first ones are in
+vivarium-collective: `compose-builder`, public, and `repo-v2ecoli-builder`, private); its `main` is protected (open
+question 1).
 `scripts/create_builder_repository.sh` makes one, the public one or an access role's private one, from one
 deterministic commit of `assets/builder`, so a single approved `BUILDER_WORKFLOW_SHAS` commit covers every builder
 repository; `--sha` prints that commit, and `--dry-run` the GitHub calls it would make. On GitHub Free a private
@@ -112,6 +114,20 @@ without a report, or at a deadline, so a version is never left `resolving` and h
 input: its size is capped and its files checked against their schemas before they are stored, and the web app shows a
 builder's claims as text. `simulation/prebuilt.py`'s rule "Only images an administrator registered run" becomes "only images an
 administrator registered, or a builder version's verified report named".
+
+**Moving the builder repositories to another organization** (for example from vivarium-collective to biosimulations).
+compose-api knows each builder repository only by its settings (name, repository id, owner id), and ties none to an
+organization, so a move is a change of settings, with no code change:
+1. Install the builder App (created for "Any account") on the new organization, for the new repositories alone.
+2. Make each repository there with `scripts/create_builder_repository.sh` at the same builder commit: the public one,
+   then one per access role (`--role`). It prints each one's settings.
+3. Wait until no builder version awaits a run of the old repositories: a run of a repository no longer configured is
+   given nothing, and its version fails at its deadline.
+4. Set `BUILDER_REPOSITORY`, `BUILDER_REPOSITORY_ID`, `BUILDER_REPOSITORY_OWNER_ID` and `BUILDER_ROLE_REPOSITORIES` to
+   the new ones (`BUILDER_WORKFLOW_SHAS` and `BUILDER_AUDIENCE` do not change), and deploy. The private repositories'
+   minutes are then spent from the new organization's allowance, under the same ceiling.
+5. Archive the old repositories. Keep the old public repository's package public while versions built there are in
+   use: the cluster pulls their images from it again when an image must be pulled anew.
 
 ## Private entries (step 3)
 

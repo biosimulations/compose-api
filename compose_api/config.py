@@ -255,8 +255,9 @@ class Settings(BaseSettings):
     builder_app_key_file: str = "/run/secrets/builder-app/private-key.pem"
     # One private builder repository per access role, for builder versions of that role's private entries
     # (docs/plan-builder-versions.md, "Private entries"), as a JSON list of {role, repository, repository_id,
-    # owner_id}: each its own repository, by name and ids as `builder_repository` is, in its entries' organization (so
-    # its own owner id). Each runs the builder workflow at a commit the public one approved, under one audience,
+    # owner_id}: each its own repository, by name and ids as `builder_repository` is, in any organization the builder
+    # App is installed on (its own owner id; docs/plan-builder-versions.md says how to move them). Each runs the
+    # builder workflow at a commit the public one approved, under one audience,
     # started by the same App, so `builder_repository` must be set too; its tokens must also say it is private. Empty
     # (`[]`), the default: a builder version of a private entry is refused, as before.
     builder_role_repositories: list[BuilderRoleRepository] = []
