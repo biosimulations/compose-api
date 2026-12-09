@@ -17,11 +17,11 @@ from fastapi import FastAPI
 
 from compose_api.api.routers import registry as registry_router
 from compose_api.authorization import get_caller
-from compose_api.config import override_settings
+from compose_api.config import BuilderRoleRepository, override_settings
 from compose_api.db.database_service import DatabaseServiceSQL
-from compose_api.db.services.environments_db import EnvironmentsORMExecutor
+from compose_api.db.services.environments_db import EnvironmentsORMExecutor, VersionSource
 from compose_api.db.tables.environment_tables import ORMEnvironmentVersion
-from compose_api.environments import builder, lifecycle
+from compose_api.environments import builder, lifecycle, source_credentials
 from compose_api.environments import service as environment_service
 from compose_api.registry.manifest import Manifest, RegistryEntry, load_manifest
 from compose_api.simulation.models import EnvironmentVersion, NewMashUpVersion, VersionState
@@ -178,34 +178,94 @@ async def test_a_builder_version_moves_something(
     await _nothing_was_made(database_service)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("moved", [True, False], ids=["the entry moved", "an entry it comes with"])
-async def test_no_entry_of_a_builder_version_is_private(
-    api: FastAPI,
-    github: list[httpx.Request],
-    builder_github: FakeBuilderGitHub,
-    database_service: DatabaseServiceSQL,
-    monkeypatch: pytest.MonkeyPatch,
-    moved: bool,
-) -> None:
-    """The builder repository's logs and package are public (step 3, a private one, is not built): a private entry is
-    refused before GitHub is asked about any commit, and before any credential of the service's is minted, though
-    the builder holds its role."""
-    private = ENTRY if moved else OTHERS[0]  # the entry moved, or one of those it is composed with
+def _marked_private(monkeypatch: pytest.MonkeyPatch, private: dict[str, str]) -> None:
+    """The manifest with ``private``'s entries private (entry id to its access role), and ENTRY with no flag: a builder
+    needs none."""
 
     def changed(entry: RegistryEntry) -> RegistryEntry:
-        update: dict[str, Any] = {"updates": None} if entry.id == ENTRY else {}  # no flag: a builder needs none
-        if entry.id == private:
-            update["access_role"] = PRIVATE_ROLE
+        update: dict[str, Any] = {"updates": None} if entry.id == ENTRY else {}
+        if entry.id in private:
+            update["access_role"] = private[entry.id]
         return entry.model_copy(update=update)
 
     marked = Manifest(entries=[changed(e) for e in load_manifest().entries])
     monkeypatch.setattr(environment_service, "load_manifest", lambda: marked)
     monkeypatch.setattr(lifecycle, "load_manifest", lambda: marked)
-    body = _body()
+
+
+#: a private builder repository for PRIVATE_ROLE, in its entries' organization
+ROLE_REPOSITORY = BuilderRoleRepository(
+    role=PRIVATE_ROLE, repository="private-lab/compose-builder-private", repository_id="905300", owner_id="77300"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moved", [True, False], ids=["the entry moved", "an entry it comes with"])
+async def test_a_private_entrys_builder_version_is_built_in_its_roles_private_repository(
+    api: FastAPI,
+    github: list[httpx.Request],
+    builder_github: FakeBuilderGitHub,
+    built_here: list[EnvironmentVersion],
+    database_service: DatabaseServiceSQL,
+    monkeypatch: pytest.MonkeyPatch,
+    moved: bool,
+) -> None:
+    """Falsified if a private entry's version is dispatched to the public builder repository, whose logs and package
+    are public: it goes to its role's private repository, with a token for that repository alone, and records it."""
+    _marked_private(monkeypatch, {ENTRY if moved else OTHERS[0]: PRIVATE_ROLE})
+
+    async def token_for(sources: Any, min_lifetime: int = 0) -> str:  # its private sources' reading is tested apart
+        return "ghs_sources"
+
+    monkeypatch.setattr(source_credentials, "token_for", token_for)
+    owner, name = ROLE_REPOSITORY.repository.split("/")
+    builder_github.installed[owner] = {name}
     holder = _Caller(subject=BUILDER.subject, roles=BUILDER.roles | {PRIVATE_ROLE})
-    refused = await _post(api, body, holder)
-    assert refused.status_code == 422 and "private entry is not built yet" in refused.json()["detail"]
+    with override_settings(builder_role_repositories=[ROLE_REPOSITORY]):
+        created = await _post(api, _body(), holder)
+    assert created.status_code == 201, created.text
+    [(path, _, _)] = builder_github.dispatched
+    assert path.startswith(f"/repos/{ROLE_REPOSITORY.repository}/actions/workflows/")
+    assert builder_github.minted[-1] == {"repositories": [name], "permissions": {"actions": "write"}}
+    stored = await _stored(database_service, created.json()["database_id"])
+    assert stored.spec is not None
+    record = stored.spec["builder"]
+    assert (record["repository"], record["repository_id"], record["role"]) == (
+        ROLE_REPOSITORY.repository,
+        ROLE_REPOSITORY.repository_id,
+        PRIVATE_ROLE,
+    )
+    assert built_here == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("private", "configured", "said"),
+    [
+        ({ENTRY: PRIVATE_ROLE}, False, f"no private builder repository for {PRIVATE_ROLE}"),
+        ({OTHERS[0]: PRIVATE_ROLE}, False, f"no private builder repository for {PRIVATE_ROLE}"),
+        ({ENTRY: PRIVATE_ROLE, OTHERS[0]: "other-role"}, True, "need one access role, not 2"),
+    ],
+    ids=["the entry moved, no repository", "an entry it comes with, no repository", "two roles"],
+)
+async def test_a_private_entrys_builder_version_with_no_repository_of_its_own_is_refused(
+    api: FastAPI,
+    github: list[httpx.Request],
+    builder_github: FakeBuilderGitHub,
+    database_service: DatabaseServiceSQL,
+    monkeypatch: pytest.MonkeyPatch,
+    private: dict[str, str],
+    configured: bool,
+    said: str,
+) -> None:
+    """Refused before GitHub is asked about any commit, and before any credential of the service's is minted, though
+    the builder holds every role: with no private builder repository for its role, it would be built in public; with
+    entries of two roles, one role's repository would hold the other's code."""
+    _marked_private(monkeypatch, private)
+    holder = _Caller(subject=BUILDER.subject, roles=BUILDER.roles | set(private.values()))
+    with override_settings(builder_role_repositories=[ROLE_REPOSITORY] if configured else []):
+        refused = await _post(api, _body(), holder)
+    assert refused.status_code == 422 and said in refused.json()["detail"]
     assert github == []
     assert builder_github.dispatched == [] and builder_github.minted == []
     await _nothing_was_made(database_service)
@@ -446,3 +506,28 @@ async def test_a_builder_over_the_limit_is_refused_before_github_is_asked(
     assert refused.status_code == 429
     assert len(github) == asked  # the commit was not checked again
     assert len(await _versions(database_service)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_private_version_whose_roles_repository_is_gone_fails_and_is_never_built_in_public(
+    builder_github: FakeBuilderGitHub, database_service: DatabaseServiceSQL
+) -> None:
+    """Falsified if a version recorded for a role falls back to the public builder repository when that role's is no
+    longer configured when its run is started: its private code would be built where its logs and package are public."""
+    environments_db = database_service.get_environments_db()
+    name = lifecycle.mash_up_name({ENTRY, *OTHERS})
+    await environments_db.ensure_mash_up(name, sorted({ENTRY, *OTHERS}))
+    source = VersionSource(
+        spec={"builder": {"role": PRIVATE_ROLE}},
+        origin="registry",
+        created_by=BUILDER.subject,
+        restricted_to=BUILDER.subject,
+    )
+    version = await environments_db.create_resolving(name, "mash-up", source)
+    await builder.start(database_service, version)  # `builder_role_repositories` empty: its role's is gone
+    stored = await _stored(database_service, version.database_id)
+    assert (stored.state, stored.failure) == (
+        VersionState.FAILED,
+        "its build could not be started: this service has no builder repository for it",
+    )
+    assert (builder_github.dispatched, builder_github.minted) == ([], [])

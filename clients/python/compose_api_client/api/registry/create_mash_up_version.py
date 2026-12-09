@@ -119,11 +119,14 @@ def sync_detailed(
     versions.md):
     every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the
     entry's flag;
-    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and
-    administrators),
-    is never made the default, and counts in its creator's versions being built (429 over the limit). It
-    is
-    `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
+    at least one moves; a private entry is built in its access role's private builder repository, one
+    role per
+    version (422 for one this service has none for). It is runnable, and visible, by its creator alone
+    (and
+    administrators), is never made the default, and counts in its creator's versions being built (429
+    over the
+    limit). It is `resolving` while its run builds it, then `building` while its image is pulled, then
+    `ready`.
 
     Args:
         body (NewMashUpVersion): A version of the mash-up of exactly these registry entries (an
@@ -184,11 +187,14 @@ def sync(
     versions.md):
     every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the
     entry's flag;
-    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and
-    administrators),
-    is never made the default, and counts in its creator's versions being built (429 over the limit). It
-    is
-    `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
+    at least one moves; a private entry is built in its access role's private builder repository, one
+    role per
+    version (422 for one this service has none for). It is runnable, and visible, by its creator alone
+    (and
+    administrators), is never made the default, and counts in its creator's versions being built (429
+    over the
+    limit). It is `resolving` while its run builds it, then `building` while its image is pulled, then
+    `ready`.
 
     Args:
         body (NewMashUpVersion): A version of the mash-up of exactly these registry entries (an
@@ -244,11 +250,14 @@ async def asyncio_detailed(
     versions.md):
     every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the
     entry's flag;
-    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and
-    administrators),
-    is never made the default, and counts in its creator's versions being built (429 over the limit). It
-    is
-    `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
+    at least one moves; a private entry is built in its access role's private builder repository, one
+    role per
+    version (422 for one this service has none for). It is runnable, and visible, by its creator alone
+    (and
+    administrators), is never made the default, and counts in its creator's versions being built (429
+    over the
+    limit). It is `resolving` while its run builds it, then `building` while its image is pulled, then
+    `ready`.
 
     Args:
         body (NewMashUpVersion): A version of the mash-up of exactly these registry entries (an
@@ -307,11 +316,14 @@ async def asyncio(
     versions.md):
     every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the
     entry's flag;
-    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and
-    administrators),
-    is never made the default, and counts in its creator's versions being built (429 over the limit). It
-    is
-    `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
+    at least one moves; a private entry is built in its access role's private builder repository, one
+    role per
+    version (422 for one this service has none for). It is runnable, and visible, by its creator alone
+    (and
+    administrators), is never made the default, and counts in its creator's versions being built (429
+    over the
+    limit). It is `resolving` while its run builds it, then `building` while its image is pulled, then
+    `ready`.
 
     Args:
         body (NewMashUpVersion): A version of the mash-up of exactly these registry entries (an

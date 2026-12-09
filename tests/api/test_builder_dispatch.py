@@ -175,7 +175,7 @@ async def test_a_service_with_no_builder_repository_dispatches_nothing(
     await builder.start(database_service, version)
     stored = await database_service.get_environments_db().get_version(version.database_id)
     assert stored is not None and stored.state == VersionState.FAILED
-    assert stored.failure == "its build could not be started: this service takes no builder versions"
+    assert stored.failure == "its build could not be started: this service has no builder repository for it"
 
 
 @pytest.mark.asyncio

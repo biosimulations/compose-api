@@ -8,9 +8,11 @@ import re
 from collections.abc import Iterable
 from typing import Any, NamedTuple
 
+from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
 from compose_api.db.services.environments_db import VersionSource
 from compose_api.environments import builder, pixi, source_credentials, uv_export
+from compose_api.environments.builder_tokens import BuilderRepository
 from compose_api.registry import upstream
 from compose_api.registry.access import entry_roles
 from compose_api.registry.environments import Composition, EnvironmentSpec, load_environments, spec_problems
@@ -170,13 +172,27 @@ async def _moved(manifest: Manifest, asked: list[_Move]) -> tuple[Manifest, dict
     return Manifest(entries=[e.at_commit(moved[e.id]["to"]) if e.id in moved else e for e in manifest.entries]), moved
 
 
-def _no_private_entry(entry_ids: Iterable[str], manifest: Manifest) -> None:
-    """A builder version's entries are public (docs/plan-builder-versions.md, step 3, is not built): its run's logs and
-    package are."""
-    if entry_roles(entry_ids, manifest):
+def builder_role(entry_ids: Iterable[str], manifest: Manifest) -> str | None:
+    """The access role whose private builder repository builds a builder version of these entries
+    (docs/plan-builder-versions.md, "Private entries"); None when every entry is public (the public builder
+    repository). Refused (`VersionRequestError`) when its private entries need more than one role, whose repositories
+    each hold one role's code alone, or a role this service has no private builder repository for: the public one's
+    logs and package are public."""
+    roles = entry_roles(entry_ids, manifest)
+    if not roles:
+        return None
+    if len(roles) > 1:
         raise VersionRequestError(
-            "a builder version of a private entry is not built yet: its run's logs and package would be public"
+            f"a builder version's private entries need one access role, not {len(roles)} ({', '.join(sorted(roles))}):"
+            " each role's builder repository holds that role's code alone"
         )
+    [role] = roles
+    if not any(repository.role == role for repository in BuilderRepository.all_of(get_settings())):
+        raise VersionRequestError(
+            f"a builder version of a private entry is not built on this service: it has no private builder repository"
+            f" for {role}, and the public one's logs and package are public"
+        )
+    return role
 
 
 def _private_sources_readable(environment: EnvironmentSpec, manifest: Manifest) -> None:
@@ -220,8 +236,9 @@ def check_composed(
 ) -> CheckedRequest:
     """Every check of a request for a composed version that asks no one (neither GitHub nor a credential): what
     :func:`create_composed` checks first, and all a client may ask before its commit is pushed. `VersionRequestError`
-    says why it would be refused. A ``builder`` version's (docs/plan-builder-versions.md, B2) entries are public, and it
-    moves at least one: a builder gives full commits, so a move is known before GitHub is asked."""
+    says why it would be refused. A ``builder`` version's (docs/plan-builder-versions.md, B2) private entries, if any,
+    have one role with a private builder repository (`builder_role`), and it moves at least one entry: a builder gives
+    full commits, so a move is known before GitHub is asked."""
     if request.image is not None:
         raise VersionRequestError(
             f"{environment.name} is composed from its registry entries: give a date, not an image"
@@ -234,7 +251,7 @@ def check_composed(
     if problems:
         raise VersionRequestError("; ".join(problems))
     if builder:  # every entry it composes (`pixi.ComposedSpec.of`), before any credential is minted to ask GitHub
-        _no_private_entry(environment.entries, manifest)
+        builder_role(environment.entries, manifest)
     moves = _checked_moves(environment, manifest, request.entries, builder=builder)
     if builder:
         _moves_one([move.entry_id for move in moves if move.ref != move.pinned])
@@ -264,8 +281,9 @@ async def create_composed(
 
     A ``builder`` version (docs/plan-builder-versions.md) is built by the builder workflow's run on GitHub, never here:
     it moves at least one entry, each to a commit on a branch (B2, whatever the entry's flag), so it is restricted to
-    its maker; no entry is private (step 3: the builder repository's logs and package are public); and it is recorded
-    with an empty `builder` (its run is recorded when it is dispatched), counted in its maker's ``building_cap``."""
+    its maker; its private entries, if any, are built in their role's private builder repository (`builder_role`); and
+    it is recorded with a `builder` naming that role, or empty (its run is recorded when it is dispatched), counted in
+    its maker's ``building_cap``."""
     composition, manifest, moves = check_composed(environment, request, bundled=bundled, builder=builder)
     manifest, moved = await _moved(manifest, moves)
     restricted = restrict_to_maker or any("branch" in m for m in moved.values())
@@ -284,7 +302,10 @@ async def create_composed(
     }
     roles = entry_roles([entry.id for entry in spec.entries], manifest)
     if builder:  # its run is recorded when it is dispatched (`builder.dispatch`); until then its deadline holds
-        recorded["builder"] = {}  # (`builder.watch_runs`), and it holds none of this cluster's slots
+        # (`builder.watch_runs`), and it holds none of this cluster's slots. The role whose builder repository it is
+        # dispatched to (`builder.start`), checked above; none for the public one
+        role = builder_role(environment.entries, manifest)
+        recorded["builder"] = {"role": role} if role is not None else {}
     if roles:  # a private repository's version keeps its roles, whatever the manifest says later (registry/access.py)
         recorded["access_roles"] = sorted(roles)
     sources = source_credentials.private_sources(recorded["entries"])

@@ -698,9 +698,10 @@ async def create_mash_up_version(
     **A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder version**,
     built from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-versions.md):
     every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the entry's flag;
-    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and administrators),
-    is never made the default, and counts in its creator's versions being built (429 over the limit). It is
-    `resolving` while its run builds it, then `building` while its image is pulled, then `ready`."""
+    at least one moves; a private entry is built in its access role's private builder repository, one role per
+    version (422 for one this service has none for). It is runnable, and visible, by its creator alone (and
+    administrators), is never made the default, and counts in its creator's versions being built (429 over the
+    limit). It is `resolving` while its run builds it, then `building` while its image is pulled, then `ready`."""
     builds_on_github = await _builds_on_github_within_cap(caller)
     try:
         version = await lifecycle.mash_up_version(

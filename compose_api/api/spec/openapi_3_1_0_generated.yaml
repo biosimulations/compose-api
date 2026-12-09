@@ -1739,11 +1739,12 @@ paths:
         \ from the builder's own commits on GitHub's runners, never in this cluster\
         \ (docs/plan-builder-versions.md):\nevery entry it moves is `{branch, commit}`,\
         \ on a branch of the entry's own repository, whatever the entry's flag;\n\
-        at least one moves; no entry is private. It is runnable, and visible, by its\
-        \ creator alone (and administrators),\nis never made the default, and counts\
-        \ in its creator's versions being built (429 over the limit). It is\n`resolving`\
-        \ while its run builds it, then `building` while its image is pulled, then\
-        \ `ready`."
+        at least one moves; a private entry is built in its access role's private\
+        \ builder repository, one role per\nversion (422 for one this service has\
+        \ none for). It is runnable, and visible, by its creator alone (and\nadministrators),\
+        \ is never made the default, and counts in its creator's versions being built\
+        \ (429 over the\nlimit). It is `resolving` while its run builds it, then `building`\
+        \ while its image is pulled, then `ready`."
       operationId: create-mash-up-version
       requestBody:
         content:

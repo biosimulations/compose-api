@@ -190,7 +190,7 @@ async def dispatch(
     its."""
     settings = get_settings()
     if repository is None:
-        raise BuilderDispatchError("this service takes no builder versions")
+        raise BuilderDispatchError("this service has no builder repository for it")
     stored = await database_service.get_environments_db().get_version(version.database_id)
     if stored is None or stored.state != VersionState.RESOLVING or "run_id" in (stored.spec or {}).get("builder", {}):
         raise NotItsRunError(f"{version.label} has a run already, or is no longer resolving: no run is started")
@@ -239,11 +239,18 @@ def _run_of(answer: httpx.Response) -> tuple[str, str]:
     return str(run_id), html_url
 
 
+def repository_for(version: EnvironmentVersion) -> BuilderRepository | None:
+    """The builder repository a new builder version is built in: its role's private one when its record names a role
+    (`service.create_composed`), else the public one; None when that repository is not configured (any longer)."""
+    role = (version.spec or {}).get("builder", {}).get("role")
+    return next((r for r in BuilderRepository.all_of(get_settings()) if r.role == role), None)
+
+
 async def start(database_service: DatabaseService, version: EnvironmentVersion) -> None:
-    """Dispatch a new builder version's run, as a task of its own, to the public builder repository; the version
-    fails, saying why, if it cannot be."""
+    """Dispatch a new builder version's run, as a task of its own, to its builder repository (`repository_for`); the
+    version fails, saying why, if it cannot be."""
     try:
-        run_id = await dispatch(database_service, version, BuilderRepository.of(get_settings()))
+        run_id = await dispatch(database_service, version, repository_for(version))
     except NotItsRunError as e:  # the version's own run, if it has one, goes on
         logger.warning("The build of %s was not started again: %s", version.label, e)
         return

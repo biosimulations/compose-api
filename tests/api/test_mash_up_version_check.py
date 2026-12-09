@@ -14,7 +14,7 @@ import pytest
 from fastapi import FastAPI
 
 from compose_api.authorization import get_caller
-from compose_api.config import override_settings
+from compose_api.config import BuilderRoleRepository, override_settings
 from compose_api.db.database_service import DatabaseServiceSQL
 from compose_api.environments import lifecycle
 from compose_api.environments import service as environment_service
@@ -33,6 +33,7 @@ from tests.environments.test_branch_commits import (
     ADMIN,
     ENTRY,
     MANIFEST_COMMIT,
+    OTHERS,
     PRIVATE_ROLE,
     _body,
     _Caller,
@@ -80,7 +81,7 @@ HOLDER = _Caller(subject=BUILDER.subject, roles=BUILDER.roles | {PRIVATE_ROLE})
         (None, _body(), SIGNED_IN, 403, "the environment builder role"),
         ("main", _body(branch=None), BUILDER, 422, "name the branch the commit is on"),
         (None, _body(MANIFEST_COMMIT, "main"), BUILDER, 422, "no entry moves off the manifest's commit"),
-        ("private", _body(), HOLDER, 422, "private entry is not built yet"),
+        ("private", _body(), HOLDER, 422, f"no private builder repository for {PRIVATE_ROLE}"),
         ("private", _body(), BUILDER, 422, ENTRY),
         (None, _body(), ADMIN, 422, "has no `updates` in the manifest"),
         (None, {"entries": {"no-such-entry": _body()["entries"][ENTRY]}}, BUILDER, 422, "no-such-entry"),
@@ -225,4 +226,57 @@ async def test_a_private_entry_this_deployment_cannot_read_is_told_by_the_check_
     assert (checked.status_code, checked.json()) == (requested.status_code, requested.json())
     assert checked.status_code == 503 and "no GitHub App" in checked.json()["detail"]
     assert github == [] and built_here == []
+    await _nothing_was_made(database_service)
+
+
+@pytest.mark.asyncio
+async def test_a_private_entry_with_its_roles_builder_repository_is_accepted_to_build_on_github(
+    api: FastAPI,  # noqa: F811
+    github: list[httpx.Request],
+    builder_github: FakeBuilderGitHub,
+    database_service: DatabaseServiceSQL,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Falsified if the check still refuses every private entry, or answers otherwise than the request would: with a
+    private builder repository for its role, a holder of that role is told it would be built on GitHub."""
+    _private(monkeypatch)
+    role_repository = BuilderRoleRepository(
+        role=PRIVATE_ROLE, repository="private-lab/compose-builder-private", repository_id="905300", owner_id="77300"
+    )
+    with override_settings(builder_role_repositories=[role_repository]):
+        checked = await _ask(api, CHECK, _body(UNPUSHED), HOLDER)
+    assert checked.status_code == 200, checked.text
+    assert checked.json() == {"environment": lifecycle.mash_up_name(NEEDED), "built_on": "github"}
+    assert github == []
+    await _nothing_was_made(database_service)
+
+
+@pytest.mark.asyncio
+async def test_private_entries_of_two_roles_are_refused_by_the_check_as_by_the_request(
+    api: FastAPI,  # noqa: F811
+    github: list[httpx.Request],
+    builder_github: FakeBuilderGitHub,
+    database_service: DatabaseServiceSQL,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def changed(entry: RegistryEntry) -> RegistryEntry:
+        roles = {ENTRY: PRIVATE_ROLE, OTHERS[0]: "other-role"}
+        update: dict[str, Any] = {"updates": None} if entry.id == ENTRY else {}
+        if entry.id in roles:
+            update["access_role"] = roles[entry.id]
+        return entry.model_copy(update=update)
+
+    marked = Manifest(entries=[changed(e) for e in load_manifest().entries])
+    monkeypatch.setattr(environment_service, "load_manifest", lambda: marked)
+    monkeypatch.setattr(lifecycle, "load_manifest", lambda: marked)
+    holder = _Caller(subject=BUILDER.subject, roles=BUILDER.roles | {PRIVATE_ROLE, "other-role"})
+    role_repository = BuilderRoleRepository(
+        role=PRIVATE_ROLE, repository="private-lab/compose-builder-private", repository_id="905300", owner_id="77300"
+    )
+    with override_settings(builder_role_repositories=[role_repository]):
+        checked = await _ask(api, CHECK, _body(), holder)
+        requested = await _ask(api, MASH_UPS, _body(), holder)
+    assert (checked.status_code, checked.json()) == (requested.status_code, requested.json())
+    assert checked.status_code == 422 and "need one access role, not 2" in checked.json()["detail"]
+    assert github == []
     await _nothing_was_made(database_service)
