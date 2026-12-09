@@ -203,6 +203,12 @@ class EnvironmentsDatabaseService(ABC):
         counts at its longest until then (`private_minutes`)."""
 
     @abstractmethod
+    async def builder_runs_lost(self) -> list[EnvironmentVersion]:
+        """The failed builder versions of an access role whose dispatch was sent (`asked`) but whose run is not
+        recorded: its answer was lost, though GitHub may have started it (`builder.adopt_runs`); not those no longer
+        looked for (`lost`), which stay counted at their longest."""
+
+    @abstractmethod
     async def note_builder(self, version_id: int, **fields: Any) -> None:
         """Add ``fields`` to a builder version's record (its spec's `builder`): that its run was asked for (`asked`),
         or the minutes its run spent (`minutes`), measured once it ended. A field given as None is taken out."""
@@ -849,6 +855,22 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                     ORMEnvironmentVersion.spec.has_key("builder"),
                     ORMEnvironmentVersion.state != VersionState.RESOLVING.value,
                     _unmeasured(),
+                )
+            )
+            return [row.to_environment_version() for row in rows]
+
+    @override
+    async def builder_runs_lost(self) -> list[EnvironmentVersion]:
+        builder = ORMEnvironmentVersion.spec["builder"]
+        async with self.async_session_maker() as session:
+            rows = await session.scalars(
+                select(ORMEnvironmentVersion).where(
+                    ORMEnvironmentVersion.spec.has_key("builder"),
+                    ORMEnvironmentVersion.state == VersionState.FAILED.value,
+                    builder["role"].astext.is_not(None),
+                    builder.has_key("asked"),
+                    not_(builder.has_key("run_id")),
+                    not_(builder.has_key("lost")),
                 )
             )
             return [row.to_environment_version() for row in rows]

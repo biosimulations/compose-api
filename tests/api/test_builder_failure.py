@@ -763,3 +763,185 @@ async def test_a_private_run_whose_version_has_its_report_is_not_cancelled(
         await builder.measure_runs(database_service)
     assert builder_github.cancelled == []
     assert {"repositories": [role_name], "permissions": {"actions": "write"}} not in builder_github.minted
+
+
+def _listed(
+    label: str, created: datetime.datetime, run_id: int = int(RUN), event: str = "workflow_dispatch"
+) -> dict[str, Any]:
+    """One of the workflow's runs as `GET .../actions/workflows/{file}/runs` lists it (its fields as GitHub answered
+    for biosimulations/builder-spike's run on 9 Dec 2026), named by the workflow's `run-name` for ``label``."""
+    return {
+        "id": run_id,
+        "display_title": f"build {label}",
+        "event": event,
+        "created_at": created.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "html_url": f"https://github.com/{ROLE_REPOSITORY.name}/actions/runs/{run_id}",
+        "status": "in_progress",
+    }
+
+
+async def _lost(
+    database_service: DatabaseServiceSQL, asked_at: datetime.datetime, label: str | None = None
+) -> EnvironmentVersion:
+    """A private builder version whose dispatch was sent at ``asked_at`` to the role's repository (named ``label``, by
+    default its own), and failed for want of GitHub's answer, as `builder.dispatch` and `builder.start` leave it."""
+    record = {
+        "role": ROLE_ENTRY["role"],
+        "asked": True,
+        "asked_at": asked_at.isoformat(timespec="seconds"),
+        "repository": ROLE_REPOSITORY.name,
+        "repository_id": ROLE_REPOSITORY.repository_id,
+    }
+    version = await _resolving(database_service, {**_record(), "builder": record})
+    await database_service.get_environments_db().note_builder(version.database_id, label=label or version.label)
+    await database_service.get_environments_db().set_failure(
+        version.database_id, "its build could not be started: GitHub's answer to the dispatch did not name the run"
+    )
+    return version
+
+
+def _iso(when: datetime.datetime) -> str:
+    return when.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+#: a day and a quarter: past a version's deadline (a day) and the clocks' margin, so its run is looked for a last time
+PAST_DEADLINE = 25 * 60
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asked_ago", "listed", "taken", "counted", "looked_for_again"),
+    [
+        (5, [("self", 1)], True, True, False),  # found: recorded, then cancelled (still going) in the same pass
+        (5, [], False, True, True),  # not listed yet: still counted, looked for again
+        (
+            PAST_DEADLINE,
+            [("self", 120)],
+            True,
+            True,
+            False,
+        ),  # GitHub made it late, hours after the dispatch: still found
+        (PAST_DEADLINE, [], False, False, False),  # none started: it no longer counts
+        (PAST_DEADLINE, [("other", 1)], False, False, False),  # another version's run is not its
+        (PAST_DEADLINE, [("self0", 1)], False, False, False),  # nor one whose name only begins with its
+        (5, [("self", -20)], False, True, True),  # a run made before it was asked is not its
+        (5, [("self", 1), ("self", 2)], False, True, True),  # two named for it: none taken
+        (
+            PAST_DEADLINE,
+            [("self", 1), ("self", 2)],
+            False,
+            True,
+            False,
+        ),  # ... and once late, counted, looked for never again
+        (5, [("renamed", 1)], True, True, False),  # named as dispatched, though its environment was renamed since
+        (5, [("taken", 1)], False, True, True),  # another version's recorded run is never taken as its
+    ],
+    ids=[
+        "found",
+        "not yet",
+        "made late",
+        "never started",
+        "another's",
+        "a prefix",
+        "earlier",
+        "two",
+        "two, late",
+        "renamed",
+        "another's recorded",
+    ],
+)
+async def test_a_run_whose_dispatch_answer_was_lost_is_found_by_its_name(
+    database_service: DatabaseServiceSQL,
+    builder_github: FakeBuilderGitHub,
+    caplog: pytest.LogCaptureFixture,
+    request: pytest.FixtureRequest,
+    asked_ago: int,
+    listed: list[tuple[str, int]],
+    taken: bool,
+    counted: bool,
+    looked_for_again: bool,
+) -> None:
+    """Falsified if the run a lost dispatch answer started is not found among the role repository's dispatched runs by
+    the name it was dispatched under (so it would spend minutes unmeasured and, past its version's failure,
+    uncancelled), even made hours late; if a run named for another version, or with a longer name, made before the
+    dispatch, one of two named alike, or one another version holds, is taken as its; if a dispatch that started
+    nothing goes on counting once its version's deadline passed, or stops counting before; or if one that cannot be
+    settled is looked for at every pass forever."""
+    role_owner, role_name = ROLE_REPOSITORY.name.split("/")
+    builder_github.installed[role_owner] = {role_name}
+    builder_github.write_token = "ghs_write"  # noqa: S105 (a fake token)
+    now = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
+    asked_at = now - datetime.timedelta(minutes=asked_ago)
+    case = request.node.callspec.id
+    version = await _lost(database_service, asked_at, "mash-old@1" if case == "renamed" else None)
+    if case == "another's recorded":
+        await _dispatched(database_service, run_id="900", repository=ROLE_REPOSITORY)
+    names = {"self": version.label, "other": "mash-other@1", "self0": f"{version.label}0", "renamed": "mash-old@1"}
+    builder_github.workflow_runs = [
+        _listed(names.get(whose, version.label), asked_at + datetime.timedelta(minutes=at), 900 + i)
+        for i, (whose, at) in enumerate(listed)
+    ]
+    builder_github.runs["900"] = _run("in_progress")
+    with override_settings(builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)]):
+        await builder.watch_runs(database_service)
+    stored = await _stored(database_service, version)
+    record = (stored.spec or {})["builder"]
+    assert (record.get("run_id") == "900") is taken
+    assert ("900", "Bearer ghs_write") in builder_github.cancelled if taken else True
+    environments_db = database_service.get_environments_db()
+    counted_now = await environments_db.private_minutes(RUN_MINUTES, SINCE)
+    assert counted_now >= (RUN_MINUTES if counted else 0) and (counted or counted_now == 0)
+    lost = [v.database_id for v in await environments_db.builder_runs_lost()]
+    assert (version.database_id in lost) is looked_for_again
+    deadline = datetime.timedelta(seconds=get_settings().builder_run_deadline_seconds)
+    margin = datetime.timedelta(minutes=10)
+    query = builder_github.run_lists[0]
+    assert (query["event"], query["created"]) == (
+        "workflow_dispatch",
+        f"{_iso(asked_at - margin)}..{_iso(asked_at + deadline + margin)}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_lost_dispatch_answers_run_is_found_past_the_first_page_and_never_read_from_a_partial_one(
+    database_service: DatabaseServiceSQL, builder_github: FakeBuilderGitHub, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Falsified if a run past the listing's first page is not found, if a listing that holds only some of the runs is
+    read as holding none (the dispatch would stop counting though its run may be among those left out), or if a public
+    version's lost answer, or a record that cannot be looked for, is looked for."""
+    role_owner, role_name = ROLE_REPOSITORY.name.split("/")
+    builder_github.installed[role_owner] = {role_name}
+    now = datetime.datetime.now(datetime.UTC).replace(microsecond=0)
+    asked_at = now - datetime.timedelta(minutes=PAST_DEADLINE)
+    version = await _lost(database_service, asked_at)
+    builder_github.workflow_runs = [
+        _listed(f"mash-other@{i}", asked_at + datetime.timedelta(minutes=1), 1000 + i) for i in range(140)
+    ] + [_listed(version.label, asked_at + datetime.timedelta(minutes=2), 900)]
+    with override_settings(builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)]):
+        await builder.adopt_runs(database_service)
+    assert ((await _stored(database_service, version)).spec or {})["builder"].get("run_id") == "900"
+
+    partial = await _lost(database_service, asked_at)
+    builder_github.runs_listed = lambda request: httpx.Response(  # type: ignore[method-assign]
+        200, json={"total_count": 150, "workflow_runs": []}
+    )
+    with override_settings(builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)]):
+        await builder.adopt_runs(database_service)
+    assert ((await _stored(database_service, partial)).spec or {})["builder"].get("asked") is True
+    assert "could not be looked for" in caplog.text
+
+    environments_db = database_service.get_environments_db()
+    unknown = await _resolving(database_service, {**_record(), "builder": {"role": "repo-v2ecoli", "asked": True}})
+    await environments_db.note_builder(
+        unknown.database_id, repository=ROLE_REPOSITORY.name, repository_id=ROLE_REPOSITORY.repository_id
+    )
+    await environments_db.set_failure(unknown.database_id, "lost")
+    with override_settings(builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)]):
+        await builder.adopt_runs(database_service)
+    assert unknown.database_id not in [v.database_id for v in await environments_db.builder_runs_lost()]
+    assert ((await _stored(database_service, unknown)).spec or {})["builder"]["asked"] is True  # counted still
+    public = await _resolving(
+        database_service, {**_record(), "builder": {"role": None, "asked": True, "asked_at": "x"}}
+    )
+    await environments_db.set_failure(public.database_id, "lost")
+    assert public.database_id not in [v.database_id for v in await environments_db.builder_runs_lost()]

@@ -15,7 +15,7 @@ Secret (`kustomize/scripts/sealed_secret_github_app.sh --name builder-app` seals
 | 1 | The builder role, which also gates draft #611's user versions; a commit checked against a branch of the entry's own repository | in review (#622) |
 | 2 | The builder repository and its workflow; dispatch, the run's report, the version recorded and pulled | in review (#622); the workflow is `assets/builder/.github/workflows/build.yml`, for the builder repository |
 | 3 | Private entries: a private builder repository | in review (#622): the settings, the trust and the dispatch; the private sources' fetch and the image's return are not built yet |
-| 4 | Listed catalog entries, if admitted (open question 4); caps and clean-up | in review (#622): the per-builder cap, the check of the repository before a dispatch, the month's private minutes, the cancelling of a failed version's run; the rest — |
+| 4 | Listed catalog entries, if admitted (open question 4); caps and clean-up | in review (#622): the per-builder cap, the check of the repository before a dispatch, the month's private minutes, the cancelling of a failed version's run, the finding of a run whose dispatch answer was lost; the rest — |
 | 5 | The user's page on the docs site ("Building your own commits"), with the release that turns it on | — |
 
 ## Context
@@ -153,8 +153,11 @@ together (default 1,000), all roles counted as one.
   after its report) is cancelled, with a token that may write Actions in its repository alone; it then spends no more
   than its failure job (which a cancel runs: it is `always()`), and is measured once it ended. A run whose version is
   building or ready is left. The public repository's runs, which spend nothing, are not cancelled.
-- A run whose dispatch answer was lost (asked, no run recorded) is counted, but neither cancelled nor measured until
-  it is found by its name (`build <version>`): step 4's next part.
+- A run whose dispatch answer was lost (asked, no run recorded) is looked for by the name it was dispatched under (the
+  workflow's `run-name`, `build <version>`) among the role repository's dispatched runs made from its dispatch to its
+  version's deadline (ten minutes either side, for the clocks): one so named, no other version's, is recorded as its
+  (then cancelled and measured as any). Once that time has passed, none so named means none started, and it no longer
+  counts; of two so named, neither is taken, and it stays counted at its longest, looked for no more.
 - Every job runs in a run's first attempt alone, so a re-run spends no minute; that holds for runs at an approved
   commit, so a builder repository's main moves to a new builder commit (`create_builder_repository.sh --replace`) and
   the commits before the guard are taken out of `BUILDER_WORKFLOW_SHAS`.

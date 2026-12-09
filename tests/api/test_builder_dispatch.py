@@ -8,6 +8,7 @@ dispatch event", API version 2026-03-10: a 200 with `workflow_run_id`, `run_url`
 for a real builder repository is proven live only once one exists (docs/plan-builder-versions.md, open question 1)."""
 
 import base64
+import datetime
 import logging
 import shlex
 from typing import Any
@@ -166,6 +167,13 @@ async def test_a_version_whose_run_is_not_known_fails_saying_why(
     assert stored.spec.get("builder", {}).get("asked", "taken out") == (
         True if installed and not refused else "taken out"
     )
+    # where it was sent, and when, so its run is found by its name there though the answer was lost (`adopt_runs`)
+    if installed:
+        record = stored.spec["builder"]
+        assert (record["repository"], record["repository_id"]) == (REPOSITORY.name, REPOSITORY.repository_id)
+        assert record["label"] == version.label  # the name its run is dispatched under
+        asked_at = datetime.datetime.fromisoformat(record["asked_at"])
+        assert abs(datetime.datetime.now(datetime.UTC) - asked_at) < datetime.timedelta(minutes=1)
     assert not _credentials_in(stored.failure, builder_github)
     assert not _credentials_in(caplog.text, builder_github)
 

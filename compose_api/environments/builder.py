@@ -25,7 +25,7 @@ from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
 from compose_api.db.services.environments_db import BuilderBuild, ReportOutcome
 from compose_api.environments import pixi
-from compose_api.environments.builder_tokens import MAIN, BuilderRepository, RunWord
+from compose_api.environments.builder_tokens import DISPATCH, MAIN, BuilderRepository, RunWord
 from compose_api.environments.github_app import GITHUB_API, GitHubApp, GitHubAppError
 from compose_api.simulation import builds
 from compose_api.simulation.build_k8s import DESCRIBE_ENV, INSPECTIONS, Inspection, inspection_of, readings_script
@@ -215,8 +215,16 @@ async def dispatch(
     try:
         async with _github(token) as client:
             await _preflight(client, repository)
-            # counted at its longest from here (`private_minutes`): a run may start though GitHub's answer is lost
-            await database_service.get_environments_db().note_builder(version.database_id, asked=True)
+            # counted at its longest from here (`private_minutes`): a run may start though GitHub's answer is lost, and
+            # is then found by its name in the repository asked, among its runs since (`adopt_runs`)
+            await database_service.get_environments_db().note_builder(
+                version.database_id,
+                asked=True,
+                asked_at=datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+                label=version.label,  # the run's name, though its environment be renamed
+                repository=repository.name,
+                repository_id=repository.repository_id,
+            )
             answer = await client.post(f"/repos/{owner}/{name}/actions/workflows/{workflow}/dispatches", json=request)
             answer.raise_for_status()
     except httpx.HTTPStatusError as e:  # its message names the request and the status, never a header
@@ -367,7 +375,116 @@ async def watch_runs(database_service: DatabaseService) -> None:
         runs.setdefault(repository, []).append(version)
     for repository, versions in runs.items():
         await _watch(database_service, repository, versions)
+    await adopt_runs(database_service)
     await measure_runs(database_service)
+
+
+#: the most this server's clock and GitHub's may differ: a run is looked for from this long before its dispatch, and
+#: until this long after its version's deadline (the run is known by its name; the times only bound the listing)
+_CLOCK_MARGIN = datetime.timedelta(minutes=10)
+#: the most pages of a workflow's runs listed: GitHub lists at most 1,000 runs for a query with `created`
+_RUN_PAGES = 10
+
+
+async def adopt_runs(database_service: DatabaseService) -> None:
+    """Find the run of each failed private builder version whose dispatch was sent but whose answer was lost (it may
+    have started a run, which would spend minutes unmeasured and uncancelled): by its name (the workflow's `run-name`,
+    ``build <version>``, as dispatched), among the workflow's dispatched runs made from its dispatch to its version's
+    deadline, in the repository it was asked of. One run so named, no other version's, is recorded as its
+    (`note_builder`), then cancelled if still going and measured as any (`measure_runs`). Once that time has passed
+    (GitHub may be slow to make a run, but not past a version's deadline), none so named means none started, so it no
+    longer counts; more than one, or a record it cannot be looked for by, is no longer looked for, and stays counted at
+    its longest."""
+    settings = get_settings()
+    repositories = tuple(r for r in BuilderRepository.all_of(settings) if r.role is not None)
+    runs: dict[BuilderRepository, list[EnvironmentVersion]] = {}
+    for version in await database_service.get_environments_db().builder_runs_lost():
+        repository = dispatched_to(version, repositories)
+        if repository is not None:
+            runs.setdefault(repository, []).append(version)
+    for repository, versions in runs.items():
+        owner, name = repository.name.split("/")
+        app = GitHubApp(settings.builder_app_id, settings.builder_app_key_file)
+        try:
+            token, _ = await app.installation_token(
+                owner, [name], {"actions": "read"}, access="workflow access", transport=transport
+            )
+        except GitHubAppError as e:
+            logger.warning("%s's runs could not be listed: %s", repository.name, e)
+            continue
+        async with _github(token) as client:
+            for version in versions:
+                try:
+                    await _adopt(database_service, client, repository, version)
+                except (httpx.HTTPError, TypeError, ValueError) as e:
+                    logger.warning("The run of %s could not be looked for: %s", version.label, e)
+
+
+async def _adopt(
+    database_service: DatabaseService,
+    client: httpx.AsyncClient,
+    repository: BuilderRepository,
+    version: EnvironmentVersion,
+) -> None:
+    """`adopt_runs`' looking for one version's run. `TypeError` or `ValueError` for an answer not in its form."""
+    environments_db = database_service.get_environments_db()
+    record = (version.spec or {})["builder"]
+    try:
+        asked_at = datetime.datetime.fromisoformat(record["asked_at"])
+        named_for = f"build {record.get('label', version.label)}"
+        last = asked_at + datetime.timedelta(seconds=get_settings().builder_run_deadline_seconds) + _CLOCK_MARGIN
+    except (KeyError, TypeError, ValueError):  # a record from before its dispatch kept when: looked for never again
+        await environments_db.note_builder(version.database_id, lost="it cannot be looked for")
+        logger.warning("The run of %s cannot be looked for: it stays counted at its longest", version.label)
+        return
+    late = datetime.datetime.now(datetime.UTC) > last  # this is the last look
+    listed = await _runs_of(client, repository, f"{_iso(asked_at - _CLOCK_MARGIN)}..{_iso(last)}")
+    named = []
+    for run in listed:
+        if isinstance(run, dict) and run.get("display_title") == named_for:
+            run_id, html_url = run.get("id"), run.get("html_url")
+            if type(run_id) is not int or run_id <= 0 or not isinstance(html_url, str):
+                raise TypeError("GitHub's answer does not name the run")
+            if await environments_db.builder_version_of_run(str(run_id)) is None:  # never another version's
+                named.append((str(run_id), html_url))
+    if len(named) == 1:
+        await environments_db.note_builder(version.database_id, run_id=named[0][0], html_url=named[0][1])
+        logger.info("%s's run, whose dispatch answer was lost, is run %s", version.label, named[0][0])
+    elif named:
+        logger.warning("%d runs are named for %s: none is taken as its", len(named), version.label)
+        if late:
+            await environments_db.note_builder(version.database_id, lost=f"{len(named)} runs are named for it")
+    elif late:
+        await environments_db.note_builder(version.database_id, asked=None)
+        logger.info("%s's dispatch started no run: it no longer counts against the month's minutes", version.label)
+
+
+def _iso(when: datetime.datetime) -> str:
+    return when.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+async def _runs_of(client: httpx.AsyncClient, repository: BuilderRepository, created: str) -> list[object]:
+    """The builder workflow's dispatched runs made within ``created`` (a range, `from..to`), page by page.
+    `ValueError` for answers that list only some of them, `TypeError` for one not in that form."""
+    workflow = posixpath.basename(repository.workflow)
+    listed: list[object] = []
+    total: object = None
+    for page in range(1, _RUN_PAGES + 1):
+        answer = await client.get(
+            f"/repos/{repository.name}/actions/workflows/{workflow}/runs",
+            params={"event": DISPATCH, "created": created, "per_page": 100, "page": page},
+        )
+        answer.raise_for_status()
+        body = answer.json()
+        if not isinstance(body, dict) or not isinstance(body.get("workflow_runs"), list):
+            raise TypeError("GitHub's answer does not list the workflow's runs")
+        listed += body["workflow_runs"]
+        total = body.get("total_count")
+        if not body["workflow_runs"] or not isinstance(total, int) or len(listed) >= total:
+            break
+    if len(listed) != total:
+        raise ValueError("GitHub's answers list only some of the workflow's runs")
+    return listed
 
 
 async def measure_runs(database_service: DatabaseService) -> None:

@@ -198,6 +198,11 @@ class FakeBuilderGitHub(FakeGitHub):
     #: (GitHub's "Accepted"), or with ``cancel_answer``
     cancelled: list[tuple[str, str]] = field(default_factory=list)
     cancel_answer: int = 202
+    #: the workflow's runs, as `GET .../actions/workflows/{file}/runs` lists them (each with `event`, `created_at`,
+    #: `display_title`, `id`, `html_url`), filtered by its `event` and `created` (`>=` an ISO time) as GitHub does;
+    #: each listing's query kept in ``run_lists``
+    workflow_runs: list[dict[str, Any]] = field(default_factory=list)
+    run_lists: list[dict[str, str]] = field(default_factory=list)
     #: when set, the token an `actions: write` mint gives (others give `TOKEN`): a run's cancelling then needs it, and
     #: its description and jobs need `TOKEN`, as GitHub refuses a read-only token a write and the reverse is the test's
     write_token: str | None = None
@@ -242,7 +247,29 @@ class FakeBuilderGitHub(FakeGitHub):
             return httpx.Response(status, content=body)
         return httpx.Response(status, json=body)
 
+    def runs_listed(self, request: httpx.Request) -> httpx.Response:
+        """The workflow's runs (`workflow_runs`) as GitHub lists them for the request's `event`, `created` (`>=from`, or
+        `from..to`, both ends included, ISO times as GitHub compares them) and page (`per_page` at most 100)."""
+        params = dict(request.url.params)
+        self.run_lists.append(params)
+        if request.headers.get("authorization") != f"Bearer {TOKEN}":
+            return httpx.Response(403, json={"message": "Resource not accessible by integration"})
+        created = params.get("created", "")
+        start, _, end = created.removeprefix(">=").partition("..")
+        runs = [
+            run
+            for run in self.workflow_runs
+            if run["event"] == params.get("event", run["event"])
+            and (not start or run["created_at"] >= start)
+            and (not end or run["created_at"] <= end)
+        ]
+        per_page, page = min(int(params.get("per_page", 30)), 100), int(params.get("page", 1))
+        listed = runs[(page - 1) * per_page : page * per_page]
+        return httpx.Response(200, json={"total_count": len(runs), "workflow_runs": listed})
+
     def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and "/actions/workflows/" in request.url.path and request.url.path.endswith("/runs"):
+            return self.runs_listed(request)
         if self.write_token and request.method == "POST" and request.url.path.endswith("/access_tokens"):
             asked = json.loads(request.content)
             if asked.get("permissions") == {"actions": "write"}:
