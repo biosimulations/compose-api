@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from compose_api.api.main import app
 from compose_api.authentication import JwksCache
-from compose_api.config import override_settings
+from compose_api.config import get_settings, override_settings
 from compose_api.db.database_service import DatabaseServiceSQL
 from compose_api.db.services.environments_db import EnvironmentsORMExecutor
 from compose_api.db.tables.environment_tables import ORMEnvironmentVersion
@@ -191,9 +191,25 @@ class FakeBuilderGitHub(FakeGitHub):
     runs: dict[str, tuple[int, Any]] = field(default_factory=dict)
     asked: list[tuple[str, httpx.Headers]] = field(default_factory=list)
     asked_of: list[str] = field(default_factory=list)
+    #: a repository's description, by name, in place of the one its settings give (`described`)
+    repositories: dict[str, tuple[int, Any]] = field(default_factory=dict)
+
+    @staticmethod
+    def described(name: str) -> tuple[int, Any]:
+        """A configured builder repository as GitHub describes it, by the ids and visibility its settings give."""
+        for repository in BuilderRepository.all_of(get_settings()):
+            if repository.name == name:
+                body = {"id": int(repository.repository_id), "owner": {"id": int(repository.owner_id)}}
+                return 200, {**body, "private": repository.role is not None}
+        return 404, {"message": "Not Found"}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         repository, _, run = request.url.path.removeprefix("/repos/").partition("/actions/runs/")
+        if request.method == "GET" and not run and repository.count("/") == 1:
+            if request.headers.get("authorization") != f"Bearer {TOKEN}":
+                return httpx.Response(401, json={"message": "Bad credentials"})
+            status, body = self.repositories.get(repository) or self.described(repository)
+            return httpx.Response(status, json=body)
         if request.method == "GET" and run:
             self.asked.append((run, request.headers))
             self.asked_of.append(repository)

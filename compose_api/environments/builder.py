@@ -213,6 +213,7 @@ async def dispatch(
     request = {"ref": MAIN.removeprefix("refs/heads/"), "inputs": {"version": version.label}}
     try:
         async with _github(token) as client:
+            await _preflight(client, repository)
             answer = await client.post(f"/repos/{owner}/{name}/actions/workflows/{workflow}/dispatches", json=request)
             answer.raise_for_status()
     except httpx.HTTPError as e:  # its message names the request and the status, never a header
@@ -223,6 +224,27 @@ async def dispatch(
     ):  # its report will not be taken (`awaiting`): the run recorded first, if any, is the version's
         raise NotItsRunError(f"{version.label} has a run already, or is no longer resolving: run {run_id} is not its")
     return run_id
+
+
+async def _preflight(client: httpx.AsyncClient, repository: BuilderRepository) -> None:
+    """Before any run is started (so no minute is spent and no log is written): the repository GitHub names
+    ``repository`` is still the one configured, by its id and its owner's (not another that took the name), and private
+    if it is a role's (a run's logs and artifacts are as visible as its repository), public if it is not (the cluster
+    pulls its package anonymously). Its main's commit is not asked (that would need the App to read contents): a run at
+    a commit not approved cannot report (`BuilderTokenVerifier`). Asked with the dispatch's own token (every App token
+    may read a repository's metadata)."""
+    answer = await client.get(f"/repos/{repository.name}")
+    answer.raise_for_status()
+    try:
+        body = answer.json()
+        found = (str(body["id"]), str(body["owner"]["id"]), body["private"])
+    except (ValueError, TypeError, KeyError) as e:
+        raise BuilderDispatchError(f"GitHub did not describe {repository.name}") from e
+    if found[:2] != (repository.repository_id, repository.owner_id):
+        raise BuilderDispatchError(f"{repository.name} is not the builder repository configured (its ids differ)")
+    if found[2] is not (repository.role is not None):
+        said = "public" if repository.role is not None else "private"
+        raise BuilderDispatchError(f"{repository.name} is {said}: no run is started in it")
 
 
 def _run_of(answer: httpx.Response) -> tuple[str, str]:

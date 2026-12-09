@@ -163,6 +163,39 @@ async def test_a_version_whose_run_is_not_known_fails_saying_why(
     assert not _credentials_in(caplog.text, builder_github)
 
 
+_ID = int(REPOSITORY.repository_id)
+_IDS: dict[str, Any] = {"id": _ID, "owner": {"id": int(REPOSITORY.owner_id)}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("described", "reason"),
+    [
+        ((200, {**_IDS, "private": True}), f"{OWNER}/{NAME} is private: no run is started in it"),
+        ((200, {**_IDS, "id": _ID + 1, "private": False}), "is not the builder repository configured"),
+        ((200, {**_IDS, "owner": {"id": 1}, "private": False}), "is not the builder repository configured"),
+        ((200, {"id": _ID}), f"GitHub did not describe {OWNER}/{NAME}"),
+        ((404, {"message": "Not Found"}), f"GitHub did not start {OWNER}/{NAME}'s workflow"),
+    ],
+    ids=["made private", "another repository by its name", "moved to another owner", "undescribed", "gone"],
+)
+async def test_a_repository_that_is_not_the_one_configured_is_given_no_run(
+    database_service: DatabaseServiceSQL,
+    builder_github: FakeBuilderGitHub,
+    described: tuple[int, Any],
+    reason: str,
+) -> None:
+    """Falsified if a run is started before GitHub has said the repository is the one configured, by its ids and its
+    visibility: the public builder repository's package is pulled anonymously, and a run elsewhere spends minutes."""
+    builder_github.repositories[REPOSITORY.name] = described
+    version = await _resolving(database_service)
+    await builder.start(database_service, version)
+    stored = await database_service.get_environments_db().get_version(version.database_id)
+    assert stored is not None and stored.state == VersionState.FAILED
+    assert stored.failure is not None and reason in stored.failure
+    assert builder_github.dispatched == []
+
+
 @pytest.mark.asyncio
 async def test_a_service_with_no_builder_repository_dispatches_nothing(
     database_service: DatabaseServiceSQL, monkeypatch: pytest.MonkeyPatch

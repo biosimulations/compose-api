@@ -239,6 +239,38 @@ async def test_a_private_entrys_builder_version_is_built_in_its_roles_private_re
 
 
 @pytest.mark.asyncio
+async def test_a_private_entrys_version_is_not_started_in_its_roles_repository_once_that_is_public(
+    api: FastAPI,
+    github: list[httpx.Request],
+    builder_github: FakeBuilderGitHub,
+    database_service: DatabaseServiceSQL,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Falsified if a run is started in a role's repository that GitHub says is public (made so after it was
+    configured): its logs and artifacts would be public. Asked before the dispatch, so no run and no minute is spent."""
+    _marked_private(monkeypatch, {ENTRY: PRIVATE_ROLE})
+
+    async def token_for(sources: Any, min_lifetime: int = 0) -> str:
+        return "ghs_sources"
+
+    monkeypatch.setattr(source_credentials, "token_for", token_for)
+    owner, name = ROLE_REPOSITORY.repository.split("/")
+    builder_github.installed[owner] = {name}
+    ids = {"id": int(ROLE_REPOSITORY.repository_id), "owner": {"id": int(ROLE_REPOSITORY.owner_id)}}
+    builder_github.repositories[ROLE_REPOSITORY.repository] = (200, {**ids, "private": False})
+    holder = _Caller(subject=BUILDER.subject, roles=BUILDER.roles | {PRIVATE_ROLE})
+    with override_settings(builder_role_repositories=[ROLE_REPOSITORY]):
+        created = await _post(api, _body(), holder)
+    assert created.status_code == 201, created.text
+    stored = await _stored(database_service, created.json()["database_id"])
+    assert (stored.state, stored.failure) == (
+        VersionState.FAILED,
+        f"its build could not be started: {ROLE_REPOSITORY.repository} is public: no run is started in it",
+    )
+    assert builder_github.dispatched == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("private", "configured", "said"),
     [
