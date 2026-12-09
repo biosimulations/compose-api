@@ -578,7 +578,11 @@ async def test_an_ended_private_runs_minutes_are_kept_as_github_bills_them(
         await builder.measure_runs(database_service)
     stored = await _stored(database_service, role)
     assert stored.spec is not None and stored.spec["builder"].get("minutes") == minutes
-    assert builder_github.minted == [{"repositories": [role_name], "permissions": {"actions": "read"}}]
+    read = {"repositories": [role_name], "permissions": {"actions": "read"}}
+    # its version failed: a run still going is cancelled (`_cancel`), with a token minted then
+    write = {"repositories": [role_name], "permissions": {"actions": "write"}}
+    assert builder_github.minted == ([read, write] if case == "run not ended" else [read])
+    assert [run for run, _ in builder_github.cancelled] == ([RUN] if case == "run not ended" else [])
     assert ("could not be measured" in caplog.text) is (case in {"partly listed", "no times", "not found"})
     assert ("not approved" in caplog.text) is (case == "not approved")
 
@@ -691,3 +695,71 @@ async def test_the_window_holds_in_the_database_sessions_own_time_zone(database_
                     zone,
                     offset,
                 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("described", "answer", "cancelled", "warned"),
+    [
+        (_run("in_progress"), 202, True, False),
+        (_run("queued"), 202, True, False),
+        (_run("in_progress"), 409, True, False),  # it ended meanwhile
+        (_run("in_progress"), 500, True, True),  # tried again at the next pass
+        (_run("in_progress", head_sha="3" * 40), 202, True, False),  # at a commit not approved: cancelled all the same
+        (_run("completed", "cancelled"), 202, False, False),  # ended: measured, nothing to cancel
+    ],
+    ids=["running", "queued", "ended meanwhile", "not cancelled", "not approved", "ended"],
+)
+async def test_a_private_run_still_going_when_its_version_reached_its_deadline_is_cancelled(
+    database_service: DatabaseServiceSQL,
+    builder_github: FakeBuilderGitHub,
+    caplog: pytest.LogCaptureFixture,
+    described: tuple[int, Any],
+    answer: int,
+    cancelled: bool,
+    warned: bool,
+) -> None:
+    """Falsified if a private run still queued or running once its version failed at its deadline is not cancelled
+    (it would go on spending the month's minutes, up to its longest, for a version that takes nothing from it), is
+    cancelled with a token that may do more than write Actions in its repository alone, or an ended run is asked to."""
+    role_owner, role_name = ROLE_REPOSITORY.name.split("/")
+    builder_github.installed[role_owner] = {role_name}
+    role = await _dispatched(database_service, repository=ROLE_REPOSITORY)
+    await _made_ago(database_service, role, get_settings().builder_run_deadline_seconds + 60)
+    builder_github.runs[RUN] = described
+    builder_github.jobs[RUN] = [_job("00:00", "01:00", conclusion="cancelled")]
+    builder_github.cancel_answer = answer
+    builder_github.write_token = "ghs_write"  # noqa: S105 (a fake token)
+    with override_settings(builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)]):
+        await builder.watch_runs(database_service)
+    stored = await _stored(database_service, role)
+    assert stored.state == VersionState.FAILED and stored.failure == LATE
+    assert builder_github.cancelled == ([(RUN, "Bearer ghs_write")] if cancelled else [])
+    write = {"repositories": [role_name], "permissions": {"actions": "write"}}
+    assert (write in builder_github.minted) is cancelled
+    assert builder_github.minted.count(write) <= 1
+    assert ("could not be cancelled" in caplog.text) is warned
+    assert stored.spec is not None and stored.spec["builder"].get("minutes") == (1 if not cancelled else None)
+
+
+@pytest.mark.asyncio
+async def test_a_private_run_whose_version_has_its_report_is_not_cancelled(
+    database_service: DatabaseServiceSQL, builder_github: FakeBuilderGitHub
+) -> None:
+    """Falsified if a run still finishing after its version took its report (its last steps, after the report) is
+    cancelled: the version stands on that run."""
+    role_owner, role_name = ROLE_REPOSITORY.name.split("/")
+    builder_github.installed[role_owner] = {role_name}
+    role = await _dispatched(database_service, repository=ROLE_REPOSITORY)
+    await database_service.get_environments_db().set_failure(role.database_id, "set aside")
+    async with database_service.async_sessionmaker() as session, session.begin():
+        await session.execute(
+            update(ORMEnvironmentVersion)
+            .where(ORMEnvironmentVersion.id == role.database_id)
+            .values(state=VersionState.READY.value, failure=None)
+        )
+    builder_github.runs[RUN] = _run("in_progress")
+    with override_settings(builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)]):
+        await builder.measure_runs(database_service)
+    assert builder_github.cancelled == []
+    assert {"repositories": [role_name], "permissions": {"actions": "write"}} not in builder_github.minted

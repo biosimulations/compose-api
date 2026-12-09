@@ -194,6 +194,13 @@ class FakeBuilderGitHub(FakeGitHub):
     asked: list[tuple[str, httpx.Headers]] = field(default_factory=list)
     asked_of: list[str] = field(default_factory=list)
     jobs: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    #: each run asked to be cancelled (`POST .../runs/{id}/cancel`), with the token it was asked with; answered 202
+    #: (GitHub's "Accepted"), or with ``cancel_answer``
+    cancelled: list[tuple[str, str]] = field(default_factory=list)
+    cancel_answer: int = 202
+    #: when set, the token an `actions: write` mint gives (others give `TOKEN`): a run's cancelling then needs it, and
+    #: its description and jobs need `TOKEN`, as GitHub refuses a read-only token a write and the reverse is the test's
+    write_token: str | None = None
     #: a repository's description, by name, in place of the one its settings give (`described`)
     repositories: dict[str, tuple[int, Any]] = field(default_factory=dict)
 
@@ -216,24 +223,39 @@ class FakeBuilderGitHub(FakeGitHub):
         per_page, page = min(int(params.get("per_page", 30)), 100), int(params.get("page", 1))
         return {"total_count": len(jobs), "jobs": jobs[(page - 1) * per_page : page * per_page]}
 
+    def of_run(self, request: httpx.Request, repository: str, run: str) -> httpx.Response:
+        """A run's description, its jobs (`listed`), or its cancelling (`POST .../cancel`)."""
+        self.asked_of.append(repository)
+        if request.method == "POST":
+            self.cancelled.append((run.removesuffix("/cancel"), request.headers["authorization"]))
+        else:
+            self.asked.append((run, request.headers))
+        needed = self.write_token if request.method == "POST" and self.write_token else TOKEN
+        if request.headers["authorization"] != f"Bearer {needed}":
+            return httpx.Response(403, json={"message": "Resource not accessible by integration"})
+        if request.method == "POST":
+            return httpx.Response(self.cancel_answer, json={})
+        if run not in self.runs and run.removesuffix("/jobs") in self.jobs:
+            return httpx.Response(200, json=self.listed(run.removesuffix("/jobs"), request.url.params))
+        status, body = self.runs.get(run, (404, {"message": "Not Found"}))
+        if isinstance(body, bytes):  # an answer that is not JSON
+            return httpx.Response(status, content=body)
+        return httpx.Response(status, json=body)
+
     def handle(self, request: httpx.Request) -> httpx.Response:
+        if self.write_token and request.method == "POST" and request.url.path.endswith("/access_tokens"):
+            asked = json.loads(request.content)
+            if asked.get("permissions") == {"actions": "write"}:
+                self.minted.append(asked)
+                return httpx.Response(201, json={"token": self.write_token, "expires_at": "2099-01-01T00:00:00Z"})
         repository, _, run = request.url.path.removeprefix("/repos/").partition("/actions/runs/")
         if request.method == "GET" and not run and repository.count("/") == 1:
             if request.headers.get("authorization") != f"Bearer {TOKEN}":
                 return httpx.Response(401, json={"message": "Bad credentials"})
             status, body = self.repositories.get(repository) or self.described(repository)
             return httpx.Response(status, json=body)
-        if request.method == "GET" and run:
-            self.asked.append((run, request.headers))
-            self.asked_of.append(repository)
-            if request.headers["authorization"] != f"Bearer {TOKEN}":
-                return httpx.Response(401, json={"message": "Bad credentials"})
-            if run not in self.runs and run.removesuffix("/jobs") in self.jobs:
-                return httpx.Response(200, json=self.listed(run.removesuffix("/jobs"), request.url.params))
-            status, body = self.runs.get(run, (404, {"message": "Not Found"}))
-            if isinstance(body, bytes):  # an answer that is not JSON
-                return httpx.Response(status, content=body)
-            return httpx.Response(status, json=body)
+        if run and request.method in ("GET", "POST"):
+            return self.of_run(request, repository, run)
         if "authorization" in request.headers and not request.url.path.endswith("/dispatches"):
             self.app_jwts.append(request.headers["authorization"].removeprefix("Bearer "))
         if request.method == "POST" and request.url.path.endswith("/dispatches"):

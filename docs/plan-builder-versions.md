@@ -15,7 +15,7 @@ Secret (`kustomize/scripts/sealed_secret_github_app.sh --name builder-app` seals
 | 1 | The builder role, which also gates draft #611's user versions; a commit checked against a branch of the entry's own repository | in review (#622) |
 | 2 | The builder repository and its workflow; dispatch, the run's report, the version recorded and pulled | in review (#622); the workflow is `assets/builder/.github/workflows/build.yml`, for the builder repository |
 | 3 | Private entries: a private builder repository | in review (#622): the settings, the trust and the dispatch; the private sources' fetch and the image's return are not built yet |
-| 4 | Listed catalog entries, if admitted (open question 4); caps and clean-up | in review (#622): the per-builder cap, the check of the repository before a dispatch, the month's private minutes; the rest — |
+| 4 | Listed catalog entries, if admitted (open question 4); caps and clean-up | in review (#622): the per-builder cap, the check of the repository before a dispatch, the month's private minutes, the cancelling of a failed version's run; the rest — |
 | 5 | The user's page on the docs site ("Building your own commits"), with the release that turns it on | — |
 
 ## Context
@@ -149,6 +149,12 @@ together (default 1,000), all roles counted as one.
   answer was lost.
 - A run made before the month began counts in it too, while it may still be spending (up to its version's deadline to
   start, then its longest): too much, never too little.
+- A private run still queued or running once its version failed (its deadline passed, it was re-run, or it failed
+  after its report) is cancelled, with a token that may write Actions in its repository alone; it then spends no more
+  than its failure job (which a cancel runs: it is `always()`), and is measured once it ended. A run whose version is
+  building or ready is left. The public repository's runs, which spend nothing, are not cancelled.
+- A run whose dispatch answer was lost (asked, no run recorded) is counted, but neither cancelled nor measured until
+  it is found by its name (`build <version>`): step 4's next part.
 - Every job runs in a run's first attempt alone, so a re-run spends no minute; that holds for runs at an approved
   commit, so a builder repository's main moves to a new builder commit (`create_builder_repository.sh --replace`) and
   the commits before the guard are taken out of `BUILDER_WORKFLOW_SHAS`.
