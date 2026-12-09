@@ -75,6 +75,9 @@ This table answers the question a reviewer asks first, and step 5's user page re
 ## The builder repository and its workflow (step 2)
 
 A repository holding only the workflow, under the same organization; its `main` is protected (open question 1).
+`scripts/create_builder_repository.sh` makes one, the public one or an access role's private one, from one
+deterministic commit of `assets/builder`, so a single approved `BUILDER_WORKFLOW_SHAS` commit covers every builder
+repository; `--sha` prints that commit, and `--dry-run` the GitHub calls it would make.
 `workflow_dispatch` takes one input, the version's id, which is not a secret; fetch gets everything else (B5).
 
 1. **fetch** (trusted, `id-token: write`): gets the version's build files from this service (`pixi.toml`, the runner,
