@@ -8,6 +8,7 @@ needs the simulator only its report gives it.
 
 import asyncio
 import base64
+import datetime
 import json
 import logging
 import math
@@ -214,9 +215,15 @@ async def dispatch(
     try:
         async with _github(token) as client:
             await _preflight(client, repository)
+            # counted at its longest from here (`private_minutes`): a run may start though GitHub's answer is lost
+            await database_service.get_environments_db().note_builder(version.database_id, asked=True)
             answer = await client.post(f"/repos/{owner}/{name}/actions/workflows/{workflow}/dispatches", json=request)
             answer.raise_for_status()
-    except httpx.HTTPError as e:  # its message names the request and the status, never a header
+    except httpx.HTTPStatusError as e:  # its message names the request and the status, never a header
+        if _refused(e.response.status_code):  # GitHub started nothing: its run will spend no minute
+            await database_service.get_environments_db().note_builder(version.database_id, asked=None)
+        raise BuilderDispatchError(f"GitHub did not start {repository.name}'s workflow: {e}") from e
+    except httpx.HTTPError as e:
         raise BuilderDispatchError(f"GitHub did not start {repository.name}'s workflow: {e}") from e
     run_id, html_url = _run_of(answer)
     if not await database_service.get_environments_db().set_builder_run(
@@ -224,6 +231,12 @@ async def dispatch(
     ):  # its report will not be taken (`awaiting`): the run recorded first, if any, is the version's
         raise NotItsRunError(f"{version.label} has a run already, or is no longer resolving: run {run_id} is not its")
     return run_id
+
+
+def _refused(status: int) -> bool:
+    """That GitHub, answering ``status``, refused the request outright (a client error that is not a time-out or a
+    request to slow down, either of which the request may have got past): for a dispatch, that no run was started."""
+    return 400 <= status < 500 and status not in (408, 429)
 
 
 async def _preflight(client: httpx.AsyncClient, repository: BuilderRepository) -> None:
@@ -354,6 +367,101 @@ async def watch_runs(database_service: DatabaseService) -> None:
         runs.setdefault(repository, []).append(version)
     for repository, versions in runs.items():
         await _watch(database_service, repository, versions)
+    await measure_runs(database_service)
+
+
+async def measure_runs(database_service: DatabaseService) -> None:
+    """Keep the minutes each private builder version's ended run spent (`note_builder`), so the month's count
+    (`private_minutes`) takes them in place of the run's longest: each job's time from start to end, of every attempt,
+    rounded up to the minute, as GitHub bills it. A run not ended (`_measurable`), at a commit not approved, that GitHub
+    does not describe, or whose repository is no longer configured, is left (and counted at its longest) until a later
+    pass."""
+    settings = get_settings()
+    repositories = {r.role: r for r in BuilderRepository.all_of(settings) if r.role is not None}
+    unmeasured = await database_service.get_environments_db().builder_runs_unmeasured()
+    runs: dict[BuilderRepository, list[EnvironmentVersion]] = {}
+    for version in unmeasured:
+        repository = dispatched_to(version, tuple(repositories.values()))
+        if repository is not None:
+            runs.setdefault(repository, []).append(version)
+    for repository, versions in runs.items():
+        owner, name = repository.name.split("/")
+        app = GitHubApp(settings.builder_app_id, settings.builder_app_key_file)
+        try:
+            token, _ = await app.installation_token(
+                owner, [name], {"actions": "read"}, access="workflow access", transport=transport
+            )
+        except GitHubAppError as e:
+            logger.warning("%s's runs could not be measured: %s", repository.name, e)
+            continue
+        async with _github(token) as client:
+            for version in versions:
+                run_id = (version.spec or {})["builder"]["run_id"]
+                run = f"/repos/{owner}/{name}/actions/runs/{run_id}"
+                try:
+                    if not await _measurable(client, run, repository):
+                        continue
+                    minutes = _billed_minutes(await _jobs_of(client, run))
+                except (httpx.HTTPError, TypeError, ValueError) as e:
+                    logger.warning("Run %s of %s could not be measured: %s", run_id, version.label, e)
+                    continue
+                if minutes is not None:
+                    await database_service.get_environments_db().note_builder(version.database_id, minutes=minutes)
+
+
+async def _measurable(client: httpx.AsyncClient, run: str, repository: BuilderRepository) -> bool:
+    """That ``run`` has ended (as a whole: a job not yet scheduled is not listed among its jobs) and ran the workflow at
+    a commit approved: each approved commit's jobs run in a run's first attempt alone, so its minutes, once measured,
+    stay as measured though it is re-run. A run at another commit (main changed under the service) is never measured,
+    so it is counted at its longest. `TypeError` for an answer not in GitHub's form."""
+    answer = await client.get(run)
+    answer.raise_for_status()
+    body = answer.json()
+    if not isinstance(body, dict):
+        raise TypeError("GitHub's answer does not describe the run")
+    if body.get("head_sha") not in repository.approved_workflow_shas:
+        logger.warning("Run %s is at a commit not approved: it stays counted at its longest", run)
+        return False
+    return body.get("status") == "completed"
+
+
+#: the most pages of a run's jobs asked for: far more than the workflow's four jobs over any attempts it is re-run
+_JOB_PAGES = 10
+
+
+async def _jobs_of(client: httpx.AsyncClient, run: str) -> list[object]:
+    """Every job of every attempt of ``run`` (`GET {run}/jobs?filter=all`, whose default is the latest attempt's alone),
+    page by page. `ValueError` for answers that list only some of them, `TypeError` for one not in that form."""
+    jobs: list[object] = []
+    for page in range(1, _JOB_PAGES + 1):
+        answer = await client.get(f"{run}/jobs", params={"filter": "all", "per_page": 100, "page": page})
+        answer.raise_for_status()
+        body = answer.json()
+        if not isinstance(body, dict) or not isinstance(body.get("jobs"), list):
+            raise TypeError("GitHub's answer does not list the run's jobs")
+        jobs += body["jobs"]
+        if not body["jobs"] or len(jobs) >= body.get("total_count", 0):
+            break
+    if len(jobs) != body.get("total_count"):
+        raise ValueError("GitHub's answers list only some of the run's jobs")
+    return jobs
+
+
+def _billed_minutes(jobs: list[object]) -> int | None:
+    """The minutes a run's ``jobs`` (`_jobs_of`) spent, each job's rounded up to the minute; None while any has not
+    ended. A job skipped spent none. `TypeError` for a job not in that form."""
+    minutes = 0
+    for job in jobs:
+        if not isinstance(job, dict) or job.get("status") != "completed":
+            return None
+        if job.get("conclusion") == "skipped":
+            continue
+        started, ended = job.get("started_at"), job.get("completed_at")
+        if not isinstance(started, str) or not isinstance(ended, str):
+            raise TypeError("a finished job's times are missing")
+        seconds = (datetime.datetime.fromisoformat(ended) - datetime.datetime.fromisoformat(started)).total_seconds()
+        minutes += max(0, math.ceil(seconds / 60))
+    return minutes
 
 
 async def _watch(

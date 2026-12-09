@@ -137,6 +137,8 @@ async def test_a_version_whose_interfaces_could_not_be_read_back_is_not_dispatch
         ((200, ["not", "an", "object"]), True, "did not name the run it started"),
         ((422, {"message": "Workflow does not have 'workflow_dispatch' trigger"}), True, "did not start"),
         ((404, {"message": "Not Found"}), True, f"GitHub did not start {OWNER}/{NAME}'s workflow"),
+        ((429, {"message": "slow down"}), True, "429 Too Many Requests"),  # may have got past: may have started
+        ((502, {"message": "Bad Gateway"}), True, "502 Bad Gateway"),
         ((200, DOCUMENTED), False, f"GitHub gave no workflow access to {OWNER}/{{{NAME}}}"),  # App not installed
     ],
 )
@@ -158,7 +160,12 @@ async def test_a_version_whose_run_is_not_known_fails_saying_why(
     assert stored is not None and stored.state == VersionState.FAILED
     assert stored.failure is not None and stored.failure.startswith("its build could not be started: ")
     assert reason in stored.failure
-    assert stored.spec is not None and "builder" not in stored.spec  # no run is believed
+    assert stored.spec is not None and "run_id" not in stored.spec.get("builder", {})  # no run is believed
+    # sent (the App gave a token) and not refused outright, its run may have started: counted at its longest
+    refused = 400 <= answer[0] < 500 and answer[0] != 429
+    assert stored.spec.get("builder", {}).get("asked", "taken out") == (
+        True if installed and not refused else "taken out"
+    )
     assert not _credentials_in(stored.failure, builder_github)
     assert not _credentials_in(caplog.text, builder_github)
 

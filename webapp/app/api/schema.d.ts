@@ -626,7 +626,8 @@ export interface paths {
          *     at least one moves; a private entry is built in its access role's private builder repository, one role per
          *     version (422 for one this service has none for). It is runnable, and visible, by its creator alone (and
          *     administrators), is never made the default, and counts in its creator's versions being built (429 over the
-         *     limit). It is `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
+         *     limit; a private entry's, too, past the minutes this month's private builds may spend: 429). It is `resolving`
+         *     while its run builds it, then `building` while its image is pulled, then `ready`.
          */
         post: operations["create-mash-up-version"];
         delete?: never;
@@ -4842,7 +4843,7 @@ export interface operations {
                     "application/json": components["schemas"]["UnprocessableError"];
                 };
             };
-            /** @description A builder version: too many of the caller's versions are resolving or building */
+            /** @description A builder version: too many of the caller's versions are resolving or building; or, of a private entry, this month's private builds have spent the minutes they may */
             429: {
                 headers: {
                     [name: string]: unknown;

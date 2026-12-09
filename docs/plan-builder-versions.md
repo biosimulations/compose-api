@@ -15,7 +15,7 @@ Secret (`kustomize/scripts/sealed_secret_github_app.sh --name builder-app` seals
 | 1 | The builder role, which also gates draft #611's user versions; a commit checked against a branch of the entry's own repository | in review (#622) |
 | 2 | The builder repository and its workflow; dispatch, the run's report, the version recorded and pulled | in review (#622); the workflow is `assets/builder/.github/workflows/build.yml`, for the builder repository |
 | 3 | Private entries: a private builder repository | in review (#622): the settings, the trust and the dispatch; the private sources' fetch and the image's return are not built yet |
-| 4 | Listed catalog entries, if admitted (open question 4); caps and clean-up | the per-builder cap only (#622); the rest — |
+| 4 | Listed catalog entries, if admitted (open question 4); caps and clean-up | in review (#622): the per-builder cap, the check of the repository before a dispatch, the month's private minutes; the rest — |
 | 5 | The user's page on the docs site ("Building your own commits"), with the release that turns it on | — |
 
 ## Context
@@ -127,11 +127,40 @@ private entries (the clone Secret) do not change.
   Actions logs and artifacts) is then only that role's code, so access to one repository, granted or leaked, reaches no
   other role's entries: the same boundary the access roles already draw. Each new private role adds a repository and
   its App installation.
-- **The pull credential is short-lived and travels on standard input.** For each pull the service mints a token that can
+- **Superseded: the pull credential.** GitHub's container registry refuses GitHub App tokens, so a private build's image
+  comes back as the run's Actions artifact instead (steps 5 and 6), and no registry credential is used. As first
+  decided: **the pull credential is short-lived and travels on standard input.** For each pull the service mints a token that can
   only read packages, valid for about an hour, and sends it over the SSH connection's standard input into the pull
   command's environment, never in its arguments or a file, so it shows in no process list or log, and a leaked one
   expires. Before it is built: check that the container registry accepts such a token for a private package, and a
   test shows the token in neither the command line nor any log.
+
+**Minutes (step 4).** A private repository's runs spend its organization's plan's Actions allowance (GitHub Free for
+organizations: $12 of compute a month, about 2,000 minutes of the Linux runners the workflow uses, shared with every
+other private repository there), so the private builds of a calendar month (UTC) may spend `builder_private_minutes_max`
+together (default 1,000), all roles counted as one.
+- Each run counts at its longest (`RUN_MINUTES`: the sum of the workflow's jobs' `timeout-minutes` and two minutes a
+  job, for the rounding up and a job's end after its limit; held to the file by a test) from the moment its version is
+  made until its jobs' minutes are measured once the run ended: every attempt's jobs, each rounded up to the minute, as
+  GitHub bills them. A recorded run not yet measured counts however long ago its version was made (a run may wait in
+  GitHub's queue past any bound), and a run at a commit not approved is never measured, so counts at its longest.
+- A version that failed before its run was asked for counts none, nor does one GitHub refused outright (a client error
+  other than a time-out or a request to slow down); one whose dispatch may have got through counts, even if GitHub's
+  answer was lost.
+- A run made before the month began counts in it too, while it may still be spending (up to its version's deadline to
+  start, then its longest): too much, never too little.
+- Every job runs in a run's first attempt alone, so a re-run spends no minute; that holds for runs at an approved
+  commit, so a builder repository's main moves to a new builder commit (`create_builder_repository.sh --replace`) and
+  the commits before the guard are taken out of `BUILDER_WORKFLOW_SHAS`.
+- A request whose run could take the month past the ceiling is refused (429), counted under one lock, so two at once
+  cannot both pass. That also bounds how many private runs build at once (two, at the default), so there is no separate
+  cap on them; the public repository's runs spend no paid minutes and are not counted. `POST …/check` does not count
+  minutes: like GitHub's answer, they are the request's.
+
+The ceiling counts this service's runs alone, and leaves the rest of the allowance to the organization's other private
+repositories; whether use past the allowance is billed or stopped is the organization's own budget setting.
+Storage is not counted here: artifacts and packages share 500 MB on GitHub Free, billed by the hour past it, so a
+private build's image, which comes back as the run's artifact (steps 5 and 6), is compressed and deleted once taken.
 
 **Until step 3, a stopgap:** an administrator makes a version of a private entry at a commit on a branch of the
 entry's own repository, built in-cluster as any administrator's version is, for an entry the manifest flags `updates:

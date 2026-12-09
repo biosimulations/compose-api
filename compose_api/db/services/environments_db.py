@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, override
 
-from sqlalchemy import ColumnElement, Select, and_, func, not_, select, update
+from sqlalchemy import ColumnElement, DateTime, Select, and_, func, literal, not_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -30,6 +30,30 @@ class TooManyBuildingError(Exception):
     def __init__(self, building: int, cap: int) -> None:
         super().__init__(f"{building} of your versions are building (at most {cap})")
         self.building, self.cap = building, cap
+
+
+class PrivateMinutesSpentError(Exception):
+    """A builder version of a private entry refused: this month's private builds have counted so many minutes that
+    one more, at its longest, would pass the ceiling (docs/plan-builder-versions.md, "Private entries")."""
+
+    def __init__(self, counted: int, ceiling: int, run: int) -> None:
+        super().__init__(
+            f"this month's private builds have counted {counted} of their {ceiling} minutes,"
+            f" and one more may take {run}"
+        )
+        self.counted, self.ceiling, self.run = counted, ceiling, run
+
+
+@dataclass(frozen=True)
+class PrivateMinutes:
+    """The minutes this month's private builds may spend together (``ceiling``), and the most one may (``run``): what
+    each is counted at until its run's minutes are measured. Counted over the versions made ``since`` (aware): the
+    month's start, less the longest a run made before it may still be spending (`builder_tokens.private_minutes_since`).
+    """
+
+    ceiling: int
+    run: int
+    since: datetime.datetime
 
 
 @dataclass(frozen=True)
@@ -153,12 +177,35 @@ class EnvironmentsDatabaseService(ABC):
         entries: list[str] | None = None,
         *,
         building_cap: int | None = None,
+        private_minutes: PrivateMinutes | None = None,
     ) -> EnvironmentVersion:
         """A new composed version, `resolving`, as the next number, with no simulator until its lock exists
         (docs/plan-environment-composition.md, step 4). A mash-up that is new is made with it, with ``entries``, in the
         same transaction: a request that fails before this leaves no environment behind. With ``building_cap``, a
         version restricted to its creator (a builder version) is refused with `TooManyBuildingError` when that many of
-        the creator's versions are resolving or building, counted as `create_version` counts them."""
+        the creator's versions are resolving or building, counted as `create_version` counts them. With
+        ``private_minutes``, a builder version whose record names an access role (built in that role's private builder
+        repository, on the minutes its organization pays for past its plan's) is refused with
+        `PrivateMinutesSpentError` when one more run, at its longest, would take this month's private builds past the
+        ceiling (`private_minutes`), counted under one lock for every such request."""
+
+    @abstractmethod
+    async def private_minutes(self, run: int, since: datetime.datetime) -> int:
+        """The minutes the private builder versions made ``since`` (aware), and those made
+        before whose recorded run is not measured yet, have spent: each its run's measured
+        minutes (`note_builder`), or ``run`` (its longest) until they are, or none for one that failed before its run
+        was asked for."""
+
+    @abstractmethod
+    async def builder_runs_unmeasured(self) -> list[EnvironmentVersion]:
+        """The builder versions of an access role whose run was recorded and is no longer awaited (its version ready,
+        building or failed) but whose minutes are not kept yet (`note_builder`), however long ago they were made: each
+        counts at its longest until then (`private_minutes`)."""
+
+    @abstractmethod
+    async def note_builder(self, version_id: int, **fields: Any) -> None:
+        """Add ``fields`` to a builder version's record (its spec's `builder`): that its run was asked for (`asked`),
+        or the minutes its run spent (`minutes`), measured once it ended. A field given as None is taken out."""
 
     @abstractmethod
     async def set_resolved(
@@ -465,11 +512,14 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
         entries: list[str] | None = None,
         *,
         building_cap: int | None = None,
+        private_minutes: PrivateMinutes | None = None,
     ) -> EnvironmentVersion:
         async with self.async_session_maker() as session, session.begin():
             env = await self._lock_environment(session, environment, kind, entries)
             if building_cap is not None and source.restricted_to is not None:
                 await self._within_cap(session, source.restricted_to, building_cap)
+            if private_minutes is not None and ((source.spec or {}).get("builder") or {}).get("role") is not None:
+                await self._within_private_minutes(session, private_minutes)
             version = ORMEnvironmentVersion(
                 environment_id=env.id,
                 env=env,
@@ -758,6 +808,63 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                 await self._within_cap(session, subject, building_cap)
             await session.execute(update(ORMEnvironmentVersion).where(row).values(state=VersionState.BUILDING.value))
 
+    @classmethod
+    async def _within_private_minutes(cls, session: AsyncSession, budget: PrivateMinutes) -> None:
+        """`PrivateMinutesSpentError` when one more private run, at its longest, would pass the month's ceiling. Counted
+        under one lock held until the transaction ends, so requests at the same moment take turns and each counts the
+        version the one before it made."""
+        await session.execute(select(func.pg_advisory_xact_lock(func.hashtext("builder-private-minutes"))))
+        counted = await cls._private_minutes(session, budget.run, budget.since)
+        if counted + budget.run > budget.ceiling:
+            raise PrivateMinutesSpentError(counted, budget.ceiling, budget.run)
+
+    @staticmethod
+    async def _private_minutes(session: AsyncSession, run: int, since: datetime.datetime) -> int:
+        rows = await session.execute(
+            select(ORMEnvironmentVersion.spec, ORMEnvironmentVersion.state).where(
+                ORMEnvironmentVersion.spec.has_key("builder"), _counted_since(since)
+            )
+        )
+        counted = 0
+        for spec, state in rows:
+            record = spec["builder"] or {}
+            if record.get("role") is None:  # the public builder repository's runs spend no paid minutes
+                continue
+            if "minutes" in record:
+                counted += int(record["minutes"])
+            elif "run_id" in record or "asked" in record or state != VersionState.FAILED.value:
+                counted += run  # its run may be running, or may yet be started: at its longest until measured
+        return counted
+
+    @override
+    async def private_minutes(self, run: int, since: datetime.datetime) -> int:
+        async with self.async_session_maker() as session:
+            return await self._private_minutes(session, run, since)
+
+    @override
+    async def builder_runs_unmeasured(self) -> list[EnvironmentVersion]:
+        async with self.async_session_maker() as session:
+            rows = await session.scalars(
+                select(ORMEnvironmentVersion).where(
+                    ORMEnvironmentVersion.spec.has_key("builder"),
+                    ORMEnvironmentVersion.state != VersionState.RESOLVING.value,
+                    _unmeasured(),
+                )
+            )
+            return [row.to_environment_version() for row in rows]
+
+    @override
+    async def note_builder(self, version_id: int, **fields: Any) -> None:
+        async with self.async_session_maker() as session, session.begin():
+            version = await session.get(
+                ORMEnvironmentVersion, version_id, with_for_update={"of": ORMEnvironmentVersion}
+            )
+            if version is None:
+                raise LookupError(f"no environment version {version_id}")
+            recorded = {**((version.spec or {}).get("builder") or {}), **fields}
+            builder = {key: value for key, value in recorded.items() if value is not None}
+            version.spec = {**(version.spec or {}), "builder": builder}
+
     @staticmethod
     async def _lock_creator(session: AsyncSession, subject: str) -> None:
         """A lock on ``subject``'s user versions until the transaction ends (taken again in it, it is still held)."""
@@ -905,3 +1012,17 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
             default_source=source or DEPLOYMENT,
             versions=await self.list_versions(environment),
         )
+
+
+def _counted_since(since: datetime.datetime) -> ColumnElement[bool]:
+    """A builder version made ``since`` (aware), or one made before whose recorded run is not measured yet: a run may
+    wait in GitHub's queue past any bound, and is counted until it ended and was measured. ``since`` is compared with
+    `created_at` (the database session's local time, `now()`) in that time zone, whichever it is."""
+    local = func.timezone(func.current_setting("TimeZone"), literal(since, DateTime(timezone=True)))
+    return or_(ORMEnvironmentVersion.created_at >= local, _unmeasured())
+
+
+def _unmeasured() -> ColumnElement[bool]:
+    """A builder version of an access role whose run was recorded, its minutes not kept yet (`note_builder`)."""
+    builder = ORMEnvironmentVersion.spec["builder"]
+    return and_(builder["role"].astext.is_not(None), builder.has_key("run_id"), not_(builder.has_key("minutes")))

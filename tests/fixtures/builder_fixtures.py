@@ -183,7 +183,9 @@ class FakeBuilderGitHub(FakeGitHub):
     """GitHub as the builder App sees it: its token minted as `FakeGitHub` mints one (each App JWT it was sent kept in
     ``app_jwts``), then the dispatch, answered with ``answer`` (status, body; None for no body) when it carries that
     token, and a run, by its id, answered with ``runs``' (status, body; 404 for a run not there) when it does, the
-    repository it was asked of kept in ``asked_of``."""
+    repository it was asked of kept in ``asked_of``. A run's jobs, by its id, in ``jobs`` (each with its `run_attempt`),
+    are listed as GitHub lists them (`GET .../runs/{id}/jobs`: the latest attempt's alone unless `filter=all`, a page at
+    a time); ``runs`` answers in their place for a run in both."""
 
     answer: tuple[int, Any] = (200, DOCUMENTED)
     dispatched: list[tuple[str, httpx.Headers, Any]] = field(default_factory=list)
@@ -191,6 +193,7 @@ class FakeBuilderGitHub(FakeGitHub):
     runs: dict[str, tuple[int, Any]] = field(default_factory=dict)
     asked: list[tuple[str, httpx.Headers]] = field(default_factory=list)
     asked_of: list[str] = field(default_factory=list)
+    jobs: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     #: a repository's description, by name, in place of the one its settings give (`described`)
     repositories: dict[str, tuple[int, Any]] = field(default_factory=dict)
 
@@ -202,6 +205,16 @@ class FakeBuilderGitHub(FakeGitHub):
                 body = {"id": int(repository.repository_id), "owner": {"id": int(repository.owner_id)}}
                 return 200, {**body, "private": repository.role is not None}
         return 404, {"message": "Not Found"}
+
+    def listed(self, run: str, params: httpx.QueryParams) -> dict[str, Any]:
+        """A run's jobs as GitHub lists them, for ``params`` (docs.github.com, rest/actions/workflow-jobs: `filter`
+        latest by default, `per_page` at most 100 and 30 by default, `page` from 1)."""
+        jobs = self.jobs[run]
+        if params.get("filter", "latest") == "latest":
+            latest = max((job["run_attempt"] for job in jobs), default=1)
+            jobs = [job for job in jobs if job["run_attempt"] == latest]
+        per_page, page = min(int(params.get("per_page", 30)), 100), int(params.get("page", 1))
+        return {"total_count": len(jobs), "jobs": jobs[(page - 1) * per_page : page * per_page]}
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         repository, _, run = request.url.path.removeprefix("/repos/").partition("/actions/runs/")
@@ -215,6 +228,8 @@ class FakeBuilderGitHub(FakeGitHub):
             self.asked_of.append(repository)
             if request.headers["authorization"] != f"Bearer {TOKEN}":
                 return httpx.Response(401, json={"message": "Bad credentials"})
+            if run not in self.runs and run.removesuffix("/jobs") in self.jobs:
+                return httpx.Response(200, json=self.listed(run.removesuffix("/jobs"), request.url.params))
             status, body = self.runs.get(run, (404, {"message": "Not Found"}))
             if isinstance(body, bytes):  # an answer that is not JSON
                 return httpx.Response(status, content=body)

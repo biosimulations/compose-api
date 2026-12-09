@@ -108,7 +108,7 @@ def test_the_failure_job_reports_any_run_that_did_not_publish(workflow: dict[Any
     each, and not whether `failure()` holds after a time-out."""
     failure = workflow["jobs"]["failure"]
     assert failure["needs"] == ["fetch", "build", "publish"]
-    assert failure["if"] == "always() && needs.publish.result != 'success'"
+    assert failure["if"] == "always() && github.run_attempt == '1' && needs.publish.result != 'success'"
 
 
 def test_the_run_builds_from_the_files_it_is_given_and_reports_what_the_service_takes(
@@ -129,3 +129,25 @@ def test_the_run_builds_from_the_files_it_is_given_and_reports_what_the_service_
     assert "package=\"ghcr.io/$(printf '%s' \"$REPOSITORY\" | tr '[:upper:]' '[:lower:]')\"" in publish
     assert jobs["publish"]["steps"][-1]["env"]["REPOSITORY"] == "${{ github.repository }}"
     assert jobs["publish"]["environment"] == "publish"
+
+
+def test_a_run_is_counted_at_no_fewer_minutes_than_its_jobs_may_take(workflow: dict[Any, Any]) -> None:
+    """Falsified if a job's time limit is raised, or a job added (or one made many by a matrix, or by calling another
+    workflow), or a job moved to a runner billed at more than a minute a minute, without the minutes each private run
+    is counted at until measured (`RUN_MINUTES`) following: a month's private builds could then pass their ceiling."""
+    from compose_api.environments.builder_tokens import RUN_MINUTES
+
+    jobs = workflow["jobs"].values()
+    assert all("strategy" not in job and "uses" not in job for job in jobs)
+    # a standard Linux runner's minute is billed as one (Windows', macOS' and larger runners' at more)
+    assert {job["runs-on"] for job in jobs} == {"ubuntu-24.04"}
+    limits = [job["timeout-minutes"] for job in jobs]
+    assert all(type(limit) is int for limit in limits)  # an expression's would be known only at run time
+    assert sum(limits) + 2 * len(limits) == RUN_MINUTES
+
+
+def test_no_job_runs_in_a_re_run(workflow: dict[Any, Any]) -> None:
+    """Falsified if a job may run when the run is re-run: its minutes would be spent again (anyone who may re-run it
+    could spend the month's minutes), though compose-api takes no word from a re-run."""
+    for name, job in workflow["jobs"].items():
+        assert "github.run_attempt == '1'" in job["if"].split(" && "), name

@@ -8,12 +8,15 @@ GitHub's commits API answers as captured (tests/environments/test_branch_commits
 GitHub's documentation gives it (tests/fixtures/builder_fixtures.py). The routes, the service's rules and the database
 are real; the cluster's lock and build are replaced, and asked whether they were started."""
 
+import asyncio
+import contextlib
+import datetime
 from collections.abc import Iterator
 from typing import Any
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from compose_api.api.routers import registry as registry_router
 from compose_api.authorization import get_caller
@@ -23,8 +26,10 @@ from compose_api.db.services.environments_db import EnvironmentsORMExecutor, Ver
 from compose_api.db.tables.environment_tables import ORMEnvironmentVersion
 from compose_api.environments import builder, lifecycle, source_credentials
 from compose_api.environments import service as environment_service
+from compose_api.environments.builder_tokens import RUN_MINUTES
 from compose_api.registry.manifest import Manifest, RegistryEntry, load_manifest
 from compose_api.simulation.models import EnvironmentVersion, NewMashUpVersion, VersionState
+from tests.api.test_builder_failure import _made_at
 from tests.environments.test_branch_commits import (
     ADMIN,
     BRANCH,
@@ -563,3 +568,119 @@ async def test_a_private_version_whose_roles_repository_is_gone_fails_and_is_nev
         "its build could not be started: this service has no builder repository for it",
     )
     assert (builder_github.dispatched, builder_github.minted) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_private_builds_are_refused_past_the_months_minutes_and_a_measured_run_frees_the_rest(
+    api: FastAPI,
+    github: list[httpx.Request],
+    builder_github: FakeBuilderGitHub,
+    database_service: DatabaseServiceSQL,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Falsified if a private build is made when its run, at its longest, would take the month's private builds past
+    their ceiling (its organization's minutes would run out, or be billed), or if a run measured at fewer minutes still
+    holds its longest: each run is counted at `RUN_MINUTES` until its minutes are measured."""
+    _marked_private(monkeypatch, {ENTRY: PRIVATE_ROLE})
+
+    async def token_for(sources: Any, min_lifetime: int = 0) -> str:
+        return "ghs_sources"
+
+    monkeypatch.setattr(source_credentials, "token_for", token_for)
+    owner, name = ROLE_REPOSITORY.repository.split("/")
+    builder_github.installed[owner] = {name}
+    holder = _Caller(subject=BUILDER.subject, roles=BUILDER.roles | {PRIVATE_ROLE})
+    settings = {
+        "builder_role_repositories": [ROLE_REPOSITORY],
+        "builder_private_minutes_max": RUN_MINUTES + 20,
+        "user_versions_building_max": 5,
+    }
+    with override_settings(**settings):
+        first = await _post(api, _body(), holder)
+        refused = await _post(api, _body(), holder)
+    assert first.status_code == 201, first.text
+    assert refused.status_code == 429
+    said = f"this month's private builds have counted {RUN_MINUTES} of their {RUN_MINUTES + 20} minutes"
+    assert said in refused.json()["detail"]
+    assert len(builder_github.dispatched) == 1
+    await database_service.get_environments_db().note_builder(first.json()["database_id"], minutes=20)
+    # made just before this month began (UTC), its run may have spent its minutes in this month: they count
+    now = datetime.datetime.now(datetime.UTC)
+    month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    first_version = await _stored(database_service, first.json()["database_id"])
+    await _made_at(database_service, first_version, month - datetime.timedelta(minutes=10))
+    with override_settings(**{**settings, "builder_private_minutes_max": RUN_MINUTES + 19}):
+        short = await _post(api, _body(), holder)
+    assert short.status_code == 429, short.text
+    with override_settings(**settings):
+        second = await _post(api, _body(), holder)
+    assert second.status_code == 201, second.text  # 20 measured + one more at its longest: within the ceiling
+
+
+@pytest.mark.asyncio
+async def test_a_public_builder_version_spends_none_of_the_private_minutes(
+    api: FastAPI, github: list[httpx.Request], builder_github: FakeBuilderGitHub
+) -> None:
+    """Falsified if a version built in the public builder repository, whose runs spend no paid minutes, is counted
+    against (or refused by) the month's private minutes."""
+    with override_settings(builder_private_minutes_max=1):
+        created = await _post(api, _body(), BUILDER)
+    assert created.status_code == 201, created.text
+
+
+@pytest.mark.asyncio
+async def test_two_private_builds_asked_at_once_with_room_for_one_make_one(
+    api: FastAPI,
+    github: list[httpx.Request],
+    builder_github: FakeBuilderGitHub,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Falsified if two people's requests at the same moment, of two mash-ups (each mash-up's requests take turns
+    already), with the month's minutes left for one run, both make a private build (each counted before the other's
+    version was made): the ceiling would be passed by a run. Each count
+    waits (three seconds at most) for the other's, so without the lock both are taken before either version is made."""
+    _marked_private(monkeypatch, {ENTRY: PRIVATE_ROLE})
+    count = EnvironmentsORMExecutor._private_minutes
+    counts: list[int] = []
+    both = asyncio.Event()
+
+    async def counted_together(session: Any, run: int, since: datetime.datetime) -> int:
+        counts.append(await count(session, run, since))
+        if len(counts) == 2:
+            both.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(both.wait(), 3)
+        return counts[-1]
+
+    monkeypatch.setattr(EnvironmentsORMExecutor, "_private_minutes", staticmethod(counted_together))
+
+    async def token_for(sources: Any, min_lifetime: int = 0) -> str:
+        return "ghs_sources"
+
+    monkeypatch.setattr(source_credentials, "token_for", token_for)
+    owner, name = ROLE_REPOSITORY.repository.split("/")
+    builder_github.installed[owner] = {name}
+    callers = {
+        subject: _Caller(subject=subject, roles=BUILDER.roles | {PRIVATE_ROLE})
+        for subject in ("auth0|student-a", "auth0|student-b")
+    }
+
+    async def signed_in(request: Request) -> _Caller | None:
+        return callers[request.headers["x-caller"]]
+
+    api.dependency_overrides[get_caller] = signed_in
+    another = {**_body(), "with": [o for o in OTHERS if o != "viva-basic-processes"]}  # one no other entry needs
+    with override_settings(builder_role_repositories=[ROLE_REPOSITORY], builder_private_minutes_max=RUN_MINUTES + 20):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://t") as client:
+            answers = await asyncio.gather(
+                *(
+                    client.post(MASH_UPS, json=body, headers={"x-caller": subject})
+                    for subject, body in zip(callers, (_body(), another), strict=True)
+                )
+            )
+    assert sorted(answer.status_code for answer in answers) == [201, 429], [
+        (answer.status_code, answer.json().get("environment") or answer.json().get("detail")) for answer in answers
+    ]
+    assert len(builder_github.dispatched) == 1
+    refused = next(answer for answer in answers if answer.status_code == 429)
+    assert "this month's private builds have counted" in refused.json()["detail"]

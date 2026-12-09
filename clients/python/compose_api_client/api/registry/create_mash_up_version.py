@@ -125,8 +125,9 @@ def sync_detailed(
     (and
     administrators), is never made the default, and counts in its creator's versions being built (429
     over the
-    limit). It is `resolving` while its run builds it, then `building` while its image is pulled, then
-    `ready`.
+    limit; a private entry's, too, past the minutes this month's private builds may spend: 429). It is
+    `resolving`
+    while its run builds it, then `building` while its image is pulled, then `ready`.
 
     Args:
         body (NewMashUpVersion): A version of the mash-up of exactly these registry entries (an
@@ -193,8 +194,9 @@ def sync(
     (and
     administrators), is never made the default, and counts in its creator's versions being built (429
     over the
-    limit). It is `resolving` while its run builds it, then `building` while its image is pulled, then
-    `ready`.
+    limit; a private entry's, too, past the minutes this month's private builds may spend: 429). It is
+    `resolving`
+    while its run builds it, then `building` while its image is pulled, then `ready`.
 
     Args:
         body (NewMashUpVersion): A version of the mash-up of exactly these registry entries (an
@@ -256,8 +258,9 @@ async def asyncio_detailed(
     (and
     administrators), is never made the default, and counts in its creator's versions being built (429
     over the
-    limit). It is `resolving` while its run builds it, then `building` while its image is pulled, then
-    `ready`.
+    limit; a private entry's, too, past the minutes this month's private builds may spend: 429). It is
+    `resolving`
+    while its run builds it, then `building` while its image is pulled, then `ready`.
 
     Args:
         body (NewMashUpVersion): A version of the mash-up of exactly these registry entries (an
@@ -322,8 +325,9 @@ async def asyncio(
     (and
     administrators), is never made the default, and counts in its creator's versions being built (429
     over the
-    limit). It is `resolving` while its run builds it, then `building` while its image is pulled, then
-    `ready`.
+    limit; a private entry's, too, past the minutes this month's private builds may spend: 429). It is
+    `resolving`
+    while its run builds it, then `building` while its image is pulled, then `ready`.
 
     Args:
         body (NewMashUpVersion): A version of the mash-up of exactly these registry entries (an

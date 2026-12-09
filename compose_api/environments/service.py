@@ -10,9 +10,9 @@ from typing import Any, NamedTuple
 
 from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
-from compose_api.db.services.environments_db import VersionSource
+from compose_api.db.services.environments_db import PrivateMinutes, VersionSource
 from compose_api.environments import builder, pixi, source_credentials, uv_export
-from compose_api.environments.builder_tokens import BuilderRepository
+from compose_api.environments.builder_tokens import RUN_MINUTES, BuilderRepository, private_minutes_since
 from compose_api.registry import upstream
 from compose_api.registry.access import entry_roles
 from compose_api.registry.environments import Composition, EnvironmentSpec, load_environments, spec_problems
@@ -283,7 +283,8 @@ async def create_composed(
     it moves at least one entry, each to a commit on a branch (B2, whatever the entry's flag), so it is restricted to
     its maker; its private entries, if any, are built in their role's private builder repository (`builder_role`); and
     it is recorded with a `builder` naming that role, or empty (its run is recorded when it is dispatched), counted in
-    its maker's ``building_cap``."""
+    its maker's ``building_cap``; one naming a role is refused (`PrivateMinutesSpentError`) when its run, at its
+    longest, would take this month's private builds past ``builder_private_minutes_max``."""
     composition, manifest, moves = check_composed(environment, request, bundled=bundled, builder=builder)
     manifest, moved = await _moved(manifest, moves)
     restricted = restrict_to_maker or any("branch" in m for m in moved.values())
@@ -329,6 +330,15 @@ async def create_composed(
         source,
         entries=environment.entries if environment.kind == "mash-up" else None,
         building_cap=building_cap,
+        private_minutes=(
+            PrivateMinutes(
+                get_settings().builder_private_minutes_max,
+                RUN_MINUTES,
+                private_minutes_since(datetime.datetime.now(datetime.UTC)),
+            )
+            if builder
+            else None
+        ),
     )
 
 

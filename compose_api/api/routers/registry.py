@@ -31,7 +31,7 @@ from compose_api.authorization import (
 from compose_api.common.gateway.models import RouterConfig
 from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
-from compose_api.db.services.environments_db import TooManyBuildingError
+from compose_api.db.services.environments_db import PrivateMinutesSpentError, TooManyBuildingError
 from compose_api.db.services.simulators_db import SimulatorUse
 from compose_api.dependencies import (
     get_database_service,
@@ -673,7 +673,10 @@ async def _may_make_mash_up_versions(caller: OptionalCaller) -> Caller:
             " configured"
         ),
         422: error("The entries cannot be composed, or a commit is not one its entry may move to", UnprocessableError),
-        429: error("A builder version: too many of the caller's versions are resolving or building"),
+        429: error(
+            "A builder version: too many of the caller's versions are resolving or building; or, of a private entry,"
+            " this month's private builds have spent the minutes they may"
+        ),
         502: error("A commit could not be checked with GitHub; nothing was recorded"),
         503: error("Its private repositories cannot be read now; nothing was recorded"),
     },
@@ -701,7 +704,8 @@ async def create_mash_up_version(
     at least one moves; a private entry is built in its access role's private builder repository, one role per
     version (422 for one this service has none for). It is runnable, and visible, by its creator alone (and
     administrators), is never made the default, and counts in its creator's versions being built (429 over the
-    limit). It is `resolving` while its run builds it, then `building` while its image is pulled, then `ready`."""
+    limit; a private entry's, too, past the minutes this month's private builds may spend: 429). It is `resolving`
+    while its run builds it, then `building` while its image is pulled, then `ready`."""
     builds_on_github = await _builds_on_github_within_cap(caller)
     try:
         version = await lifecycle.mash_up_version(
@@ -709,6 +713,10 @@ async def create_mash_up_version(
         )
     except TooManyBuildingError as e:
         raise _too_many(e) from e
+    except PrivateMinutesSpentError as e:
+        raise HTTPException(
+            status_code=429, detail=f"{e}: ask again next month, or an administrator raises the ceiling"
+        ) from e
     except VersionRequestError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except environment_service.UpstreamCheckError as e:

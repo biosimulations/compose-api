@@ -266,6 +266,13 @@ class Settings(BaseSettings):
     # never ends, or a GitHub that cannot be asked.
     builder_watch_interval_seconds: Annotated[int, Field(gt=0)] = 300
     builder_run_deadline_seconds: Annotated[int, Field(gt=0)] = 24 * 3600
+    # The minutes a calendar month's builds in the access roles' private builder repositories may spend together, on
+    # the minutes their organization's plan gives private repositories (GitHub Free: 2,000 a month, shared with every
+    # other private repository there; past them a run is billed or refused). Each run counts at its longest (the sum of
+    # its workflow's jobs' timeout-minutes) until its jobs' minutes are measured, so a run never takes the month past
+    # this: a request that could is refused (429). Set it well below the plan's minutes, leaving the organization's
+    # other private repositories theirs.
+    builder_private_minutes_max: Annotated[int, Field(gt=0)] = 1000
 
     # The static web UI build served at /ui (webapp/, `npm run generate`). Absent: the API runs without a UI.
     webapp_dist_dir: str = f"{REPO_ROOT}/webapp/.output/public"

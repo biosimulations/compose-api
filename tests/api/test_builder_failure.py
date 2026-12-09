@@ -4,19 +4,20 @@ run ended or was re-run without a report, or at a deadline. Each fails only a ve
 Against the real app and database; GitHub (its key server, its App's tokens, its runs) is stood in for."""
 
 import asyncio
+import datetime
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import func, update
+from sqlalchemy import DateTime, func, literal, text, update
 
 from compose_api.api import main
-from compose_api.config import BuilderRoleRepository, override_settings
+from compose_api.config import BuilderRoleRepository, get_settings, override_settings
 from compose_api.db.database_service import DatabaseService, DatabaseServiceSQL
 from compose_api.db.services.environments_db import EnvironmentsORMExecutor, ReportOutcome
 from compose_api.db.tables.environment_tables import ORMEnvironmentVersion
 from compose_api.environments import builder, lifecycle
-from compose_api.environments.builder_tokens import RunWord
+from compose_api.environments.builder_tokens import RUN_MINUTES, RunWord, private_minutes_since
 from compose_api.simulation import images
 from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion, VersionState
 from tests.api.test_authentication import app_with_test_auth0  # noqa: F401
@@ -25,6 +26,7 @@ from tests.api.test_builder_report import _build, _report, _stored
 from tests.api.test_builder_report import _token as _report_token
 from tests.environments.test_mash_up_creation import fresh  # noqa: F401
 from tests.fixtures.builder_fixtures import (
+    APPROVED,
     HTML_URL,
     NAME,
     REPOSITORY,
@@ -39,6 +41,8 @@ from tests.fixtures.private_source_fixtures import TOKEN
 FAILED_ON_GITHUB = f"its build failed on GitHub: {HTML_URL}"
 #: the deadline as the settings hold it by default, in a version's failure
 LATE = "its build did not report within 24 hours"
+#: counting from long before any version a test makes
+SINCE = datetime.datetime(2000, 1, 1, tzinfo=datetime.UTC)
 
 
 def _failure_token(github_actions: FakeGitHubActions, **claims: Any) -> dict[str, str]:
@@ -175,9 +179,17 @@ async def test_any_other_caller_is_refused_and_fails_nothing(
 # --- GitHub's word on the run ----------------------------------------------------------------------------------------
 
 
-def _run(status: str, conclusion: str | None = None, attempt: int = 1) -> tuple[int, dict[str, Any]]:
+def _run(
+    status: str, conclusion: str | None = None, attempt: int = 1, head_sha: str = APPROVED
+) -> tuple[int, dict[str, Any]]:
     """GitHub's answer for the run (`GET /repos/{owner}/{repo}/actions/runs/{id}`), in the fields read."""
-    return 200, {"id": int(RUN), "status": status, "conclusion": conclusion, "run_attempt": attempt}
+    return 200, {
+        "id": int(RUN),
+        "status": status,
+        "conclusion": conclusion,
+        "run_attempt": attempt,
+        "head_sha": head_sha,
+    }
 
 
 ENDED = "its build's run on GitHub ended ({}) without a report: " + HTML_URL
@@ -475,9 +487,12 @@ async def test_each_run_is_asked_of_the_repository_it_was_dispatched_to(
     builder_github.runs.update({"13801234560": _run("completed", "failure"), RUN: _run("completed", "failure")})
     with override_settings(builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)]):
         await builder.watch_runs(database_service)
-    assert sorted(builder_github.asked_of) == sorted([REPOSITORY.name, ROLE_REPOSITORY.name])
+    # each run asked of its repository; then the role's run, ended, measured there (`measure_runs`), the public's not
+    assert sorted(builder_github.asked_of) == sorted([REPOSITORY.name] + [ROLE_REPOSITORY.name] * 3)
+    assert [run for run, _ in builder_github.asked][-2:] == [RUN, f"{RUN}/jobs"]
     assert builder_github.minted == [
         {"repositories": [NAME], "permissions": {"actions": "read"}},
+        {"repositories": [role_name], "permissions": {"actions": "read"}},
         {"repositories": [role_name], "permissions": {"actions": "read"}},
     ]
     assert [(await _stored(database_service, v)).state for v in (public, role)] == [VersionState.FAILED] * 2
@@ -492,3 +507,187 @@ async def test_a_run_of_a_repository_no_longer_configured_waits_for_its_deadline
     await builder.watch_runs(database_service)  # `builder_role_repositories` empty: the role's repository is not one
     assert (builder_github.minted, builder_github.asked) == ([], [])
     assert (await _stored(database_service, role)).state == VersionState.RESOLVING
+
+
+def _job(started: str | None, ended: str | None, attempt: int = 1, conclusion: str = "success") -> dict[str, Any]:
+    """One job of a run, as `GET .../actions/runs/{id}/jobs` lists it, in the fields read (times of 9 Dec, 10:mm:ss;
+    none for a job skipped before it started)."""
+    return {
+        "run_attempt": attempt,
+        "status": "completed" if ended or conclusion == "skipped" else "in_progress",
+        "conclusion": conclusion if ended or conclusion == "skipped" else None,
+        "started_at": f"2026-12-09T10:{started}Z" if started else None,
+        "completed_at": f"2026-12-09T10:{ended}Z" if ended else None,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("jobs", "answer", "minutes"),
+    [
+        ([_job("00:00", "01:00")], None, None),  # every job listed ended, but not the run: the failure job is to come
+        ([_job("00:00", "01:00")], None, None),  # the run at a commit not approved: maybe without the re-run guard
+        ([_job("00:00", "01:01"), _job("02:00", "02:30")], None, 3),  # 2 + 1, each rounded up
+        ([_job("00:00", "01:00"), _job(None, None, conclusion="skipped")], None, 1),  # a job skipped spent none
+        ([_job("00:00", "01:00"), _job("02:00", None)], None, None),  # one still runs
+        ([_job("00:00", "05:00"), _job(None, None, attempt=2, conclusion="skipped")], None, 5),  # re-run: attempt 1's
+        ([_job("00:00", "00:01")] * 150, None, 150),  # more jobs than a page holds
+        ([], (200, {"total_count": 3, "jobs": []}), None),  # some jobs not listed
+        ([], (200, {"total_count": 1, "jobs": [{"status": "completed"}]}), None),  # no times
+        ([], (404, {"message": "Not Found"}), None),
+    ],
+    ids=[
+        "run not ended",
+        "not approved",
+        "two jobs",
+        "skipped",
+        "still running",
+        "re-run",
+        "paged",
+        "partly listed",
+        "no times",
+        "not found",
+    ],
+)
+async def test_an_ended_private_runs_minutes_are_kept_as_github_bills_them(
+    database_service: DatabaseServiceSQL,
+    builder_github: FakeBuilderGitHub,
+    caplog: pytest.LogCaptureFixture,
+    request: pytest.FixtureRequest,
+    jobs: list[dict[str, Any]],
+    answer: tuple[int, Any] | None,
+    minutes: int | None,
+) -> None:
+    """Falsified if a private run's minutes are kept before the run as a whole ended, or from a run at a commit not
+    approved (whose re-runs may spend again), or if an ended run's minutes are not kept as GitHub bills them (each job
+    rounded up to the minute, every attempt's, every page's), or are kept from an answer that does not show every job
+    ended: the month's count would then be wrong, too high (fewer builds than the ceiling allows) or too low (more than
+    it allows). A run still running is left for a later pass without a warning; an answer that cannot be read is warned
+    of."""
+    role_owner, role_name = ROLE_REPOSITORY.name.split("/")
+    builder_github.installed[role_owner] = {role_name}
+    role = await _dispatched(database_service, repository=ROLE_REPOSITORY)
+    assert await database_service.get_environments_db().fail_builder_run(role.database_id, RUN, "it ended")
+    case = request.node.callspec.id
+    status = "in_progress" if case == "run not ended" else "completed"
+    builder_github.runs[RUN] = _run(status, "failure", head_sha="3" * 40 if case == "not approved" else APPROVED)
+    builder_github.jobs[RUN] = jobs
+    if answer is not None:
+        builder_github.runs[f"{RUN}/jobs"] = answer
+    with override_settings(builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)]):
+        await builder.measure_runs(database_service)
+    stored = await _stored(database_service, role)
+    assert stored.spec is not None and stored.spec["builder"].get("minutes") == minutes
+    assert builder_github.minted == [{"repositories": [role_name], "permissions": {"actions": "read"}}]
+    assert ("could not be measured" in caplog.text) is (case in {"partly listed", "no times", "not found"})
+    assert ("not approved" in caplog.text) is (case == "not approved")
+
+
+@pytest.mark.asyncio
+async def test_a_run_made_before_the_month_began_is_counted_while_it_may_still_spend_in_it(
+    database_service: DatabaseServiceSQL, builder_github: FakeBuilderGitHub
+) -> None:
+    """Falsified if the window is not the month's start in UTC less a version's deadline and a run's longest; if a
+    recorded run not yet measured stops counting (or being measured) for its age, though it may wait in GitHub's queue
+    past any bound; or if a measured run, or one asked for but never recorded, counts from before the window."""
+    environments_db = database_service.get_environments_db()
+    now = datetime.datetime(2026, 11, 30, 22, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=-5)))  # 1 Dec, UTC
+    since = private_minutes_since(now)
+    month = datetime.datetime(2026, 12, 1, tzinfo=datetime.UTC)
+    assert since == month - datetime.timedelta(seconds=get_settings().builder_run_deadline_seconds, minutes=RUN_MINUTES)
+    role_owner, role_name = ROLE_REPOSITORY.name.split("/")
+    builder_github.installed[role_owner] = {role_name}
+    recorded = await _dispatched(database_service, repository=ROLE_REPOSITORY)
+    assert await environments_db.fail_builder_run(recorded.database_id, RUN, "it ended")
+    await _made_at(database_service, recorded, since - datetime.timedelta(days=40))
+    assert await environments_db.private_minutes(RUN_MINUTES, since) == RUN_MINUTES
+    assert [v.database_id for v in await environments_db.builder_runs_unmeasured()] == [recorded.database_id]
+    await environments_db.note_builder(recorded.database_id, minutes=7)
+    await _made_at(database_service, recorded, month - datetime.timedelta(minutes=10))
+    assert await environments_db.private_minutes(RUN_MINUTES, since) == 7
+    assert await environments_db.private_minutes(RUN_MINUTES, month) == 0  # what the month's start alone would count
+    await _made_at(database_service, recorded, since - datetime.timedelta(seconds=1))
+    assert await environments_db.private_minutes(RUN_MINUTES, since) == 0
+    asked = await _resolving(database_service, {**_record(), "builder": {"role": ROLE_ENTRY["role"], "asked": True}})
+    await _made_at(database_service, asked, since + datetime.timedelta(seconds=1))
+    assert await environments_db.private_minutes(RUN_MINUTES, since) == RUN_MINUTES
+    await _made_at(database_service, asked, since - datetime.timedelta(seconds=1))
+    assert await environments_db.private_minutes(RUN_MINUTES, since) == 0
+    assert await environments_db.builder_runs_unmeasured() == []
+
+
+async def _made_at(database_service: DatabaseServiceSQL, version: EnvironmentVersion, when: datetime.datetime) -> None:
+    """Set when ``version`` was made (``when``, aware), in the database session's time zone, as `now()` sets it."""
+    local = func.timezone(func.current_setting("TimeZone"), literal(when, DateTime(timezone=True)))
+    async with database_service.async_sessionmaker() as session, session.begin():
+        await session.execute(
+            update(ORMEnvironmentVersion)
+            .where(ORMEnvironmentVersion.id == version.database_id)
+            .values(created_at=local)
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_public_or_awaited_run_is_not_measured(
+    database_service: DatabaseServiceSQL, builder_github: FakeBuilderGitHub
+) -> None:
+    """Falsified if the public builder repository's runs (which spend no paid minutes) or a run still awaited (counted
+    at its longest until it ends) are asked about their jobs."""
+    public = await _dispatched(database_service, run_id="13801234560")
+    assert await database_service.get_environments_db().fail_builder_run(public.database_id, "13801234560", "ended")
+    await _dispatched(database_service, repository=ROLE_REPOSITORY)  # still resolving: awaited
+    with override_settings(builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)]):
+        await builder.measure_runs(database_service)
+    assert (builder_github.minted, builder_github.asked) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_a_private_version_counts_its_runs_longest_from_the_moment_one_may_run(
+    database_service: DatabaseServiceSQL,
+) -> None:
+    """Falsified if a private builder version counts no minutes while its run may yet be started or be running (made,
+    asked for, or recorded: GitHub may have started it though its answer was lost), or counts them once it failed before
+    any run was asked for (it spent none), or a public one counts at all."""
+    environments_db = database_service.get_environments_db()
+    role = ROLE_ENTRY["role"]
+
+    async def private(**fields: Any) -> EnvironmentVersion:
+        version = await _resolving(database_service, {**_record(), "builder": {"role": role, **fields}})
+        return version
+
+    made = await private()
+    assert await environments_db.private_minutes(RUN_MINUTES, SINCE) == RUN_MINUTES  # made: its run is to come
+    await environments_db.set_failure(made.database_id, "refused before its run was asked for")
+    assert await environments_db.private_minutes(RUN_MINUTES, SINCE) == 0
+    asked = await private(asked=True)
+    await environments_db.set_failure(asked.database_id, "GitHub did not say which run it started")
+    assert await environments_db.private_minutes(RUN_MINUTES, SINCE) == RUN_MINUTES
+    await environments_db.note_builder(asked.database_id, minutes=7)
+    assert await environments_db.private_minutes(RUN_MINUTES, SINCE) == 7
+    await _dispatched(database_service, repository=ROLE_REPOSITORY)  # its run recorded, running
+    await _dispatched(database_service, run_id="13801234560")  # the public repository's: no paid minutes
+    assert await environments_db.private_minutes(RUN_MINUTES, SINCE) == 7 + RUN_MINUTES
+
+
+@pytest.mark.asyncio
+async def test_the_window_holds_in_the_database_sessions_own_time_zone(database_service: DatabaseServiceSQL) -> None:
+    """Falsified if the window (an instant) is compared with `created_at` (the session's local time, as `now()` writes
+    it) as if that time were UTC: in a session fourteen hours east, a version made just before the window would count,
+    and in one west of UTC, one made just inside it would not."""
+    since = datetime.datetime(2026, 11, 30, 0, 0, tzinfo=datetime.UTC)
+    asked = await _resolving(database_service, {**_record(), "builder": {"role": ROLE_ENTRY["role"], "asked": True}})
+    for zone in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
+        for offset, counted in ((1, RUN_MINUTES), (-1, 0)):
+            async with database_service.async_sessionmaker() as session, session.begin():
+                await session.execute(text(f"SET LOCAL TIME ZONE '{zone}'"))
+                when = since + datetime.timedelta(seconds=offset)
+                made = func.timezone(func.current_setting("TimeZone"), literal(when, DateTime(timezone=True)))
+                await session.execute(
+                    update(ORMEnvironmentVersion)
+                    .where(ORMEnvironmentVersion.id == asked.database_id)
+                    .values(created_at=made)
+                )
+                assert await EnvironmentsORMExecutor._private_minutes(session, RUN_MINUTES, since) == counted, (
+                    zone,
+                    offset,
+                )

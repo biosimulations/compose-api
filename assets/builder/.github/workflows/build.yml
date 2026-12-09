@@ -13,7 +13,8 @@
 # Nothing a build job makes reaches a trusted job's script but as a file it reads as data: never through `${{ }}`. The
 # build job's own steps read only plain files from the folders its containers could write: never a link they left.
 # No job uses the Actions cache (cache-mode: none), so one build cannot leave anything for another to restore. Every
-# action is pinned by its commit.
+# action is pinned by its commit. Every job runs in a run's first attempt alone (`github.run_attempt`): a re-run spends
+# no minute, since compose-api takes no word from one and counts each run's minutes once.
 name: build
 run-name: build ${{ inputs.version }}
 
@@ -35,6 +36,7 @@ defaults:
 jobs:
   fetch:
     # trusted: gets the version's build files from compose-api, with this job's token for /builder/fetch
+    if: github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -75,6 +77,7 @@ jobs:
     # untrusted: runs the builder's code (locking runs a git source's build backend; installing runs it again; the
     # read-back imports it), so no permissions, no secrets and no token
     needs: fetch
+    if: github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     permissions: {}
@@ -143,6 +146,7 @@ jobs:
     # trusted, runs none of the builder's code: pushes the image the build saved to this repository's package, takes
     # its digest from the push itself, and reports it to compose-api with this job's token for /builder/report
     needs: build
+    if: github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment: publish
@@ -187,7 +191,7 @@ jobs:
     # trusted: when the run has not published (a job before it failed, timed out or was cancelled), tells compose-api,
     # with this job's token for /builder/failure, so the version fails now rather than at its deadline
     needs: [fetch, build, publish]
-    if: always() && needs.publish.result != 'success'
+    if: always() && github.run_attempt == '1' && needs.publish.result != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

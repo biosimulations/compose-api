@@ -11,6 +11,7 @@ A role's private builder repository ("Private entries") is believed as the publi
 says it is private (`repository_visibility`): its logs and artifacts hold that role's code.
 """
 
+import datetime
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -27,6 +28,10 @@ DISPATCH = "workflow_dispatch"
 #: what a private repository's job's token says as its `repository_visibility` (in GitHub's live `claims_supported`,
 #: read 2026-12-09); that a real private builder repository's token says it is proven live once one exists
 PRIVATE = "private"
+#: the most minutes one run of the builder workflow may spend: the sum of its jobs' timeout-minutes (fetch, build,
+#: publish, failure; assets/builder/.github/workflows/build.yml, which a test holds this to), and two more for each job:
+#: a job is billed rounded up to the minute, and one stopped at its time limit may take a moment more to end
+RUN_MINUTES = (10 + 300 + 60 + 10) + 2 * 4
 Endpoint = Literal["fetch", "report", "failure"]
 #: what every token must carry, besides the registered claims
 _CLAIMS = (
@@ -38,6 +43,15 @@ _CLAIMS = (
     "run_id",
     "run_attempt",
 )
+
+
+def private_minutes_since(now: datetime.datetime) -> datetime.datetime:
+    """Since when (aware, in UTC) private builder versions count against the month's minutes
+    at ``now``: the start of its calendar month in UTC, less the longest a run made before it may still spend minutes
+    in it (it may wait until its version's deadline to start, then take its longest). A run spanning the month's start
+    is so counted in both months: too much, never too little."""
+    start = now.astimezone(datetime.UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return start - datetime.timedelta(seconds=get_settings().builder_run_deadline_seconds, minutes=RUN_MINUTES)
 
 
 @dataclass(frozen=True)
