@@ -2569,7 +2569,7 @@
           "Registry"
         ],
         "summary": "Make a version of the mash-up of exactly these entries, some at a commit of a branch",
-        "description": "The mash-up of exactly `entries` and `with` (named by its set, made if it does not exist), with each of\n`entries` at its commit. This version is **runnable by you and the other environment administrators** until an\nadministrator makes it the default (`PUT \u2026/default`), whatever the flag of its entries: no run is given it before.\nA commit on a branch of an entry's repository needs `updates: branches` in the manifest and is given as `{branch,\ncommit}`: a full commit (the name `main` is not taken for it), that branch's head or behind it, checked with GitHub\nin the entry's own repository, so a fork's commit is refused. It is `resolving`, then `building`, then `ready`; it\nnever becomes the default by this call.\n\n**An administrator's is built here**, from code no one has reviewed, as root in the privileged build pod. A\nworkspace that installs from the mash-up's entries is built without rebuilding the shared environment\n(docs/plan-entry-updates.md, \"A commit on any branch\").\n\n**A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder version**,\nbuilt from the builder's own commits on GitHub's runners, never in this cluster's build pod\n(docs/plan-builder-versions.md): every entry it moves is `{branch, commit}`, on a branch of the entry's own\nrepository, whatever the entry's flag; at least one moves. One with a private entry (whose access role the builder\nholds) is built in this cluster's **sandbox** instead, where the builder's code runs unprivileged, with no\ncredential and no way into the cluster's network, on a service that offers it (`PRIVATE_BUILDER_ROUTE`), and is\nrefused on any other. It is runnable, and visible, by its creator alone (and administrators),\nis never made the default, and counts in its creator's versions being built (429 over the limit). It is\n`resolving` while its run builds it, then `building` while its image is pulled, then `ready`.",
+        "description": "The mash-up of exactly `entries` and `with` (named by its set, made if it does not exist), with each of\n`entries` at its commit. This version is **runnable by you and the other environment administrators** until an\nadministrator makes it the default (`PUT \u2026/default`), whatever the flag of its entries: no run is given it before.\nA commit on a branch of an entry's repository needs `updates: branches` in the manifest and is given as `{branch,\ncommit}`: a full commit (the name `main` is not taken for it), that branch's head or behind it, checked with GitHub\nin the entry's own repository, so a fork's commit is refused. It is `resolving`, then `building`, then `ready`; it\nnever becomes the default by this call.\n\n**An administrator's is built here**, from code no one has reviewed, as root in the privileged build pod. A\nworkspace that installs from the mash-up's entries is built without rebuilding the shared environment\n(docs/plan-entry-updates.md, \"A commit on any branch\").\n\n**A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder version**,\nbuilt from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-versions.md):\nevery entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the entry's flag;\nat least one moves; no entry is private. It is runnable, and visible, by its creator alone (and administrators),\nis never made the default, and counts in its creator's versions being built (429 over the limit). It is\n`resolving` while its run builds it, then `building` while its image is pulled, then `ready`.",
         "operationId": "create-mash-up-version",
         "requestBody": {
           "content": {
@@ -8165,11 +8165,10 @@
             "type": "string",
             "enum": [
               "here",
-              "github",
-              "sandbox"
+              "github"
             ],
             "title": "Built On",
-            "description": "here: an administrator's version, built in this cluster; github: a builder version, built on GitHub's runners; sandbox: a builder version with a private entry, built in this cluster's sandbox, where the builder's code runs unprivileged, with no credential and no way into the cluster's network (docs/plan-builder-versions.md)"
+            "description": "here: an administrator's version, built in this cluster; github: a builder version, built on GitHub's runners (docs/plan-builder-versions.md)"
           }
         },
         "type": "object",
@@ -8178,7 +8177,7 @@
           "built_on"
         ],
         "title": "MashUpVersionCheck",
-        "description": "What `POST /registry/mash-ups/versions` would do with the same request, as far as it can be told before its\ncommits are pushed: it would be accepted, as a version of this mash-up, built here, on GitHub's runners, or in\nthis cluster's sandbox."
+        "description": "What `POST /registry/mash-ups/versions` would do with the same request, as far as it can be told before its\ncommits are pushed: it would be accepted, as a version of this mash-up, built here or on GitHub's runners."
       },
       "NewEnvironmentVersion": {
         "properties": {

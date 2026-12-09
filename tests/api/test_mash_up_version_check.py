@@ -80,7 +80,7 @@ HOLDER = _Caller(subject=BUILDER.subject, roles=BUILDER.roles | {PRIVATE_ROLE})
         (None, _body(), SIGNED_IN, 403, "the environment builder role"),
         ("main", _body(branch=None), BUILDER, 422, "name the branch the commit is on"),
         (None, _body(MANIFEST_COMMIT, "main"), BUILDER, 422, "no entry moves off the manifest's commit"),
-        ("private", _body(), HOLDER, 422, "private entry is not built on this service"),
+        ("private", _body(), HOLDER, 422, "private entry is not built yet"),
         ("private", _body(), BUILDER, 422, ENTRY),
         (None, _body(), ADMIN, 422, "has no `updates` in the manifest"),
         (None, {"entries": {"no-such-entry": _body()["entries"][ENTRY]}}, BUILDER, 422, "no-such-entry"),

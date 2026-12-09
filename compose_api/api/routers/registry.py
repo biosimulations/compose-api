@@ -39,7 +39,7 @@ from compose_api.dependencies import (
     get_required_job_monitor,
     get_required_simulation_service,
 )
-from compose_api.environments import builder, compliance_runs, lifecycle, pixi, provenance, sandbox
+from compose_api.environments import builder, compliance_runs, lifecycle, pixi, provenance
 from compose_api.environments import service as environment_service
 from compose_api.environments.builder_tokens import BuilderRepository
 from compose_api.environments.contents import record_contents
@@ -696,12 +696,9 @@ async def create_mash_up_version(
     (docs/plan-entry-updates.md, "A commit on any branch").
 
     **A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder version**,
-    built from the builder's own commits on GitHub's runners, never in this cluster's build pod
-    (docs/plan-builder-versions.md): every entry it moves is `{branch, commit}`, on a branch of the entry's own
-    repository, whatever the entry's flag; at least one moves. One with a private entry (whose access role the builder
-    holds) is built in this cluster's **sandbox** instead, where the builder's code runs unprivileged, with no
-    credential and no way into the cluster's network, on a service that offers it (`PRIVATE_BUILDER_ROUTE`), and is
-    refused on any other. It is runnable, and visible, by its creator alone (and administrators),
+    built from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-versions.md):
+    every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the entry's flag;
+    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and administrators),
     is never made the default, and counts in its creator's versions being built (429 over the limit). It is
     `resolving` while its run builds it, then `building` while its image is pulled, then `ready`."""
     builds_on_github = await _builds_on_github_within_cap(caller)
@@ -717,10 +714,6 @@ async def create_mash_up_version(
         raise HTTPException(status_code=502, detail=str(e)) from e
     except SourceCredentialsError as e:
         raise HTTPException(status_code=503, detail=f"its private repositories cannot be read now: {e}") from e
-    if builds_on_github and sandbox.in_sandbox(version):
-        background_tasks.add_task(sandbox.start, get_required_database_service(), version)
-        logger.info(f"{version.label} created by {caller.subject}, for the sandbox")
-        return version
     if builds_on_github:
         background_tasks.add_task(builder.start, get_required_database_service(), version)
         logger.info(f"{version.label} created by {caller.subject}, for the builder workflow")
@@ -757,13 +750,11 @@ async def check_mash_up_version(
     on its branch of the entry's own repository (a commit that is not yet pushed is not)."""
     builds_on_github = await _builds_on_github_within_cap(caller)
     try:
-        name, in_sandbox = lifecycle.check_mash_up_version(request, roles_of(caller), builder=builds_on_github)
+        name = lifecycle.check_mash_up_version(request, roles_of(caller), builder=builds_on_github)
     except VersionRequestError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except SourceCredentialsError as e:
         raise HTTPException(status_code=503, detail=f"its private repositories cannot be read now: {e}") from e
-    if in_sandbox:
-        return MashUpVersionCheck(environment=name, built_on="sandbox")
     return MashUpVersionCheck(environment=name, built_on="github" if builds_on_github else "here")
 
 

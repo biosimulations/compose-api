@@ -121,8 +121,6 @@ async def awaiting(database_service: DatabaseService, word: RunWord) -> Environm
     version = await database_service.get_environments_db().builder_version_of_run(word.run_id)
     if version is None or version.state != VersionState.RESOLVING or word.run_attempt != FIRST_ATTEMPT:
         return None
-    if ((version.spec or {}).get("builder") or {}).get("place") == "sandbox":  # its Job's, never a workflow run's
-        return None
     return version
 
 
@@ -285,7 +283,6 @@ async def watch_runs(database_service: DatabaseService) -> None:
         logger.warning("Builder versions %s did not report in time and failed", late)
     repository = BuilderRepository.of(settings)
     awaiting = await environments_db.builder_versions_awaiting() if repository is not None else []
-    awaiting = [v for v in awaiting if ((v.spec or {}).get("builder") or {}).get("place") != "sandbox"]
     if repository is None or not awaiting:
         return
     owner, name = repository.name.split("/")
@@ -331,13 +328,14 @@ def _storable(text: str) -> bool:
     return _UNSTORABLE.search(text) is None
 
 
-class BuildClaims(BaseModel):
-    """What a builder version's build claims, as its untrusted build made them: the version's lock and what the build
-    read back from the image (the files an inspection leaves beside a built image, `contents.py`). A run's report
-    carries them (``BuilderReport``); a sandbox build leaves them beside its image (`environments/sandbox.py`)."""
+class BuilderReport(BaseModel):
+    """What a run's trusted publish job reports: the digest of the image it pushed to the builder repository's package,
+    and, as the run's untrusted build job made them, the version's lock and what the build read back from the image
+    (the files an inspection leaves beside a built image, `contents.py`)."""
 
     model_config = ConfigDict(extra="forbid")
 
+    digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", description="The pushed image's manifest digest")
     lock: str = Field(min_length=1, description=f"The {pixi.LOCK_FILE} the build locked the version's workspace to")
     read_back: dict[str, str] = Field(default_factory=dict, description="What the build read back, by file")
 
@@ -360,27 +358,8 @@ class BuildClaims(BaseModel):
         return read_back
 
 
-class BuilderReport(BuildClaims):
-    """What a run's trusted publish job reports: the digest of the image it pushed to the builder repository's package,
-    and the build's claims (``BuildClaims``)."""
-
-    digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", description="The pushed image's manifest digest")
-
-
 class ReportError(ValueError):
     """A run's report that cannot be taken: why, as its version's failure says it."""
-
-
-def what_is_wrong(e: ValidationError, form: type[BaseModel]) -> str:
-    """Where a report departs from its ``form``, by the form's own fields, and how, each said once: never a value or a
-    name it sent (an extra field's, a key's), which are a build's claims, kept as its version's failure."""
-
-    def where(loc: tuple[int | str, ...]) -> str:
-        if not loc:
-            return "body"
-        return str(loc[0]) if loc[0] in form.model_fields else "a field it does not have"
-
-    return "; ".join(dict.fromkeys(f"{where(d['loc'])}: {d['msg']}" for d in e.errors(include_input=False)))
 
 
 def package_of(repository: BuilderRepository) -> str:
@@ -476,13 +455,13 @@ def _checked(text: str | None, file: str, model: type[BaseModel] | None, *, stor
             raise ReportError(f"its {file} is not in the form an inspection writes") from None
 
 
-def judged(version: EnvironmentVersion, claims: BuildClaims) -> "Readings":
-    """The claims' read-back, each file checked against its form and found storable, then judged by the generic
+def judged(version: EnvironmentVersion, report: BuilderReport) -> "Readings":
+    """The report's read-back, each file checked against its form and found storable, then judged by the generic
     compliance checks (`contents.readings`); `ReportError` for one that cannot be."""
     from compose_api.environments.contents import readings
     from compose_api.registry.environments import InterfaceManifest
 
-    files = claims.read_back
+    files = report.read_back
     _checked(files.get("interfaces.json"), "interfaces.json", InterfaceManifest, stored=True)
     _checked(files.get("types.json"), "types.json", None, stored=False)  # judged with, never kept
     return readings(version, files)

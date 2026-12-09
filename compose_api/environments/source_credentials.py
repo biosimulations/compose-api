@@ -78,8 +78,8 @@ async def token_for(sources: Iterable[PrivateSource], min_lifetime: int = MIN_LI
 
 
 async def fresh_token_for(sources: Iterable[PrivateSource]) -> str:
-    """A token that reads ``sources`` and nothing else, minted for one Job alone and never cached: a sandbox build's
-    (`simulation/build_sandbox.py`), which revokes it (`revoke`) once the build has cloned, so no other Job holds it."""
+    """A token that reads ``sources`` and nothing else, minted for one build alone and never cached, so the build can
+    revoke it (`revoke`) once it has cloned without taking a token away from anyone else."""
     token, _expires_at = await _mint(readable(sources))
     return token
 

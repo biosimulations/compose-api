@@ -246,36 +246,6 @@ class Settings(BaseSettings):
     # never ends, or a GitHub that cannot be asked.
     builder_watch_interval_seconds: Annotated[int, Field(gt=0)] = 300
     builder_run_deadline_seconds: Annotated[int, Field(gt=0)] = 24 * 3600
-    # Where a builder version with a private entry is built (docs/plan-builder-versions.md, "Private entries (step 3)"),
-    # for a builder who holds the entry's access role: "off" refuses it; "sandbox" builds it in this cluster, in the
-    # namespace `sandbox_k8s_namespace`, where the builder's code runs only unprivileged, with no credential and no way
-    # into the cluster's network (`simulation/build_sandbox.py`). "github", a private builder repository per access
-    # role on GitHub's runners (paid minutes), is designed there and not built: refused at startup.
-    private_builder_route: Literal["off", "sandbox", "github"] = "off"
-    # The sandbox's namespace: PodSecurity `restricted`, with its NetworkPolicy
-    # (kustomize/overlays/compose-api-rke-sandbox)
-    sandbox_k8s_namespace: str = "compose-api-sandbox"
-    # What a sandbox build must not reach, as host:port, comma-separated, besides those every pod knows (the cluster's
-    # API, its own node, the metadata address): this service, its database, its SSH gateway, the HPC login and file
-    # servers. A build that reaches any fails before the builder's code runs. Required with "sandbox".
-    sandbox_fence_targets: str = ""
-    # The user and group every sandbox container runs as but the one that places the image (which runs as
-    # build_k8s_run_as_uid, the owner of the shared filesystem's images): never the service user, so even a container
-    # escape from the builder's code holds no one's files
-    sandbox_run_as_uid: int = 65532
-    sandbox_run_as_gid: int = 65532
-    # The passwd file the sandbox's image assembly reads its user from (Apptainer refuses a user it cannot look up): a
-    # ConfigMap in the sandbox's namespace (kustomize/overlays/compose-api-rke-sandbox), naming sandbox_run_as_uid
-    sandbox_passwd_configmap: str = "sandbox-passwd"  # noqa: S105 - a ConfigMap of user names, holding no secret
-    # The claim, in the sandbox's namespace, on the images folder of the shared filesystem alone (the folder
-    # `hpc_utils.get_slurm_singularity_container_file` names): where a sandbox build's image is placed, by a container
-    # that runs none of the builder's code
-    sandbox_images_claim: str = "compose-api-sandbox-images"
-    # A sandbox build's resources: the builder's code's container, and the one that converts what it made (requests and
-    # limits alike; the namespace's quota counts them)
-    sandbox_cpu: str = "4"
-    sandbox_memory: str = "16Gi"
-    sandbox_ephemeral_storage: str = "60Gi"
 
     # The static web UI build served at /ui (webapp/, `npm run generate`). Absent: the API runs without a UI.
     webapp_dist_dir: str = f"{REPO_ROOT}/webapp/.output/public"
@@ -337,40 +307,6 @@ class Settings(BaseSettings):
         if self.builder_app_id.strip() == self.github_app_id.strip():
             # its `actions: write` would then reach every repository that App reads (docs/plan-builder-versions.md, B3)
             raise ValueError("BUILDER_APP_ID must be an App of its own, not GITHUB_APP_ID's")
-        return self
-
-    @model_validator(mode="after")
-    def _private_builder_route_is_whole(self) -> Self:
-        # Fails at startup rather than taking requests the service cannot build, or building them unfenced.
-        if self.private_builder_route == "github":
-            raise ValueError(
-                "PRIVATE_BUILDER_ROUTE=github (a private builder repository per access role) is designed, not built:"
-                " docs/plan-builder-versions.md, 'Private entries (step 3)'"
-            )
-        if self.private_builder_route != "sandbox":
-            return self
-        if self.build_backend != "k8s":
-            raise ValueError("PRIVATE_BUILDER_ROUTE=sandbox builds in Kubernetes: BUILD_BACKEND must be k8s")
-        if not self.sandbox_k8s_namespace.strip() or self.sandbox_k8s_namespace == self.build_k8s_namespace:
-            raise ValueError("SANDBOX_K8S_NAMESPACE must be a namespace of its own, not BUILD_K8S_NAMESPACE")
-        if not self.build_k8s_run_as_uid or not self.build_k8s_run_as_gid:
-            raise ValueError(
-                "PRIVATE_BUILDER_ROUTE=sandbox places images as the service user: BUILD_K8S_RUN_AS_UID and _GID"
-            )
-        if (
-            not self.sandbox_run_as_uid
-            or not self.sandbox_run_as_gid
-            or (
-                {self.sandbox_run_as_uid, self.sandbox_run_as_gid}
-                & {self.build_k8s_run_as_uid, self.build_k8s_run_as_gid}
-            )
-        ):
-            raise ValueError("SANDBOX_RUN_AS_UID and _GID must be set, non-root, and never the service user's")
-        targets = [t.strip() for t in self.sandbox_fence_targets.split(",") if t.strip()]
-        if not targets:
-            raise ValueError("PRIVATE_BUILDER_ROUTE=sandbox needs SANDBOX_FENCE_TARGETS: what a build must not reach")
-        if not all(re.fullmatch(r"[A-Za-z0-9.-]+:[0-9]{1,5}", t, flags=re.ASCII) for t in targets):
-            raise ValueError("SANDBOX_FENCE_TARGETS are host:port, comma-separated")
         return self
 
     @field_validator("webapp_document_origins")

@@ -393,23 +393,3 @@ def oci_recipe_of(
         environment="".join(f"ENV {name}={value}\n" for name, value in variables.items()),
         entrypoint=json.dumps(["/bin/bash", "-c", f'source {SHELL_HOOK} && exec python {RUNNER} "$@"', "runner"]),
     )
-
-
-def image_config(
-    types: list[str],
-    run_environment: list[str] | None = None,
-    image_environment: dict[str, str] | None = None,
-) -> tuple[dict[str, str], list[str]]:
-    """The variables and the entrypoint :func:`oci_recipe_of`'s image ends with, as values (not Dockerfile text): what a
-    sandbox build sets on the image it assembles without a Dockerfile (``simulation/build_sandbox.py``). The pixi image
-    sets no LD_LIBRARY_PATH, so the recipe's expands to the environment's library folder alone."""
-    variables = {
-        "COMPOSE_RUNNER_TYPES": ",".join(types),
-        **({"COMPOSE_RUNNER_ENV_PREFIXES": ",".join(run_environment)} if run_environment else {}),
-        **dict(image_environment or {}),
-        "LD_LIBRARY_PATH": f"{WORKSPACE}/.pixi/envs/default/lib",
-        "TMPDIR": "/tmp",  # noqa: S108 - the image's, as the definition's %environment
-        "MPLCONFIGDIR": "/tmp",  # noqa: S108
-        "XDG_CACHE_HOME": "/tmp",  # noqa: S108
-    }
-    return variables, ["/bin/bash", "-c", f'source {SHELL_HOOK} && exec python {RUNNER} "$@"', "runner"]
