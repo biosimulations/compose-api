@@ -7,6 +7,7 @@ written from the files the service serves, the report the service takes (`Builde
 the verifier checks it, and a build job's step reading nothing its containers left as a link. What GitHub itself does
 is not."""
 
+import base64
 import hashlib
 import json
 import os
@@ -24,7 +25,8 @@ import yaml
 from compose_api.environments import builder, pixi
 from compose_api.environments.builder import BuilderBundle, BuilderReport
 from compose_api.environments.builder_tokens import BuilderRepository, Endpoint
-from compose_api.simulation.build_k8s import INSPECTIONS
+from compose_api.environments.source_credentials import PrivateSource
+from compose_api.simulation.build_k8s import BUILD_GIT_MOUNT, INSPECTIONS, gitconfig_for
 from tests.environments.test_builder_read_back import INSPECTION
 from tests.environments.test_builder_workflow import WORKFLOW_FILE
 
@@ -57,6 +59,8 @@ with open(os.environ["STUB_LOG"], "a") as log:
         sys.exit(0)
     assert args[args.index("--proto") + 1] == "=https", args
     log.write(f"call {url} {args[args.index('-H') + 1]}\\n")
+    if "-X" in args:
+        log.write(f"method {args[args.index('-X') + 1]} {url}\\n")
 if url.endswith("/builder/fetch"):
     shutil.copy(os.environ["STUB_BUNDLE"], args[args.index("-o") + 1])
 elif url.endswith("/builder/report"):
@@ -85,8 +89,10 @@ if args[0] != "run":
     sys.exit(0)
 host, _, inside = args[args.index("--volume") + 1].partition(":")
 given = dict(arg.partition("=")[::2] for i, arg in enumerate(args) if i and args[i - 1] == "--env")
+volumes = sorted(arg for i, arg in enumerate(args) if i and args[i - 1] == "--volume")
 with open(os.environ["STUB_LOG"], "a") as log:
     log.write(f"run {inside} HOME={given.get('HOME')}\\n")
+    log.write(f"volumes {inside} {' '.join(volumes)} GIT_CONFIG_GLOBAL={given.get('GIT_CONFIG_GLOBAL')}\\n")
 left = os.environ.get("STUB_LEAVES", "files")
 if inside == "/workspace":  # pixi lock: a lock, or what the code it ran could leave in its place
     if left == "files":
@@ -256,3 +262,137 @@ def test_a_reading_left_as_a_link_is_left_out(workflow: dict[Any, Any], world: d
     read_back = json.loads((build / "read-back.json").read_text())
     assert "interfaces.json" in read_back and "installed.txt" not in read_back
     assert "on the runner alone" not in (build / "read-back.json").read_text()
+
+
+PRIVATE_URL = "https://github.com/lab-org/private-model"
+SOURCE_TOKEN = "ghs_SENTINELsourcetoken000000000000000000"  # noqa: S105 -- a sentinel, not a credential
+
+
+def _git(*args: str) -> subprocess.CompletedProcess[str]:
+    command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.org", *args]
+    return subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
+
+
+def _private_origin(tmp_path: Path, world: dict[str, str]) -> str:
+    """A repository standing in for the private one, reached at its GitHub URL through the runner's own gitconfig:
+    its one commit's id."""
+    origin = tmp_path / "origin"
+    assert _git("init", "-q", str(origin)).returncode == 0
+    (origin / "model.py").write_text("PRIVATE = True\n")
+    assert _git("-C", str(origin), "add", ".").returncode == 0
+    assert _git("-C", str(origin), "commit", "-qm", "model").returncode == 0
+    home = Path(world["HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / ".gitconfig").write_text(f'[url "file://{origin}"]\n\tinsteadOf = {PRIVATE_URL}\n')
+    return _git("-C", str(origin), "rev-parse", "HEAD").stdout.strip()
+
+
+def _private_bundle(commit: str) -> dict[str, Any]:
+    served = _bundle().model_dump()
+    served["private"] = {
+        "token": SOURCE_TOKEN,
+        "sources": [{"url": PRIVATE_URL, "commit": commit}],
+        "gitconfig": "# fetches the sources from their clones\n",
+    }
+    return served
+
+
+def test_a_private_version_is_cloned_with_its_token_which_is_revoked_and_left_nowhere(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
+) -> None:
+    """Falsified if the trusted fetch job does not clone each private source at its commit, as a bare clone (a folder
+    `.git` would be left out of the artifact), beside the gitconfig it was given; if it does not revoke its token; or
+    if the token is left in anything it hands on (the clones' config, the bundle) or in what it prints."""
+    commit = _private_origin(tmp_path, world)
+    Path(world["STUB_BUNDLE"]).write_text(json.dumps(_private_bundle(commit)))
+    fetch = tmp_path / "fetch"
+    done = _runner(workflow, world)("fetch", "Fetch the version's build files from compose-api", fetch)
+    assert done.returncode == 0, done.stderr
+    clone = fetch / "bundle" / "git" / "0"
+    shown = _git("-C", str(clone), "show", f"{commit}:model.py")
+    assert shown.stdout == "PRIVATE = True\n", shown.stderr
+    assert _git("-C", str(clone), "rev-parse", "--is-bare-repository").stdout == "true\n"
+    assert (fetch / "bundle" / pixi.OCI_GITCONFIG).read_text() == "# fetches the sources from their clones\n"
+    assert not (fetch / "bundle.json").exists()
+    assert "method DELETE https://api.github.com/installation/token" in _log(world)
+    assert f"call https://api.github.com/installation/token Authorization: Bearer {SOURCE_TOKEN}" in _log(world)
+    basic = base64.b64encode(f"x-access-token:{SOURCE_TOKEN}".encode())
+    for path in fetch.rglob("*"):
+        if path.is_file():
+            assert SOURCE_TOKEN.encode() not in path.read_bytes() and basic not in path.read_bytes(), path
+    assert f"::add-mask::{SOURCE_TOKEN}" in done.stdout and f"::add-mask::{basic.decode()}" in done.stdout
+
+
+def test_a_private_source_that_cannot_be_cloned_builds_nothing_and_its_token_is_still_revoked(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
+) -> None:
+    _private_origin(tmp_path, world)
+    Path(world["STUB_BUNDLE"]).write_text(json.dumps(_private_bundle("c" * 40)))  # a commit it does not have
+    done = _runner(workflow, world)("fetch", "Fetch the version's build files from compose-api", tmp_path / "fetch")
+    assert done.returncode != 0
+    assert "method DELETE https://api.github.com/installation/token" in _log(world)
+
+
+def test_a_private_versions_lock_reads_the_clones_and_their_gitconfig_read_only(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
+) -> None:
+    """Falsified if the lock of a version with private sources is not given their clones where its gitconfig fetches
+    them from (`gitconfig_for`), and that gitconfig where its recipe's install reads it (`oci_recipe_of`), both
+    read-only; or if a version without any is given either."""
+    run = _runner(workflow, world)
+    for private in (False, True):
+        build = tmp_path / f"build-{private}"
+        (build / "bundle").mkdir(parents=True)
+        for name, text in _bundle().files.items():
+            (build / "bundle" / name).write_text(text)
+        (build / "bundle" / "pixi_image").write_text(_bundle().pixi_image)
+        if private:
+            (build / "bundle" / pixi.OCI_SOURCES / "0").mkdir(parents=True)
+            (build / "bundle" / pixi.OCI_GITCONFIG).write_text("# the gitconfig\n")
+        assert (done := run("build", "Lock the workspace", build)).returncode == 0, done.stderr
+    bundle = tmp_path / "build-True" / "bundle"
+    assert _log(world)[1] == f"volumes /workspace {tmp_path / 'build-False' / 'lock'}:/workspace GIT_CONFIG_GLOBAL=None"
+    mounts = sorted([
+        f"{bundle / pixi.OCI_SOURCES}:{BUILD_GIT_MOUNT}:ro",
+        f"{bundle / pixi.OCI_GITCONFIG}:{pixi.OCI_GITCONFIG_PATH}:ro",
+        f"{tmp_path / 'build-True' / 'lock'}:/workspace",
+    ])
+    assert f"volumes /workspace {' '.join(mounts)} GIT_CONFIG_GLOBAL={pixi.OCI_GITCONFIG_PATH}" in _log(world)
+
+
+def test_a_private_clone_still_serves_its_commit_once_through_the_artifact(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
+) -> None:
+    """Falsified if a clone the fetch job makes is no repository once the artifact has carried it to the build job
+    (the artifact drops empty folders; git takes a folder without `refs/` for no repository), or if, so carried and
+    read-only, the gitconfig the service serves (`gitconfig_for`) does not fetch its commit from it by the source's URL,
+    as the lock and the install do."""
+    commit = _private_origin(tmp_path, world)
+    Path(world["STUB_BUNDLE"]).write_text(json.dumps(_private_bundle(commit)))
+    fetch = tmp_path / "fetch"
+    done = _runner(workflow, world)("fetch", "Fetch the version's build files from compose-api", fetch)
+    assert done.returncode == 0, done.stderr
+    carried = tmp_path / "carried"
+    shutil.copytree(fetch / "bundle" / pixi.OCI_SOURCES, carried)
+    for folder in sorted(carried.rglob("*"), key=lambda path: len(path.parts), reverse=True):
+        if folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()  # what the artifact does
+    for path in carried.rglob("*"):
+        path.chmod(0o555 if path.is_dir() else 0o444)
+    gitconfig = tmp_path / "gitconfig"
+    served = gitconfig_for([PrivateSource(PRIVATE_URL, commit)], [])
+    gitconfig.write_text(served.replace(f"file://{BUILD_GIT_MOUNT}/", f"file://{carried}/"))
+    (tmp_path / "home" / ".gitconfig").unlink()  # the origin no longer reachable: only the clone
+    target = tmp_path / "lock"
+    assert _git("init", "-q", str(target)).returncode == 0
+    fetched = subprocess.run(  # noqa: S603
+        ["git", "-C", str(target), "fetch", "-q", "--depth", "1", PRIVATE_URL, commit],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "HOME": str(tmp_path / "home"), "GIT_CONFIG_GLOBAL": str(gitconfig)},
+    )
+    for path in carried.rglob("*"):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+    assert fetched.returncode == 0, fetched.stderr
+    assert _git("-C", str(target), "show", f"{commit}:model.py").stdout == "PRIVATE = True\n"

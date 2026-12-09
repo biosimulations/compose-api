@@ -14,7 +14,7 @@ Secret (`kustomize/scripts/sealed_secret_github_app.sh --name builder-app` seals
 | 0 | This document, and the amendments to strategy decision 3 and goals G6 | in review (#622) |
 | 1 | The builder role, which also gates draft #611's user versions; a commit checked against a branch of the entry's own repository | in review (#622) |
 | 2 | The builder repository and its workflow; dispatch, the run's report, the version recorded and pulled | in review (#622); the workflow is `assets/builder/.github/workflows/build.yml`, for the builder repository |
-| 3 | Private entries: a private builder repository | in review (#622): the settings, the trust and the dispatch; the private sources' fetch and the image's return are not built yet |
+| 3 | Private entries: a private builder repository | in review (#622): the settings, the trust, the dispatch and the private sources' fetch; the image's return is not built yet |
 | 4 | Listed catalog entries, if admitted (open question 4); caps and clean-up | in review (#622): the per-builder cap, the check of the repository before a dispatch, the month's private minutes, the cancelling of a failed version's run, the finding of a run whose dispatch answer was lost; the rest — |
 | 5 | The user's page on the docs site ("Building your own commits"), with the release that turns it on | — |
 
@@ -128,7 +128,7 @@ private entries (the clone Secret) do not change.
   other role's entries: the same boundary the access roles already draw. Each new private role adds a repository and
   its App installation.
 - **Superseded: the pull credential.** GitHub's container registry refuses GitHub App tokens, so a private build's image
-  comes back as the run's Actions artifact instead (steps 5 and 6), and no registry credential is used. As first
+  comes back as the run's Actions artifact instead (not built yet), and no registry credential is used. As first
   decided: **the pull credential is short-lived and travels on standard input.** For each pull the service mints a token that can
   only read packages, valid for about an hour, and sends it over the SSH connection's standard input into the pull
   command's environment, never in its arguments or a file, so it shows in no process list or log, and a leaked one
@@ -169,7 +169,29 @@ together (default 1,000), all roles counted as one.
 The ceiling counts this service's runs alone, and leaves the rest of the allowance to the organization's other private
 repositories; whether use past the allowance is billed or stopped is the organization's own budget setting.
 Storage is not counted here: artifacts and packages share 500 MB on GitHub Free, billed by the hour past it, so a
-private build's image, which comes back as the run's artifact (steps 5 and 6), is compressed and deleted once taken.
+private build's image, which comes back as the run's artifact (not built yet), is compressed and deleted once taken.
+
+**Private sources.** The run's trusted fetch job clones the version's private sources, and its untrusted build job,
+which runs their code, is given the clones and never a credential.
+- `/builder/fetch` gives a role's run, beside its build files, a token minted for this fetch alone by the App that
+  reads private sources (`GITHUB_APP_ID`): read-only (`contents: read`), for exactly the version's private
+  repositories, valid an hour at most, never cached, given to the run's first fetch alone (409 after), and only when
+  every private source is of the role whose repository runs it (never to the public repository's runs); with each
+  source's commit and the gitconfig that fetches each from its clone (`build_k8s.gitconfig_for`, as the cluster's
+  private builds do). No token to be had answers 503, and the run fails.
+- The fetch job fetches each source at its commit into a bare clone (`git/<i>`: a `.git` folder would be left out of
+  the artifact), sending the token in a header git keeps in no file, masked in the log; checks the commit it got, and
+  gives it a ref (the artifact drops empty folders, and git takes a folder without `refs/` for no repository); then
+  revokes the token, whether or not the clones were made.
+- The build job's lock is given the clones and the gitconfig read-only, and the recipe binds them into its install
+  alone, read-only, so no layer of the image keeps them; git reads that gitconfig there (`GIT_CONFIG_GLOBAL`). The
+  lock keeps each source's own URL. Both were proven with pixi's image before this was built: the lock recorded the
+  URL of a repository that does not exist, fetched from its clone, and the installed image held no clone and no
+  gitconfig.
+- The clones are in the run's `bundle` artifact (a day), in the role's own repository, as its image is.
+- Known limit: the gitconfig is made before the lock, from the entries' own URLs, so a dependency's git URL that a
+  private source's URL is a prefix of (`…/v2ecoli-utils` beside `…/v2ecoli`) is sent to a clone that is not there:
+  the lock fails, and nothing is fetched from elsewhere.
 
 **Until step 3, a stopgap:** an administrator makes a version of a private entry at a commit on a branch of the
 entry's own repository, built in-cluster as any administrator's version is, for an entry the manifest flags `updates:

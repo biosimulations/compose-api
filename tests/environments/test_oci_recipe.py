@@ -12,7 +12,9 @@ import pytest
 
 from compose_api.environments import pixi
 from compose_api.environments.pixi import ComposedSpec, PixiLock, pixi_toml
+from compose_api.environments.source_credentials import PrivateSource
 from compose_api.registry.manifest import IMAGE_SETS, Install, RegistryEntry
+from compose_api.simulation.build_k8s import BUILD_GIT_MOUNT, gitconfig_for
 from tests.environments.test_pixi import COMPOSITION, _registry_env
 from tests.environments.test_url_installs import SHA, WHEEL, _smoldyn
 
@@ -222,3 +224,22 @@ def test_the_manifest_and_the_catalog_load_under_these_rules() -> None:
         and any(e.run_environment for e in entries)
         and any(e.image_environment for e in entries)
     )
+
+
+def test_a_private_versions_recipe_installs_from_its_sources_clones_and_keeps_them_in_no_layer() -> None:
+    """Falsified if a version with private sources is installed with anything but its public recipe, plus its
+    sources' clones and their gitconfig bound into the install alone (read-only binds, which no layer keeps), and git
+    told to read that gitconfig there; or if they are bound anywhere the gitconfig does not fetch them from."""
+    toml = pixi_toml(_registry_env())
+    public = pixi.oci_recipe_of(toml, [], COMPOSITION.pixi_image)
+    private = pixi.oci_recipe_of(toml, [], COMPOSITION.pixi_image, sources_mount=BUILD_GIT_MOUNT)
+    mounts = (
+        f"--mount=type=bind,source={pixi.OCI_SOURCES},target={BUILD_GIT_MOUNT} "
+        f"--mount=type=bind,source={pixi.OCI_GITCONFIG},target={pixi.OCI_GITCONFIG_PATH} "
+    )
+    assert private == public.replace(
+        "RUN <<'COMPOSE_API_POST'\nset -ex\n",
+        f"RUN {mounts}<<'COMPOSE_API_POST'\nset -ex\nexport GIT_CONFIG_GLOBAL={pixi.OCI_GITCONFIG_PATH}\n",
+    )
+    assert private != public
+    assert f'[url "file://{BUILD_GIT_MOUNT}/0"]' in gitconfig_for([PrivateSource("https://github.com/o/r", "c")], [])

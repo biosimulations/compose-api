@@ -12,12 +12,14 @@ from sqlalchemy.exc import MultipleResultsFound
 from compose_api.api.main import app
 from compose_api.db.database_service import DatabaseServiceSQL
 from compose_api.db.services.environments_db import VersionSource
-from compose_api.environments import builder, lifecycle, pixi
+from compose_api.environments import builder, lifecycle, pixi, source_credentials
 from compose_api.environments.builder_tokens import BuilderRepository, get_builder_verifier
+from compose_api.simulation.build_k8s import BUILD_GIT_MOUNT
 from compose_api.simulation.models import EnvironmentVersion, VersionState
 from tests.api.test_authentication import app_with_test_auth0  # noqa: F401
 from tests.environments.test_mash_up_creation import NEEDED, fresh  # noqa: F401
 from tests.environments.test_pixi import COMPOSITION, _registry_env
+from tests.environments.test_private_sources import V2ECOLI
 from tests.fixtures.auth_fixtures import FakeAuth0
 from tests.fixtures.builder_fixtures import (
     REPOSITORY,
@@ -27,6 +29,7 @@ from tests.fixtures.builder_fixtures import (
     role_claims,
     stamp_builder_record,
 )
+from tests.fixtures.private_source_fixtures import TOKEN, FakeGitHub
 
 CREATOR = "auth0|creator"
 RECORDED_TOML = '[workspace]\nname = "as-dispatched"\n'
@@ -67,12 +70,15 @@ async def _resolving(
 
 
 async def _dispatched(
-    database_service: DatabaseServiceSQL, run_id: str = RUN, repository: BuilderRepository = REPOSITORY
+    database_service: DatabaseServiceSQL,
+    run_id: str = RUN,
+    repository: BuilderRepository = REPOSITORY,
+    record: dict[str, Any] | None = None,
 ) -> EnvironmentVersion:
     """A builder version as its dispatch to ``repository`` leaves it: resolving, restricted to its creator, with its
     run recorded."""
     environments_db = database_service.get_environments_db()
-    version = await _resolving(database_service)
+    version = await _resolving(database_service, record)
     html_url = f"https://github.com/{repository.name}/actions/runs/{run_id}"
     await environments_db.set_builder_run(
         version.database_id,
@@ -298,3 +304,85 @@ async def test_a_run_of_a_repository_now_configured_for_another_role_is_given_no
     await stamp_builder_record(database_service, version.database_id, {**stored.spec["builder"], "role": "repo-other"})
     answer = await http_api_client.get("/builder/fetch", headers=_bearer(github_actions.token(**role_claims())))
     assert answer.status_code == 404
+
+
+#: a private entry, as a version's record keeps it (`pixi.ComposedSpec.as_json`), and a public one whose URL begins
+#: with the private one's, which its gitconfig must not send to the private one's clone
+NEIGHBOUR_URL = f"{V2ECOLI.url}-extras"
+PRIVATE: dict[str, Any] = {
+    "id": "v2ecoli",
+    "access_role": "repo-v2ecoli",
+    "install": {"git": V2ECOLI.url, "commit": V2ECOLI.commit},
+}
+NEIGHBOUR: dict[str, Any] = {"id": "v2ecoli-extras", "install": {"git": NEIGHBOUR_URL, "commit": "b" * 40}}
+
+
+def _private_record() -> dict[str, Any]:
+    return {**_record(), "entries": [*_record()["entries"], PRIVATE, NEIGHBOUR]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("role_builder_repository")
+async def test_a_role_run_is_given_a_token_of_its_own_that_reads_its_private_sources_alone(
+    database_service: DatabaseServiceSQL,
+    http_api_client: httpx.AsyncClient,
+    github_actions: FakeGitHubActions,
+    fake_github: FakeGitHub,
+) -> None:
+    """Falsified if a private version's run is not given what its trusted job clones its private sources with (a
+    token, each source at its commit, the gitconfig its build fetches them by), if that token reads anything but those
+    repositories, or reads more than their contents, or is one another build holds (the job revokes it), or if the
+    recipe does not install from the clones."""
+    await _dispatched(database_service, repository=ROLE_REPOSITORY, record=_private_record())
+    answers = [
+        await http_api_client.get("/builder/fetch", headers=_bearer(github_actions.token(**role_claims())))
+        for _ in range(2)
+    ]
+    assert [answer.status_code for answer in answers] == [200, 409], answers[0].text
+    assert answers[1].json() == {"detail": "its private sources were already given to this run"}
+    private = answers[0].json()["private"]
+    assert private == {
+        "token": TOKEN,
+        "sources": [{"url": V2ECOLI.url, "commit": V2ECOLI.commit}],
+        "gitconfig": (
+            f'[url "file://{BUILD_GIT_MOUNT}/0"]\n\tinsteadOf = {V2ECOLI.url}\n\tinsteadOf = {V2ECOLI.url}.git\n'
+            f'[url "{NEIGHBOUR_URL}"]\n\tinsteadOf = {NEIGHBOUR_URL}\n'
+            "[safe]\n\tdirectory = *\n[uploadpack]\n\tallowAnySHA1InWant = true\n"
+        ),
+    }
+    assert f"insteadOf = {NEIGHBOUR['install']['git']}" in private["gitconfig"]  # the neighbour fetched as itself
+    # minted for the run's first fetch alone, never taken from (or left in) the cache another build reads
+    assert fake_github.minted == [{"repositories": ["v2ecoli"], "permissions": {"contents": "read"}}]
+    assert source_credentials._tokens == {}
+    recipe = answers[0].json()["files"][pixi.OCI_RECIPE]
+    assert f"--mount=type=bind,source={pixi.OCI_SOURCES},target={BUILD_GIT_MOUNT} " in recipe
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("role_builder_repository")
+@pytest.mark.parametrize("case", ["no token", "public repository", "another role"])
+async def test_a_run_given_no_token_for_its_private_sources_is_given_nothing(
+    database_service: DatabaseServiceSQL,
+    http_api_client: httpx.AsyncClient,
+    github_actions: FakeGitHubActions,
+    fake_github: FakeGitHub,
+    caplog: pytest.LogCaptureFixture,
+    case: str,
+) -> None:
+    """Falsified if a run is given its build files without the private sources they install (its build would fail
+    only later, its minutes spent), or if a run of the public builder repository, whose people the private code is
+    not for, is ever given a token for it."""
+    public = case == "public repository"
+    fake_github.available = case != "no token"  # GitHub answers in the other cases: no token is asked for at all
+    record = _private_record()
+    if case == "another role":  # a source of a role other than the repository's
+        record["entries"] = [*record["entries"][:-1], {**NEIGHBOUR, "access_role": "repo-other"}]
+    version = await _dispatched(database_service, repository=REPOSITORY if public else ROLE_REPOSITORY, record=record)
+    answer = await http_api_client.get(
+        "/builder/fetch", headers=_bearer(github_actions.token(**({} if public else role_claims())))
+    )
+    assert answer.status_code == 503
+    assert answer.json() == {"detail": "its private sources cannot be read now"}
+    assert fake_github.minted == []  # GitHub, up in the public repository's case, was never asked for a token
+    assert TOKEN not in answer.text and TOKEN not in caplog.text
+    assert f"given no token for {version.label}'s private sources" in caplog.text

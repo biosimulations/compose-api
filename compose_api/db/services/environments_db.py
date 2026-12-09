@@ -214,6 +214,11 @@ class EnvironmentsDatabaseService(ABC):
         or the minutes its run spent (`minutes`), measured once it ended. A field given as None is taken out."""
 
     @abstractmethod
+    async def claim_builder_fetch(self, version_id: int) -> bool:
+        """Mark a builder version's private sources fetched (`fetched`), under a lock on its row: whether this call
+        did, so only the first of its run's fetches, however many at once, is given a token for them."""
+
+    @abstractmethod
     async def set_resolved(
         self, version_id: int, simulator_id: int, lock: str, lock_sha256: str
     ) -> EnvironmentVersion | None:
@@ -886,6 +891,20 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
             recorded = {**((version.spec or {}).get("builder") or {}), **fields}
             builder = {key: value for key, value in recorded.items() if value is not None}
             version.spec = {**(version.spec or {}), "builder": builder}
+
+    @override
+    async def claim_builder_fetch(self, version_id: int) -> bool:
+        async with self.async_session_maker() as session, session.begin():
+            version = await session.get(
+                ORMEnvironmentVersion, version_id, with_for_update={"of": ORMEnvironmentVersion}
+            )
+            if version is None:
+                raise LookupError(f"no environment version {version_id}")
+            builder = (version.spec or {}).get("builder") or {}
+            if builder.get("fetched"):
+                return False
+            version.spec = {**(version.spec or {}), "builder": {**builder, "fetched": True}}
+            return True
 
     @staticmethod
     async def _lock_creator(session: AsyncSession, subject: str) -> None:

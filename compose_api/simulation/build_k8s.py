@@ -29,7 +29,7 @@ import logging
 import re
 import shlex
 import tarfile
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from textwrap import dedent
@@ -599,17 +599,24 @@ class PrivateBuild:
 
 
 def build_gitconfig(private: PrivateBuild) -> str:
-    """The build's gitconfig: each private repository, spelled with or without `.git`, fetched from its clone by a file
-    URL. git rewrites a URL by the longest prefix it matches, so any other git URL in the lock that one of those is a
-    prefix of maps to itself. The clones belong to the service user, not root, so they are trusted; and the locked
-    commit may be fetched by id."""
+    """The build's gitconfig (`gitconfig_for`), for every git URL its lock fetches."""
+    return gitconfig_for(private.sources, _LOCKED_GIT_URL.findall(private.lock))
+
+
+def gitconfig_for(sources: Sequence[PrivateSource], urls: Iterable[str]) -> str:
+    """A gitconfig that fetches each of ``sources``, spelled with or without `.git`, from its clone by a file URL,
+    the clone of the i-th at `BUILD_GIT_MOUNT`/i. git rewrites a URL by the longest prefix it matches, so any other of
+    ``urls`` (those fetched) that one of those is a prefix of maps to itself. The clones' owner may not be git's user,
+    so all are trusted; and a source's commit may be fetched by id. A URL fetched but not among ``urls`` that one of
+    the sources' is a prefix of (a dependency's, not known before its lock) is sent to a clone that is not there, so
+    its fetch fails: it never reaches another repository."""
     lines = []
     spellings: set[str] = set()
-    for index, source in enumerate(private.sources):
+    for index, source in enumerate(sources):
         bare = source.url.removesuffix(".git")
         lines += [f'[url "file://{BUILD_GIT_MOUNT}/{index}"]', f"\tinsteadOf = {bare}", f"\tinsteadOf = {bare}.git"]
         spellings |= {bare, f"{bare}.git"}
-    for url in sorted(set(_LOCKED_GIT_URL.findall(private.lock)) - spellings):
+    for url in sorted(set(urls) - spellings):
         if any(url.startswith(spelling) for spelling in spellings):
             lines += [f'[url "{url}"]', f"\tinsteadOf = {url}"]
     lines += ["[safe]", "\tdirectory = *", "[uploadpack]", "\tallowAnySHA1InWant = true"]

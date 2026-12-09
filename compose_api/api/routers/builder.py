@@ -19,6 +19,7 @@ from compose_api.dependencies import get_required_database_service
 from compose_api.environments import builder, lifecycle
 from compose_api.environments.builder import BuilderBundle
 from compose_api.environments.builder_tokens import BuilderVerifiers, Endpoint, RunWord, get_builder_verifier
+from compose_api.environments.source_credentials import SourceCredentialsError
 from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion, VersionState
 
 logger = logging.getLogger(__name__)
@@ -55,9 +56,12 @@ def _trusted_job(endpoint: Endpoint) -> Callable[..., Awaitable[RunWord]]:
     "/fetch",
     operation_id="fetch-builder-bundle",
     response_model=BuilderBundle,
+    response_model_exclude_none=True,
     responses={
         401: error("Not a token of a trusted job of the approved builder workflow, addressed to this endpoint"),
         404: error("No builder versions here, or no version awaits this run (another run, a re-run, or one reported)"),
+        409: error("The run was already given its version's private sources: once only"),
+        503: error("The version's private sources cannot be read now"),
     },
     summary="The build files of the version a builder workflow run was dispatched for",
 )
@@ -69,7 +73,20 @@ async def fetch_builder_bundle(
     if version is None:
         logger.info("No builder version awaits run %s (attempt %s)", word.run_id, word.run_attempt)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no builder version awaits this run")
-    return builder.bundle_of(version)
+    bundle = builder.bundle_of(version)
+    try:
+        private = await builder.private_sources_of(get_required_database_service(), version)
+    except builder.SourcesFetchedError:
+        logger.warning("Run %s asked again for %s's private sources: given nothing", word.run_id, version.label)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="its private sources were already given to this run"
+        ) from None
+    except SourceCredentialsError as e:
+        logger.warning("Run %s is given no token for %s's private sources: %s", word.run_id, version.label, e)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="its private sources cannot be read now"
+        ) from None
+    return bundle.model_copy(update={"private": private})
 
 
 class BuilderReceipt(BaseModel):

@@ -349,12 +349,18 @@ def definition_of(
 # - The image's digest is its identity, so it carries no labels of its files' hashes: the files are in it.
 OCI_RECIPE = "Dockerfile"
 OCI_CONTEXT = (TOML_FILE, LOCK_FILE, RUNNER_FILE, OCI_RECIPE)
+# A version with private sources (docs/plan-builder-versions.md, "Private sources"): its context also holds
+# their clones, fetched by the run's trusted job, and the gitconfig that fetches them from those clones, both bound
+# into the install alone (read-only, kept in no layer), where git reads that gitconfig.
+OCI_SOURCES = "git"
+OCI_GITCONFIG = "gitconfig"
+OCI_GITCONFIG_PATH = "/etc/compose-api-gitconfig"
 _OCI_TEMPLATE = """\
 FROM {pixi_image}
 RUN mkdir -p {workspace} {runner_directory}
 COPY --chmod=0644 {toml_file} {lock_file} {workspace}/
 COPY --chmod=0644 {runner_file} {runner}
-RUN <<'COMPOSE_API_POST'
+RUN {mounts}<<'COMPOSE_API_POST'
 set -ex
 {post}COMPOSE_API_POST
 {environment}ENTRYPOINT {entrypoint}
@@ -367,10 +373,12 @@ def oci_recipe_of(
     pixi_image: str,
     run_environment: list[str] | None = None,
     image_environment: dict[str, str] | None = None,
+    sources_mount: str | None = None,
 ) -> str:
     """The OCI recipe (a Dockerfile) of the image :func:`definition_of` defines from the same record: the same base,
     files, install, variables and runscript. The lock is the build's own, so it is not an argument: its URL wheels are
-    the workspace's (:func:`workspace_url_wheels`)."""
+    the workspace's (:func:`workspace_url_wheels`). With ``sources_mount``, the install fetches the version's private
+    sources from their clones, bound there (`OCI_SOURCES`, `OCI_GITCONFIG`)."""
     variables = {
         "COMPOSE_RUNNER_TYPES": json.dumps(",".join(types)),
         **({"COMPOSE_RUNNER_ENV_PREFIXES": json.dumps(",".join(run_environment))} if run_environment else {}),
@@ -381,7 +389,15 @@ def oci_recipe_of(
         "XDG_CACHE_HOME": "/tmp",  # noqa: S108
     }
     post = _POST.format(url_checks=_url_checks(workspace_url_wheels(toml)), workspace=WORKSPACE, shell_hook=SHELL_HOOK)
+    mounts = ""
+    if sources_mount is not None:
+        mounts = (
+            f"--mount=type=bind,source={OCI_SOURCES},target={sources_mount} "
+            f"--mount=type=bind,source={OCI_GITCONFIG},target={OCI_GITCONFIG_PATH} "
+        )
+        post = f"export GIT_CONFIG_GLOBAL={OCI_GITCONFIG_PATH}\n{post}"
     return _OCI_TEMPLATE.format(
+        mounts=mounts,
         pixi_image=pixi_image,
         toml_file=TOML_FILE,
         lock_file=LOCK_FILE,

@@ -24,11 +24,20 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
 from compose_api.db.services.environments_db import BuilderBuild, ReportOutcome
-from compose_api.environments import pixi
+from compose_api.environments import pixi, source_credentials
 from compose_api.environments.builder_tokens import DISPATCH, MAIN, BuilderRepository, RunWord
 from compose_api.environments.github_app import GITHUB_API, GitHubApp, GitHubAppError
+from compose_api.environments.source_credentials import PrivateSource, SourceCredentialsError
 from compose_api.simulation import builds
-from compose_api.simulation.build_k8s import DESCRIBE_ENV, INSPECTIONS, Inspection, inspection_of, readings_script
+from compose_api.simulation.build_k8s import (
+    BUILD_GIT_MOUNT,
+    DESCRIBE_ENV,
+    INSPECTIONS,
+    Inspection,
+    gitconfig_for,
+    inspection_of,
+    readings_script,
+)
 from compose_api.simulation.hpc_utils import get_singularity_hash
 from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion, VersionState
 from compose_api.simulation.prebuilt import prebuilt_definition
@@ -74,6 +83,23 @@ READ_BACK = "read_back.sh"
 DESCRIBE_MISSING = "the describe script could not be fetched from GitHub; make the version again"
 
 
+class BuilderSource(BaseModel):
+    """A private repository the version installs, at the commit it is pinned to."""
+
+    url: str = Field(description="The repository, as its entry gives it")
+    commit: str = Field(description="The commit to fetch, by its id")
+
+
+class BuilderPrivateSources(BaseModel):
+    """What a run's trusted fetch job clones a version's private sources with (docs/plan-builder-versions.md, "Private
+    sources"): a token minted for this fetch alone, that reads them and nothing else, which the job revokes
+    once it has cloned; and the gitconfig its build fetches them from their clones by."""
+
+    token: str = Field(description="Reads exactly the sources, for an hour at most; revoked by the job once cloned")
+    sources: list[BuilderSource] = Field(description="Each cloned, the i-th as the i-th clone")
+    gitconfig: str = Field(description="Fetches each source from its clone, for the lock and the install")
+
+
 class BuilderBundle(BaseModel):
     """What a run's trusted jobs build from: the image's build context, all but the lock, which the build makes, and
     how to read back the image it builds."""
@@ -83,6 +109,7 @@ class BuilderBundle(BaseModel):
     files: dict[str, str] = Field(
         description=f"By name: {pixi.TOML_FILE}, {pixi.RUNNER_FILE}, {pixi.OCI_RECIPE}, {READ_BACK}"
     )
+    private: BuilderPrivateSources | None = Field(default=None, description="Its private sources; none if it has none")
 
 
 def recipe_of(version: EnvironmentVersion) -> str:
@@ -94,6 +121,43 @@ def recipe_of(version: EnvironmentVersion) -> str:
         spec["pixi_image"],
         list(spec.get("run_environment", [])),
         dict(spec.get("image_environment", {})),
+        BUILD_GIT_MOUNT if _private_sources_of(version) else None,
+    )
+
+
+def _private_sources_of(version: EnvironmentVersion) -> tuple[PrivateSource, ...]:
+    return source_credentials.private_sources((version.spec or {}).get("entries") or [])
+
+
+class SourcesFetchedError(Exception):
+    """The run's fetch was already given a token for its version's private sources: it is given no other."""
+
+
+async def private_sources_of(
+    database_service: DatabaseService, version: EnvironmentVersion
+) -> BuilderPrivateSources | None:
+    """What a dispatched version's run clones its private sources with, with a token minted now, for this alone (never
+    a cached one: the run revokes it), and for the run's first fetch alone (`SourcesFetchedError` after); None for a
+    version with none. `SourceCredentialsError` when no token can be had, or for a version whose private sources are
+    not all of the role whose builder repository it was dispatched to (the public one's runs are given none)."""
+    sources = _private_sources_of(version)
+    if not sources:
+        return None
+    role = (version.spec or {})["builder"].get("role")
+    roles = {e.get("access_role") for e in (version.spec or {}).get("entries") or [] if e.get("access_role")}
+    if role is None or roles != {role}:
+        raise SourceCredentialsError("its private sources are not of the role whose builder repository runs it")
+    if not await database_service.get_environments_db().claim_builder_fetch(version.database_id):
+        raise SourcesFetchedError
+    urls = [
+        str(e["install"]["git"])
+        for e in (version.spec or {}).get("entries") or []
+        if (e.get("install") or {}).get("git")
+    ]
+    return BuilderPrivateSources(
+        token=await source_credentials.fresh_token_for(sources),
+        sources=[BuilderSource(url=source.url, commit=source.commit) for source in sources],
+        gitconfig=gitconfig_for(sources, urls),
     )
 
 

@@ -66,6 +66,38 @@ jobs:
           done
           jq -je .pixi_image bundle.json > bundle/pixi_image \
             || { echo "compose-api named no image to build from" >&2; exit 1; }
+          if jq -e '.private != null' bundle.json > /dev/null; then
+            # the version's private sources: each cloned at its commit with the token minted for this fetch alone,
+            # sent in a header git keeps nowhere, then revoked; the build gets the clones and their gitconfig, no token
+            source_token=$(jq -er .private.token bundle.json)
+            echo "::add-mask::$source_token"
+            revoke() {
+              curl -fsS --proto =https -X DELETE -H "Authorization: Bearer $source_token" \
+                -H "Accept: application/vnd.github+json" https://api.github.com/installation/token \
+                || echo "::warning::the sources' token was not revoked; it expires within its hour"
+            }
+            trap revoke EXIT
+            basic=$(printf 'x-access-token:%s' "$source_token" | base64 -w0)
+            echo "::add-mask::$basic"
+            jq -je .private.gitconfig bundle.json > bundle/gitconfig
+            count=$(jq -er '.private.sources | length' bundle.json)
+            for ((i = 0; i < count; i++)); do
+              url=$(jq -er --argjson i "$i" '.private.sources[$i].url' bundle.json)
+              commit=$(jq -er --argjson i "$i" '.private.sources[$i].commit' bundle.json)
+              git init -q --bare "bundle/git/$i"
+              GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+                GIT_CONFIG_VALUE_0="Authorization: Basic $basic" \
+                git -C "bundle/git/$i" fetch -q --depth 1 "$url" "$commit"
+              if [ "$(git -C "bundle/git/$i" rev-parse FETCH_HEAD)" != "$commit" ]; then
+                echo "$url gave another commit than $commit" >&2
+                exit 1
+              fi
+              # a ref, so the clone keeps refs/ through the artifact, which drops empty folders: git takes a folder
+              # without one for no repository
+              git -C "bundle/git/$i" update-ref refs/heads/source "$commit"
+            done
+          fi
+          rm bundle.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bundle
@@ -97,7 +129,12 @@ jobs:
           set -euo pipefail
           mkdir lock
           cp bundle/pixi.toml lock/
-          docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp --volume "$PWD/lock:/workspace" \
+          set --  # a version's private sources: their clones and gitconfig (the fetch job's), read-only
+          if [ -f bundle/gitconfig ]; then
+            set -- --volume "$PWD/bundle/git:/mnt:ro" --volume "$PWD/bundle/gitconfig:/etc/compose-api-gitconfig:ro" \
+              --env GIT_CONFIG_GLOBAL=/etc/compose-api-gitconfig
+          fi
+          docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp --volume "$PWD/lock:/workspace" "$@" \
             --workdir /workspace "$(cat bundle/pixi_image)" pixi exec --spec git -- pixi lock
           if [ ! -f lock/pixi.lock ] || [ -L lock/pixi.lock ]; then
             echo "pixi left no lock" >&2
