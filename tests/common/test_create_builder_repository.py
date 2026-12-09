@@ -164,6 +164,7 @@ case $args in
     "api repos/lab/x/commits/main --jq .sha")
         [ -f "$state/pushed" ] && answer "$(cat "$state/pushed")"
         answer '{"message":"Git Repository is empty.","status":"409"}' 1 ;;
+    "api repos/lab/x/commits/"*" --jq"*) answer "$(cat "$state/made")" ;;
     "api repos/lab/x --jq .private") answer "$(cat "$state/private")" ;;
     "api repos/lab/x --jq"*) answer "905300 77300" ;;
     "api repos/lab/x") [ -f "$state/created" ] && answer "{}"; answer "$missing" 1 ;;
@@ -271,3 +272,44 @@ def test_on_github_free_a_private_repository_is_made_without_what_free_cannot_gi
     assert f"{BUILDER_COMMIT}:refs/heads/main" in calls
     assert "gh variable set COMPOSE_API_URL" in calls
     assert "environments" not in calls and "rulesets" not in calls
+
+
+#: how GitHub describes a commit this script made (`--replace` reads its parents, author, date and committer)
+_ORGANIZATION = "53012665+biosimulations@users.noreply.github.com"
+_MADE_HERE = f"0 {_ORGANIZATION} 2026-01-01T00:00:00Z {_ORGANIZATION}"
+
+
+def test_replace_moves_main_from_an_earlier_builder_commit_to_this_one(tmp_path: Path) -> None:
+    """Falsified if, once assets/builder changed, --replace does not move main from the builder commit there to this
+    one, or does so without a lease on the main it read (a push made meanwhile would be lost), or without saying which
+    commit to approve."""
+    earlier = "89a655ff48000034cd22fced6fcfbd50f42d2506"
+    env, held = _github(tmp_path, created="", pushed=earlier, made=_MADE_HERE)
+    replaced = _run("--replace", "--audience", AUDIENCE, "--role", "repo-v2ecoli", "lab/x", env=env)
+    assert replaced.returncode == 0, replaced.stderr
+    pushes = [c for c in (held / "calls").read_text().splitlines() if c.startswith("git ")]
+    assert len(pushes) == 1
+    assert (
+        f"--force-with-lease=refs/heads/main:{earlier} https://github.com/lab/x.git {BUILDER_COMMIT}:refs/heads/main"
+        in (pushes[0])
+    )
+    assert f"approve {BUILDER_COMMIT}, and take {earlier} out" in replaced.stdout
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        f"1 {_ORGANIZATION} 2026-01-01T00:00:00Z {_ORGANIZATION}",
+        "0 someone@example.com 2026-01-01T00:00:00Z someone@example.com",
+        f"0 {_ORGANIZATION} 2026-06-01T00:00:00Z {_ORGANIZATION}",
+        '{"message":"Not Found","status":"404"}',
+    ],
+    ids=["has a parent", "another author", "another date", "not described"],
+)
+def test_replace_never_moves_main_from_a_commit_this_script_did_not_make(tmp_path: Path, made: str) -> None:
+    """Falsified if --replace force-pushes over a main that is not an earlier builder commit (someone's own work)."""
+    env, held = _github(tmp_path, created="", pushed="0" * 40, made=made)
+    refused = _run("--replace", "--audience", AUDIENCE, "--role", "repo-v2ecoli", "lab/x", env=env)
+    assert refused.returncode != 0
+    assert "which this script did not make" in refused.stderr
+    assert not [c for c in (held / "calls").read_text().splitlines() if c.startswith("git ")]

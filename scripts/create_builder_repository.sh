@@ -17,11 +17,16 @@
 # repository (the App's settings, "Only select repositories"). Each step checks what is there first, so a run stopped
 # halfway is finished by running it again.
 #
+# Once assets/builder changes, --replace moves a repository's main from the builder commit it has to the new one: only
+# from a commit this script made (no parent, its fixed author and date), and only from the main it read (a force push
+# with a lease on it). A ruleset refusing force pushes refuses it, as it should, until an owner lifts it. The new commit
+# is then approved in BUILDER_WORKFLOW_SHAS, and the old one taken out once no run of it is awaited.
+#
 # Needs gh signed in with the `workflow` scope (it pushes a workflow file), and git 2.28 or later.
 #
 # Usage:
 #   scripts/create_builder_repository.sh --sha                   # the commit any builder repository is made from
-#   scripts/create_builder_repository.sh [--dry-run] --audience <compose-api URL> [--role <access role>] <owner/name>
+#   scripts/create_builder_repository.sh [--dry-run] [--replace] --audience <compose-api URL> [--role <role>] <owner/name>
 #
 # With --role the repository is private, and the printed entry is one of BUILDER_ROLE_REPOSITORIES; without, it is
 # public, and the printed settings are BUILDER_REPOSITORY's. --dry-run prints each GitHub call (with its body) instead
@@ -59,6 +64,7 @@ builder_commit() {
 unset BODY
 protected=true
 dry_run=false
+replace=false
 sha_only=false
 audience=""
 role=""
@@ -66,6 +72,7 @@ repository=""
 while [ $# -gt 0 ]; do
     case $1 in
         --dry-run) dry_run=true ;;
+        --replace) replace=true ;;
         --sha) sha_only=true ;;
         --audience | --role)
             [ $# -ge 2 ] || fail "$1 needs a value"
@@ -145,14 +152,22 @@ else
         --description "compose-api's builder workflow${role:+, for the access role $role}"
 fi
 
-push=(git -c credential.helper= -c "credential.helper=!gh auth git-credential" -c http.extraHeader= push --no-verify
-    "https://github.com/$repository.git" "$sha:refs/heads/main")
+push=(-c credential.helper= -c "credential.helper=!gh auth git-credential" -c http.extraHeader= push --no-verify)
+target=("https://github.com/$repository.git" "$sha:refs/heads/main")
 if $dry_run; then
-    printf '%s\n' "${push[*]}"
+    printf 'git %s\n' "${push[*]} ${target[*]}"
 else
     head=$(gh api "repos/$repository/commits/main" --jq .sha 2>/dev/null) || head="" # an empty repository: 409
     if [ -z "$head" ]; then
-        plain_git "${push[@]:1}"
+        plain_git "${push[@]}" "${target[@]}"
+        head=$(gh api "repos/$repository/commits/main" --jq .sha)
+    fi
+    if [ "$head" != "$sha" ] && $replace; then
+        made=$(gh api "repos/$repository/commits/$head" \
+            --jq '[(.parents | length), .commit.author.email, .commit.author.date, .commit.committer.email] | join(" ")')
+        [ "$made" = "0 $EMAIL $WHEN $EMAIL" ] || fail "$repository's main is $head, which this script did not make"
+        plain_git "${push[@]}" "--force-with-lease=refs/heads/main:$head" "${target[@]}"
+        echo "$repository's main was $head: approve $sha, and take $head out once no run of it is awaited"
         head=$(gh api "repos/$repository/commits/main" --jq .sha)
     fi
     [ "$head" = "$sha" ] || fail "$repository's main is $head, not the builder commit $sha"
