@@ -108,18 +108,47 @@ def read_back_of(inspection: Inspection) -> str:
     return f"{DESCRIBE_ENV}={shlex.quote(describe)}\n{readings}"
 
 
-def run_record(recipe: str, read_back: str, run_id: str, html_url: str) -> dict[str, Any]:
-    """What a dispatched version keeps of its run, as its spec's `builder`: the run, and the recipe it builds
-    (`recipe_of`) and how it reads back its image (`read_back_of`), rendered once, so the run's jobs are given the
-    same files whatever this service becomes while the run lasts."""
-    return {"run_id": run_id, "html_url": html_url, "recipe": recipe, "read_back": read_back}
+def run_record(
+    repository: BuilderRepository, recipe: str, read_back: str, run_id: str, html_url: str
+) -> dict[str, Any]:
+    """What a dispatched version keeps of its run, as its spec's `builder`: the run, the builder repository it was
+    dispatched to (`dispatched_to`), and the recipe it builds (`recipe_of`) and how it reads back its image
+    (`read_back_of`), rendered once, so the run's jobs are given the same files whatever this service becomes while
+    the run lasts."""
+    return {
+        "repository": repository.name,
+        "repository_id": repository.repository_id,
+        "role": repository.role,
+        "run_id": run_id,
+        "html_url": html_url,
+        "recipe": recipe,
+        "read_back": read_back,
+    }
+
+
+def dispatched_to(version: EnvironmentVersion, repositories: tuple[BuilderRepository, ...]) -> BuilderRepository | None:
+    """Which of ``repositories`` a dispatched version's run is in: the one of the id and role its record keeps, or the
+    public one for a record kept before builder repositories were recorded (only the public one took runs then). None
+    for a repository not among them: one no longer configured, or now configured for another role, whose people the
+    run's files are not for."""
+    record = (version.spec or {})["builder"]
+    if "repository_id" not in record:
+        return next((repository for repository in repositories if repository.role is None), None)
+    for repository in repositories:
+        if (repository.repository_id, repository.role) == (record["repository_id"], record.get("role")):
+            return repository
+    return None
 
 
 async def awaiting(database_service: DatabaseService, word: RunWord) -> EnvironmentVersion | None:
     """The version the run was dispatched for, while it awaits the run's report; None for a run this service did not
-    dispatch, a re-run of one it did, or a run whose version has had its report or failed."""
+    dispatch, a re-run of one it did, a run whose version has had its report or failed, or a run of another builder
+    repository than the one it was dispatched to (`dispatched_to`): a role's repository never speaks for another's run,
+    nor for the public one's."""
     version = await database_service.get_environments_db().builder_version_of_run(word.run_id)
     if version is None or version.state != VersionState.RESOLVING or word.run_attempt != FIRST_ATTEMPT:
+        return None
+    if dispatched_to(version, (word.repository,)) is None:
         return None
     return version
 
@@ -151,13 +180,15 @@ async def from_builder(database_service: DatabaseService, version: EnvironmentVe
     return simulator is None or await environments_db.held_by_builder_version(simulator.container_def_hash)
 
 
-async def dispatch(database_service: DatabaseService, version: EnvironmentVersion) -> str:
-    """Start the builder workflow at main for ``version`` and record the run it started (`run_record`); the run's id.
-    The token is the builder App's, for the builder repository alone, with `actions: write` alone. A version that has
-    a run already, or no longer awaits one, is given none (`NotItsRunError`): asked first, so no run is started for
-    it, and again as the run is recorded, so of two dispatches at once only the first's run is its."""
+async def dispatch(
+    database_service: DatabaseService, version: EnvironmentVersion, repository: BuilderRepository | None
+) -> str:
+    """Start the builder workflow at main of ``repository`` for ``version`` and record the run it started
+    (`run_record`); the run's id. The token is the builder App's, for that repository alone, with `actions: write`
+    alone. A version that has a run already, or no longer awaits one, is given none (`NotItsRunError`): asked first, so
+    no run is started for it, and again as the run is recorded, so of two dispatches at once only the first's run is
+    its."""
     settings = get_settings()
-    repository = BuilderRepository.of(settings)
     if repository is None:
         raise BuilderDispatchError("this service takes no builder versions")
     stored = await database_service.get_environments_db().get_version(version.database_id)
@@ -188,7 +219,7 @@ async def dispatch(database_service: DatabaseService, version: EnvironmentVersio
         raise BuilderDispatchError(f"GitHub did not start {repository.name}'s workflow: {e}") from e
     run_id, html_url = _run_of(answer)
     if not await database_service.get_environments_db().set_builder_run(
-        version.database_id, run_record(recipe, read_back, run_id, html_url)
+        version.database_id, run_record(repository, recipe, read_back, run_id, html_url)
     ):  # its report will not be taken (`awaiting`): the run recorded first, if any, is the version's
         raise NotItsRunError(f"{version.label} has a run already, or is no longer resolving: run {run_id} is not its")
     return run_id
@@ -209,9 +240,10 @@ def _run_of(answer: httpx.Response) -> tuple[str, str]:
 
 
 async def start(database_service: DatabaseService, version: EnvironmentVersion) -> None:
-    """Dispatch a new builder version's run, as a task of its own; the version fails, saying why, if it cannot be."""
+    """Dispatch a new builder version's run, as a task of its own, to the public builder repository; the version
+    fails, saying why, if it cannot be."""
     try:
-        run_id = await dispatch(database_service, version)
+        run_id = await dispatch(database_service, version, BuilderRepository.of(get_settings()))
     except NotItsRunError as e:  # the version's own run, if it has one, goes on
         logger.warning("The build of %s was not started again: %s", version.label, e)
         return
@@ -270,9 +302,10 @@ def _ended(run: dict[str, Any], answer: object) -> str | None:
 async def watch_runs(database_service: DatabaseService) -> None:
     """One pass over the builder versions that await their run's report, so none waits forever, holding a build's
     place: each made `builder_run_deadline_seconds` ago fails, then each whose run GitHub says ended or was re-run.
-    Each fails in one step that takes no version whose report was taken meanwhile (`fail_builder_run`). A run GitHub
-    does not say how stands is asked again on the next pass, until the deadline, which holds with no builder
-    repository configured too."""
+    Each fails in one step that takes no version whose report was taken meanwhile (`fail_builder_run`). Each run is
+    asked of the builder repository it was dispatched to (`dispatched_to`), with a token for that repository alone. A
+    run GitHub does not say how stands, or whose repository is no longer configured, is left to the next pass, until
+    the deadline, which holds with no builder repository configured too."""
     settings = get_settings()
     environments_db = database_service.get_environments_db()
     deadline = settings.builder_run_deadline_seconds
@@ -281,10 +314,25 @@ async def watch_runs(database_service: DatabaseService) -> None:
     )
     if late:
         logger.warning("Builder versions %s did not report in time and failed", late)
-    repository = BuilderRepository.of(settings)
-    awaiting = await environments_db.builder_versions_awaiting() if repository is not None else []
-    if repository is None or not awaiting:
-        return
+    repositories = BuilderRepository.all_of(settings)
+    awaiting = await environments_db.builder_versions_awaiting() if repositories else []
+    runs: dict[BuilderRepository, list[EnvironmentVersion]] = {}
+    for version in awaiting:
+        repository = dispatched_to(version, repositories)
+        if repository is None:
+            logger.warning("%s's run is in a builder repository no longer configured", version.label)
+            continue
+        runs.setdefault(repository, []).append(version)
+    for repository, versions in runs.items():
+        await _watch(database_service, repository, versions)
+
+
+async def _watch(
+    database_service: DatabaseService, repository: BuilderRepository, versions: list[EnvironmentVersion]
+) -> None:
+    """`watch_runs`' asking of one builder repository about its runs, ``versions``'."""
+    settings = get_settings()
+    environments_db = database_service.get_environments_db()
     owner, name = repository.name.split("/")
     app = GitHubApp(settings.builder_app_id, settings.builder_app_key_file)
     try:
@@ -292,10 +340,10 @@ async def watch_runs(database_service: DatabaseService) -> None:
             owner, [name], {"actions": "read"}, access="workflow access", transport=transport
         )
     except GitHubAppError as e:
-        logger.warning("The builder's runs could not be asked after: %s", e)
+        logger.warning("%s's runs could not be asked after: %s", repository.name, e)
         return
     async with _github(token) as client:
-        for version in awaiting:
+        for version in versions:
             run = (version.spec or {})["builder"]
             try:
                 answer = await client.get(f"/repos/{owner}/{name}/actions/runs/{run['run_id']}")
@@ -375,18 +423,17 @@ def image_of(repository: BuilderRepository, digest: str) -> str:
 
 
 def in_package(image: str) -> bool:
-    """Whether ``image`` (``<registry>[:<port>]/<path>[:<tag>]@<digest>``) names the configured builder repository's
-    package, the way a pull would reach it: its registry cased any way and with or without its port, a tag or none
-    before the digest. Images there are built from code no one reviewed: only a builder version may use one, and only
-    pulls it (B4a); made an image version, one would be read back here, running that code in this cluster. False with
-    no builder repository configured, and for a name with no registry (Docker Hub's)."""
-    repository = BuilderRepository.of(get_settings())
-    if repository is None:
-        return False
+    """Whether ``image`` (``<registry>[:<port>]/<path>[:<tag>]@<digest>``) names a configured builder repository's
+    package (the public one's or a role's), the way a pull would reach it: its registry cased any way and with or
+    without its port, a tag or none before the digest. Images there are built from code no one reviewed: only a
+    builder version may use one, and only pulls it (B4a); made an image version, one would be read back here, running
+    that code in this cluster. False with no builder repository configured, and for a name with no registry (Docker
+    Hub's)."""
     registry, _, path = image.split("@", 1)[0].lower().partition("/")
     folder, _, name = path.rpartition("/")
     named = "/".join(part for part in (registry.partition(":")[0], folder, name.partition(":")[0]) if part)
-    return named == package_of(repository)
+    repositories = BuilderRepository.all_of(get_settings())
+    return any(named == package_of(repository) for repository in repositories)
 
 
 class _UnstorableNumberError(ValueError):

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
 from dotenv import load_dotenv
-from pydantic import Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 # One exact https origin: a lower-case host and an optional port, and nothing else. A CSP source list is split on
@@ -38,6 +38,19 @@ if os.getenv(ENV_CONFIG_ENV_FILE) is not None and os.path.exists(str(os.getenv(E
 
 if os.getenv(ENV_SECRET_ENV_FILE) is not None and os.path.exists(str(os.getenv(ENV_SECRET_ENV_FILE))):
     load_dotenv(os.getenv(ENV_SECRET_ENV_FILE))
+
+
+class BuilderRoleRepository(BaseModel):
+    """A private builder repository, for one access role's entries (docs/plan-builder-versions.md, "Private entries"):
+    named and identified as `builder_repository` is; its workflow, the approved commits of it, the audience and the
+    App are the public builder repository's."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    role: str  # the access role whose entries it builds
+    repository: str  # owner/name
+    repository_id: str
+    owner_id: str
 
 
 class Settings(BaseSettings):
@@ -240,6 +253,13 @@ class Settings(BaseSettings):
     builder_audience: str = ""
     builder_app_id: str = ""
     builder_app_key_file: str = "/run/secrets/builder-app/private-key.pem"
+    # One private builder repository per access role, for builder versions of that role's private entries
+    # (docs/plan-builder-versions.md, "Private entries"), as a JSON list of {role, repository, repository_id,
+    # owner_id}: each its own repository, by name and ids as `builder_repository` is, in its entries' organization (so
+    # its own owner id). Each runs the builder workflow at a commit the public one approved, under one audience,
+    # started by the same App, so `builder_repository` must be set too; its tokens must also say it is private. Empty
+    # (`[]`), the default: a builder version of a private entry is refused, as before.
+    builder_role_repositories: list[BuilderRoleRepository] = []
     # A builder version whose run has not reported fails once GitHub says the run ended or was re-run (asked every
     # `builder_watch_interval_seconds`, when a builder version left `building` by a restart is also pulled again), and
     # in any case `builder_run_deadline_seconds` after the version was made: long past any build, for a run GitHub
@@ -285,7 +305,7 @@ class Settings(BaseSettings):
         if not self.builder_repository:
             given = [
                 name.upper()
-                for name in (*others, "builder_workflow")
+                for name in (*others, "builder_workflow", "builder_role_repositories")
                 if getattr(self, name) != type(self).model_fields[name].default
             ]
             if given:
@@ -307,6 +327,36 @@ class Settings(BaseSettings):
         if self.builder_app_id.strip() == self.github_app_id.strip():
             # its `actions: write` would then reach every repository that App reads (docs/plan-builder-versions.md, B3)
             raise ValueError("BUILDER_APP_ID must be an App of its own, not GITHUB_APP_ID's")
+        return self._role_repositories_are_whole()
+
+    def _role_repositories_are_whole(self) -> Self:
+        # Each repository is one role's alone, and no other's: a token is matched to its repository by id, and a
+        # version's run to its role by repository, so one shared (or the public one) would build, or report for,
+        # another role's entries.
+        roles: set[str] = set()
+        names = {self.builder_repository.lower()}
+        ids = {self.builder_repository_id}
+        for entry in self.builder_role_repositories:
+            role = entry.role
+            if role.strip() in ("", DEFAULT_ROLE) or role != role.strip():
+                # every signed-in caller holds DEFAULT_ROLE, and a role is matched as spelled
+                raise ValueError(
+                    f"BUILDER_ROLE_REPOSITORIES' roles are access roles as spelled, never empty or {DEFAULT_ROLE!r}"
+                )
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", entry.repository, flags=re.ASCII):
+                raise ValueError("BUILDER_ROLE_REPOSITORIES' repositories are owner/name")
+            if not all(re.fullmatch("[1-9][0-9]*", i) for i in (entry.repository_id, entry.owner_id)):
+                raise ValueError("BUILDER_ROLE_REPOSITORIES' repository_id and owner_id are GitHub's numeric ids")
+            if role in roles:
+                raise ValueError(f"BUILDER_ROLE_REPOSITORIES names role {role!r} twice")
+            if entry.repository.lower() in names or entry.repository_id in ids:
+                raise ValueError(
+                    f"BUILDER_ROLE_REPOSITORIES' {entry.repository} is named twice, or is BUILDER_REPOSITORY: each"
+                    " role's repository is its own"
+                )
+            roles.add(role)
+            names.add(entry.repository.lower())
+            ids.add(entry.repository_id)
         return self
 
     @field_validator("webapp_document_origins")

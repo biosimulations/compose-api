@@ -6,13 +6,13 @@ mash-ups being made here (D7.5). Against the real database; the routes' refusals
 
 import pytest
 
-from compose_api.config import override_settings
+from compose_api.config import BuilderRoleRepository, override_settings
 from compose_api.db.database_service import DatabaseServiceSQL
 from compose_api.environments import builder, lifecycle
 from compose_api.simulation.models import VersionState
 from tests.api.test_builder_fetch import _dispatched, _resolving
 from tests.environments.test_mash_up_creation import fresh  # noqa: F401
-from tests.fixtures.builder_fixtures import WHOLE
+from tests.fixtures.builder_fixtures import ROLE_ENTRY, WHOLE
 from tests.simulation.test_builder_pull_only import _held
 
 DIGEST = "sha256:" + "cd" * 32
@@ -40,6 +40,16 @@ def test_an_image_is_in_the_builder_repositorys_package_however_it_is_written(im
     with override_settings(**WHOLE):
         assert builder.in_package(image) is in_it
     assert not builder.in_package(image)  # no builder repository configured: there is no builder's package
+
+
+def test_an_image_in_a_roles_builder_package_is_in_a_builder_package() -> None:
+    """Falsified if only the public package is known: a role's builder repository's images are built from code no one
+    reviewed too, so one made an image version would be read back here."""
+    image = f"ghcr.io/{ROLE_ENTRY['repository']}@{DIGEST}"
+    with override_settings(**WHOLE):
+        assert not builder.in_package(image)
+    with override_settings(**WHOLE, builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)]):
+        assert builder.in_package(image)
 
 
 @pytest.mark.asyncio

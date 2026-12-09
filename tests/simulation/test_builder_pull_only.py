@@ -28,11 +28,13 @@ from compose_api.simulation.models import ContainerEngine, EnvironmentVersion, S
 from compose_api.simulation.prebuilt import prebuilt_definition
 from tests.api.test_builder_fetch import _dispatched, _resolving
 from tests.environments.test_mash_up_creation import fresh  # noqa: F401
-from tests.fixtures.builder_fixtures import stamp_builder_record
+from tests.fixtures.builder_fixtures import REPOSITORY, stamp_builder_record
 from tests.simulation.test_environment_builds import _build_run, _NoDownload, mount  # noqa: F401
 
 CREATOR = "auth0|creator"
-RECORD = builder.run_record("FROM x\n", "true\n", "13801234567", "https://github.com/o/b/actions/runs/13801234567")
+RECORD = builder.run_record(
+    REPOSITORY, "FROM x\n", "true\n", "13801234567", "https://github.com/o/b/actions/runs/13801234567"
+)
 #: a pixi lock with one PyPI package, as `uv_export.pypi_pins` reads one
 PIXI_LOCK = (
     "version: 6\npackages:\n- pypi: https://example.org/numpy-2.0.0-py3-none-any.whl\n  name: numpy\n  version: 2.0.0\n"

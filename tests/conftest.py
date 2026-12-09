@@ -15,6 +15,7 @@ from tests.fixtures.builder_fixtures import (  # noqa: F401
     github_actions,
     pulls,
     read,
+    role_builder_repository,
 )
 from tests.fixtures.cli_fixtures import (  # noqa: F401
     cli_config_path,

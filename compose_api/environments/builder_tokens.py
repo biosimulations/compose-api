@@ -7,9 +7,11 @@ administrator approved, on main, started by a dispatch: GitHub signs which repos
 which ref and commit, which event and which run. One audience per endpoint, so a token taken for fetching cannot be used
 to report. Which run the service dispatched is checked where the run's version is (the run's id and attempt are given
 back here); GitHub's claims are strings (docs.github.com, actions/concepts/security/openid-connect, its example token).
+A role's private builder repository ("Private entries") is believed as the public one is, and only while GitHub's token
+says it is private (`repository_visibility`): its logs and artifacts hold that role's code.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 import httpx
@@ -22,6 +24,9 @@ GITHUB_ACTIONS_ISSUER = "https://token.actions.githubusercontent.com"
 GITHUB_ACTIONS_JWKS = f"{GITHUB_ACTIONS_ISSUER}/.well-known/jwks"
 MAIN = "refs/heads/main"
 DISPATCH = "workflow_dispatch"
+#: what a private repository's job's token says as its `repository_visibility` (in GitHub's live `claims_supported`,
+#: read 2026-12-09); that a real private builder repository's token says it is proven live once one exists
+PRIVATE = "private"
 Endpoint = Literal["fetch", "report", "failure"]
 #: what every token must carry, besides the registered claims
 _CLAIMS = (
@@ -37,7 +42,8 @@ _CLAIMS = (
 
 @dataclass(frozen=True)
 class BuilderRepository:
-    """The builder repository whose workflow's trusted jobs the service believes (`builder_*` settings)."""
+    """A builder repository whose workflow's trusted jobs the service believes (`builder_*` settings): the public one,
+    or a role's private one (`builder_role_repositories`), which runs the same workflow."""
 
     name: str  # owner/name
     repository_id: str
@@ -45,6 +51,7 @@ class BuilderRepository:
     workflow: str  # its path in the repository
     approved_workflow_shas: frozenset[str]
     audience: str  # this service's URL; each endpoint's audience is it plus /builder/<endpoint>
+    role: str | None = None  # the access role whose private entries it builds; None for the public one
 
     @property
     def workflow_ref(self) -> str:
@@ -68,10 +75,23 @@ class BuilderRepository:
             audience=settings.builder_audience,
         )
 
+    @classmethod
+    def all_of(cls, settings: Settings) -> tuple["BuilderRepository", ...]:
+        """Every configured builder repository, the public one first, then each role's; none when there is no public
+        one (no builder versions)."""
+        public = cls.of(settings)
+        if public is None:
+            return ()
+        roles = (
+            replace(public, name=r.repository, repository_id=r.repository_id, owner_id=r.owner_id, role=r.role)
+            for r in settings.builder_role_repositories
+        )
+        return (public, *roles)
+
 
 @dataclass(frozen=True)
 class RunWord:
-    """Which run of the builder workflow a verified token came from: the builder repository's run."""
+    """Which run of the builder workflow a verified token came from: a builder repository's run."""
 
     repository: BuilderRepository
     run_id: str
@@ -80,7 +100,7 @@ class RunWord:
 
 
 class BuilderTokenVerifier:
-    """Verifies the builder repository's trusted jobs' tokens against GitHub's signing keys."""
+    """Verifies one builder repository's trusted jobs' tokens against GitHub's signing keys."""
 
     def __init__(
         self,
@@ -98,12 +118,17 @@ class BuilderTokenVerifier:
     async def verify(self, token: str, endpoint: Endpoint) -> RunWord:
         """The run a token for ``endpoint`` came from; `AuthenticationError` (its category safe to log) for any token
         that is not a trusted job's of the approved builder workflow, dispatched, at main."""
-        claims = await self._signed_claims(token, endpoint)
+        return self.word_of(await self._signed_claims(token, endpoint))
+
+    def word_of(self, claims: dict[str, Any]) -> RunWord:
+        """The run signed claims (`_signed_claims`) name, once they are this repository's trusted job's."""
         if not all(isinstance(claims[name], str) and claims[name] for name in _CLAIMS):
             raise AuthenticationError("malformed_claim")
         repository = self.repository
         if claims["repository_id"] != repository.repository_id or claims["repository_owner_id"] != repository.owner_id:
             raise AuthenticationError("other_repository")
+        if repository.role is not None and claims.get("repository_visibility") != PRIVATE:
+            raise AuthenticationError("not_private")  # a role's repository made public: its runs show the role's code
         if claims["workflow_ref"] != repository.workflow_ref:
             raise AuthenticationError("other_workflow")  # another file, or the workflow at another ref
         if claims["workflow_sha"] not in repository.approved_workflow_shas:
@@ -158,18 +183,46 @@ class BuilderTokenVerifier:
             raise AuthenticationError("invalid_token") from None
 
 
-_verifiers: dict[BuilderRepository, BuilderTokenVerifier] = {}
+class BuilderVerifiers:
+    """Verifies the trusted jobs' tokens of every configured builder repository (`BuilderRepository.all_of`), with one
+    cache of GitHub's keys: a token is checked by the repository its signed `repository_id` names, and by the public
+    one's checks when it names none of them (so it is refused, saying why)."""
+
+    def __init__(
+        self,
+        repositories: tuple[BuilderRepository, ...],
+        jwks: JwksCache | None = None,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self.repositories = repositories
+        self._jwks = jwks or JwksCache(GITHUB_ACTIONS_JWKS, client=client)
+        self._verifiers = [BuilderTokenVerifier(repository, self._jwks) for repository in repositories]
+
+    async def aclose(self) -> None:
+        await self._jwks.aclose()
+
+    async def verify(self, token: str, endpoint: Endpoint) -> RunWord:
+        """As `BuilderTokenVerifier.verify`, by the repository the token's signed claims name: signed first (every
+        repository has the one audience), so an unsigned claim picks nothing."""
+        public, *_ = self._verifiers
+        claims = await public._signed_claims(token, endpoint)
+        named = (v for v in self._verifiers if v.repository.repository_id == claims["repository_id"])
+        return next(named, public).word_of(claims)
 
 
-def get_builder_verifier() -> BuilderTokenVerifier | None:
-    """The verifier for the configured builder repository, or None when there is none (no builder versions). One per
-    repository, resolved at use, so `override_settings` takes effect as it does for the Auth0 verifier."""
-    repository = BuilderRepository.of(get_settings())
-    if repository is None:
+_verifiers: dict[tuple[BuilderRepository, ...], BuilderVerifiers] = {}
+
+
+def get_builder_verifier() -> BuilderVerifiers | None:
+    """The verifiers of the configured builder repositories, or None when there is none (no builder versions). One per
+    configuration, resolved at use, so `override_settings` takes effect as it does for the Auth0 verifier."""
+    repositories = BuilderRepository.all_of(get_settings())
+    if not repositories:
         return None
-    verifier = _verifiers.get(repository)
+    verifier = _verifiers.get(repositories)
     if verifier is None:
-        verifier = _verifiers[repository] = BuilderTokenVerifier(repository)
+        verifier = _verifiers[repositories] = BuilderVerifiers(repositories)
     return verifier
 
 

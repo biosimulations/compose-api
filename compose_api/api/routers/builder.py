@@ -18,7 +18,7 @@ from compose_api.db.services.environments_db import IMAGE_HELD_FAILURE, ReportOu
 from compose_api.dependencies import get_required_database_service
 from compose_api.environments import builder, lifecycle
 from compose_api.environments.builder import BuilderBundle
-from compose_api.environments.builder_tokens import BuilderTokenVerifier, Endpoint, RunWord, get_builder_verifier
+from compose_api.environments.builder_tokens import BuilderVerifiers, Endpoint, RunWord, get_builder_verifier
 from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion, VersionState
 
 logger = logging.getLogger(__name__)
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 config = RouterConfig(router=APIRouter(), prefix="/builder", dependencies=[])
 
 
-async def _verified(request: Request, verifier: BuilderTokenVerifier, endpoint: Endpoint) -> RunWord:
+async def _verified(request: Request, verifier: BuilderVerifiers, endpoint: Endpoint) -> RunWord:
     token = _parse_bearer_token(request)
     if token is None:
         raise AuthenticationError("missing_credentials")
@@ -38,7 +38,7 @@ def _trusted_job(endpoint: Endpoint) -> Callable[..., Awaitable[RunWord]]:
     builder versions, 401 for any other token (its category is logged, not answered)."""
 
     async def word(
-        request: Request, verifier: Annotated[BuilderTokenVerifier | None, Depends(get_builder_verifier)]
+        request: Request, verifier: Annotated[BuilderVerifiers | None, Depends(get_builder_verifier)]
     ) -> RunWord:
         if verifier is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="this service takes no builder versions")

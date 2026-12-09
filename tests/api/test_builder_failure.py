@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import func, update
 
 from compose_api.api import main
-from compose_api.config import override_settings
+from compose_api.config import BuilderRoleRepository, override_settings
 from compose_api.db.database_service import DatabaseService, DatabaseServiceSQL
 from compose_api.db.services.environments_db import EnvironmentsORMExecutor, ReportOutcome
 from compose_api.db.tables.environment_tables import ORMEnvironmentVersion
@@ -24,7 +24,16 @@ from tests.api.test_builder_fetch import _bearer, _dispatched, _record, _resolvi
 from tests.api.test_builder_report import _build, _report, _stored
 from tests.api.test_builder_report import _token as _report_token
 from tests.environments.test_mash_up_creation import fresh  # noqa: F401
-from tests.fixtures.builder_fixtures import HTML_URL, NAME, REPOSITORY, RUN, FakeBuilderGitHub, FakeGitHubActions
+from tests.fixtures.builder_fixtures import (
+    HTML_URL,
+    NAME,
+    REPOSITORY,
+    ROLE_ENTRY,
+    ROLE_REPOSITORY,
+    RUN,
+    FakeBuilderGitHub,
+    FakeGitHubActions,
+)
 from tests.fixtures.private_source_fixtures import TOKEN
 
 FAILED_ON_GITHUB = f"its build failed on GitHub: {HTML_URL}"
@@ -450,3 +459,36 @@ async def test_the_app_stops_the_pulls_it_resumed_before_closing_its_services(mo
                 await asyncio.sleep(0.01)
     assert ended == ["watch", "resumed pull", "job monitor", "services"]
     assert not lifecycle._resumed
+
+
+@pytest.mark.asyncio
+async def test_each_run_is_asked_of_the_repository_it_was_dispatched_to(
+    database_service: DatabaseServiceSQL, builder_github: FakeBuilderGitHub
+) -> None:
+    """Falsified if every run is asked of the public repository: a role's run is not there (GitHub would answer 404, so
+    it would wait for its deadline), and the public repository's token would be used for a role's. Each repository is
+    asked with a token for it alone; a run whose repository is no longer configured is left to its deadline."""
+    role_owner, role_name = ROLE_REPOSITORY.name.split("/")
+    builder_github.installed[role_owner] = {role_name}
+    public = await _dispatched(database_service, run_id="13801234560")
+    role = await _dispatched(database_service, repository=ROLE_REPOSITORY)
+    builder_github.runs.update({"13801234560": _run("completed", "failure"), RUN: _run("completed", "failure")})
+    with override_settings(builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)]):
+        await builder.watch_runs(database_service)
+    assert sorted(builder_github.asked_of) == sorted([REPOSITORY.name, ROLE_REPOSITORY.name])
+    assert builder_github.minted == [
+        {"repositories": [NAME], "permissions": {"actions": "read"}},
+        {"repositories": [role_name], "permissions": {"actions": "read"}},
+    ]
+    assert [(await _stored(database_service, v)).state for v in (public, role)] == [VersionState.FAILED] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_run_of_a_repository_no_longer_configured_waits_for_its_deadline(
+    database_service: DatabaseServiceSQL, builder_github: FakeBuilderGitHub
+) -> None:
+    role = await _dispatched(database_service, repository=ROLE_REPOSITORY)
+    builder_github.runs[RUN] = _run("completed", "failure")
+    await builder.watch_runs(database_service)  # `builder_role_repositories` empty: the role's repository is not one
+    assert (builder_github.minted, builder_github.asked) == ([], [])
+    assert (await _stored(database_service, role)).state == VersionState.RESOLVING

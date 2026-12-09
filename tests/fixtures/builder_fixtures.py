@@ -33,7 +33,7 @@ from compose_api.environments.builder_tokens import (
     GITHUB_ACTIONS_ISSUER,
     GITHUB_ACTIONS_JWKS,
     BuilderRepository,
-    BuilderTokenVerifier,
+    BuilderVerifiers,
     get_builder_verifier,
 )
 from compose_api.simulation import build_k8s
@@ -54,6 +54,24 @@ REPOSITORY = BuilderRepository(
     approved_workflow_shas=frozenset({APPROVED}),
     audience="https://compose.example.org",
 )
+#: a role's private builder repository (docs/plan-builder-versions.md, "Private entries"): in its entries'
+#: organization, so another owner, running the public one's workflow
+ROLE_REPOSITORY = BuilderRepository(
+    name="vivarium-collective/compose-builder-v2ecoli",
+    repository_id="905123",
+    owner_id="77001",
+    workflow=REPOSITORY.workflow,
+    approved_workflow_shas=REPOSITORY.approved_workflow_shas,
+    audience=REPOSITORY.audience,
+    role="repo-v2ecoli",
+)
+#: that role's repository as `builder_role_repositories` names it
+ROLE_ENTRY: dict[str, str] = {
+    "role": "repo-v2ecoli",
+    "repository": "vivarium-collective/compose-builder-v2ecoli",
+    "repository_id": "905123",
+    "owner_id": "77001",
+}
 #: the settings of that builder repository, whole
 WHOLE: dict[str, Any] = {
     "builder_repository": "biosimulations/compose-builder",
@@ -113,40 +131,72 @@ def github_actions() -> FakeGitHubActions:
     return FakeGitHubActions()
 
 
+def _verifiers(github_actions: FakeGitHubActions, *repositories: BuilderRepository) -> BuilderVerifiers:
+    """The repositories' verifiers, their keys fetched from the stand-in for GitHub's key server."""
+    jwks = JwksCache(GITHUB_ACTIONS_JWKS, transport=httpx.MockTransport(github_actions.handle_jwks))
+    return BuilderVerifiers(repositories, jwks)
+
+
 @pytest_asyncio.fixture
-async def builder_verifier(github_actions: FakeGitHubActions) -> AsyncGenerator[BuilderTokenVerifier]:
-    """The builder repository's verifier, its keys fetched from the stand-in for GitHub's key server."""
-    verifier = BuilderTokenVerifier(
-        REPOSITORY, JwksCache(GITHUB_ACTIONS_JWKS, transport=httpx.MockTransport(github_actions.handle_jwks))
-    )
+async def builder_verifier(github_actions: FakeGitHubActions) -> AsyncGenerator[BuilderVerifiers]:
+    """The builder repository's verifier: the public one alone, no role's (`builder_role_repositories` empty)."""
+    verifier = _verifiers(github_actions, REPOSITORY)
     yield verifier
     await verifier.aclose()
 
 
 @pytest.fixture
-def builder_repository(builder_verifier: BuilderTokenVerifier) -> Iterator[None]:
+def builder_repository(builder_verifier: BuilderVerifiers) -> Iterator[None]:
     """The app checks builder jobs' tokens with ``builder_verifier``."""
     app.dependency_overrides[get_builder_verifier] = lambda: builder_verifier
     yield
     app.dependency_overrides.pop(get_builder_verifier, None)
 
 
+@pytest_asyncio.fixture
+async def role_builder_repository(github_actions: FakeGitHubActions) -> AsyncGenerator[None]:
+    """The app checks builder jobs' tokens of the public builder repository and of ``ROLE_REPOSITORY``."""
+    verifier = _verifiers(github_actions, REPOSITORY, ROLE_REPOSITORY)
+    app.dependency_overrides[get_builder_verifier] = lambda: verifier
+    yield
+    app.dependency_overrides.pop(get_builder_verifier, None)
+    await verifier.aclose()
+
+
+def role_claims(**claims: Any) -> dict[str, Any]:
+    """The claims that make a `FakeGitHubActions` token one of ``ROLE_REPOSITORY``'s trusted jobs, a private
+    repository's (``claims`` over them)."""
+    return {
+        "repository": ROLE_REPOSITORY.name,
+        "repository_owner": ROLE_REPOSITORY.name.split("/")[0],
+        "repository_id": ROLE_REPOSITORY.repository_id,
+        "repository_owner_id": ROLE_REPOSITORY.owner_id,
+        "repository_visibility": "private",
+        "sub": f"repo:{ROLE_REPOSITORY.name}:ref:refs/heads/main",
+        "workflow_ref": ROLE_REPOSITORY.workflow_ref,
+        **claims,
+    }
+
+
 @dataclass
 class FakeBuilderGitHub(FakeGitHub):
     """GitHub as the builder App sees it: its token minted as `FakeGitHub` mints one (each App JWT it was sent kept in
     ``app_jwts``), then the dispatch, answered with ``answer`` (status, body; None for no body) when it carries that
-    token, and a run, by its id, answered with ``runs``' (status, body; 404 for a run not there) when it does."""
+    token, and a run, by its id, answered with ``runs``' (status, body; 404 for a run not there) when it does, the
+    repository it was asked of kept in ``asked_of``."""
 
     answer: tuple[int, Any] = (200, DOCUMENTED)
     dispatched: list[tuple[str, httpx.Headers, Any]] = field(default_factory=list)
     app_jwts: list[str] = field(default_factory=list)
     runs: dict[str, tuple[int, Any]] = field(default_factory=dict)
     asked: list[tuple[str, httpx.Headers]] = field(default_factory=list)
+    asked_of: list[str] = field(default_factory=list)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
-        run = request.url.path.removeprefix(f"/repos/{OWNER}/{NAME}/actions/runs/")
-        if request.method == "GET" and run != request.url.path:
+        repository, _, run = request.url.path.removeprefix("/repos/").partition("/actions/runs/")
+        if request.method == "GET" and run:
             self.asked.append((run, request.headers))
+            self.asked_of.append(repository)
             if request.headers["authorization"] != f"Bearer {TOKEN}":
                 return httpx.Response(401, json={"message": "Bad credentials"})
             status, body = self.runs.get(run, (404, {"message": "Not Found"}))

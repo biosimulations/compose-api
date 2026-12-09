@@ -27,6 +27,7 @@ from tests.fixtures.builder_fixtures import (
     HTML_URL,
     NAME,
     OWNER,
+    REPOSITORY,
     RUN,
     FakeBuilderGitHub,
     FakeGitHubActions,
@@ -54,7 +55,7 @@ async def test_a_dispatched_versions_run_is_recorded_and_given_its_files(
 ) -> None:
     version = await _resolving(database_service)
     with caplog.at_level(logging.DEBUG):
-        assert await builder.dispatch(database_service, version) == RUN
+        assert await builder.dispatch(database_service, version, REPOSITORY) == RUN
     assert not _credentials_in(caplog.text, builder_github)  # httpx's and httpcore's own debug lines included
     # a token for the builder repository alone, to start a workflow and nothing else
     assert builder_github.minted == [{"repositories": [NAME], "permissions": {"actions": "write"}}]
@@ -66,6 +67,11 @@ async def test_a_dispatched_versions_run_is_recorded_and_given_its_files(
     assert stored is not None and stored.state == VersionState.RESOLVING  # until its run's verified report
     assert stored.spec is not None and stored.spec["builder"]["run_id"] == RUN
     assert stored.spec["builder"]["html_url"] == HTML_URL
+    # the repository it was dispatched to, by id: only that repository's tokens speak for the run (`builder.awaiting`)
+    assert (stored.spec["builder"]["repository"], stored.spec["builder"]["repository_id"]) == (
+        REPOSITORY.name,
+        "874512",
+    )
     # its read-back: in the image, with the image's own Python (pixi's activation), the version named as the cluster
     # names an image it reads back, and the describe script GitHub gave carried in it
     read_back = stored.spec["builder"]["read_back"]

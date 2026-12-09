@@ -32,7 +32,7 @@ from compose_api.simulation.prebuilt import prebuilt_definition
 from tests.api.test_authentication import app_with_test_auth0  # noqa: F401
 from tests.api.test_builder_fetch import _bearer, _dispatched
 from tests.environments.test_mash_up_creation import NEEDED, fresh  # noqa: F401
-from tests.fixtures.builder_fixtures import REPOSITORY, RUN, FakeGitHubActions
+from tests.fixtures.builder_fixtures import REPOSITORY, ROLE_REPOSITORY, RUN, FakeGitHubActions, role_claims
 
 DIGEST = "sha256:" + "ab" * 32
 #: where the builder repository's package is, as GitHub's registry names it: lowercase (REPOSITORY.name is lowercase)
@@ -593,3 +593,23 @@ async def test_a_lock_a_builder_claims_hands_no_version_to_anyone(database_servi
     assert await environments_db.set_resolved(other.database_id, other_simulator.database_id, LOCK, lock_sha256) is None
     found = await environments_db.find_by_lock(claimed.environment, lock_sha256, runner)
     assert found is not None and found.database_id == other.database_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("role_builder_repository")
+@pytest.mark.parametrize("role_run", [False, True])
+async def test_a_report_is_taken_only_from_the_repository_its_run_was_dispatched_to(
+    database_service: DatabaseServiceSQL,
+    http_api_client: httpx.AsyncClient,
+    github_actions: FakeGitHubActions,
+    pulls: list[tuple[EnvironmentVersion, SimulatorVersion]],
+    role_run: bool,
+) -> None:
+    """Falsified if a report is matched to its version by run id alone: the other repository's trusted job, naming the
+    run, would set the version's image in its own package."""
+    version = await _dispatched(database_service, repository=ROLE_REPOSITORY if role_run else REPOSITORY)
+    claims = {} if role_run else role_claims()  # the other repository's token
+    answer = await http_api_client.post("/builder/report", headers=_token(github_actions, **claims), json=_report())
+    assert answer.status_code == 404
+    stored = await _stored(database_service, version)
+    assert (stored.state, stored.image, pulls) == (VersionState.RESOLVING, None, [])
