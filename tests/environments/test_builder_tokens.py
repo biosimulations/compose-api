@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic import ValidationError
 
 from compose_api.authentication import JWT_LEEWAY_SECONDS, AuthenticationError, JwksCache
-from compose_api.config import Settings, get_settings, override_settings
+from compose_api.config import BuilderRoleRepository, Settings, get_settings, override_settings
 from compose_api.dependencies import (
     get_data_service,
     get_database_service,
@@ -448,5 +448,7 @@ def test_a_role_repository_that_is_not_one_roles_own_fails_at_startup(entries: l
 
 
 def test_two_roles_each_with_its_own_repository_start() -> None:
-    settings = Settings(**WHOLE, builder_role_repositories=[ROLE_ENTRY, OTHER_ROLE])
+    settings = Settings(
+        **WHOLE, builder_role_repositories=[BuilderRoleRepository(**r) for r in (ROLE_ENTRY, OTHER_ROLE)]
+    )
     assert [r.role for r in BuilderRepository.all_of(settings)] == [None, "repo-v2ecoli", "repo-other"]
