@@ -8,6 +8,7 @@ import re
 from collections.abc import Iterable
 from typing import Any, NamedTuple
 
+from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
 from compose_api.db.services.environments_db import VersionSource
 from compose_api.environments import builder, pixi, source_credentials, uv_export
@@ -170,13 +171,19 @@ async def _moved(manifest: Manifest, asked: list[_Move]) -> tuple[Manifest, dict
     return Manifest(entries=[e.at_commit(moved[e.id]["to"]) if e.id in moved else e for e in manifest.entries]), moved
 
 
-def _no_private_entry(entry_ids: Iterable[str], manifest: Manifest) -> None:
-    """A builder version's entries are public (docs/plan-builder-versions.md, step 3, is not built): its run's logs and
-    package are."""
-    if entry_roles(entry_ids, manifest):
+def _in_sandbox(entry_ids: Iterable[str], manifest: Manifest) -> bool:
+    """Whether a builder version is built in this cluster's sandbox: it is when it has a private entry, which a public
+    builder repository's logs and package would show (docs/plan-builder-versions.md, "Private entries (step 3)"), on
+    a service whose `private_builder_route` is "sandbox"; on any other, such a version is refused. Its builder holds
+    the entries' access roles: a caller's request names only the entries its roles may use (`access.usable`)."""
+    if not entry_roles(entry_ids, manifest):
+        return False
+    if get_settings().private_builder_route != "sandbox":
         raise VersionRequestError(
-            "a builder version of a private entry is not built yet: its run's logs and package would be public"
+            "a builder version of a private entry is not built on this service: its run's logs and package would be"
+            " public, and it builds none in its sandbox (PRIVATE_BUILDER_ROUTE)"
         )
+    return True
 
 
 def _private_sources_readable(environment: EnvironmentSpec, manifest: Manifest) -> None:
@@ -213,6 +220,7 @@ class CheckedRequest(NamedTuple):
     composition: Composition
     manifest: Manifest
     moves: list[_Move]
+    in_sandbox: bool = False  # a builder version built in this cluster's sandbox (`_in_sandbox`)
 
 
 def check_composed(
@@ -220,8 +228,9 @@ def check_composed(
 ) -> CheckedRequest:
     """Every check of a request for a composed version that asks no one (neither GitHub nor a credential): what
     :func:`create_composed` checks first, and all a client may ask before its commit is pushed. `VersionRequestError`
-    says why it would be refused. A ``builder`` version's (docs/plan-builder-versions.md, B2) entries are public, and it
-    moves at least one: a builder gives full commits, so a move is known before GitHub is asked."""
+    says why it would be refused. A ``builder`` version (docs/plan-builder-versions.md, B2) moves at least one entry (a
+    builder gives full commits, so a move is known before GitHub is asked), and one with a private entry is built in
+    the sandbox (``in_sandbox``), or refused (`_in_sandbox`)."""
     if request.image is not None:
         raise VersionRequestError(
             f"{environment.name} is composed from its registry entries: give a date, not an image"
@@ -233,13 +242,13 @@ def check_composed(
     problems = spec_problems(environment, manifest, bundled=bundled)
     if problems:
         raise VersionRequestError("; ".join(problems))
-    if builder:  # every entry it composes (`pixi.ComposedSpec.of`), before any credential is minted to ask GitHub
-        _no_private_entry(environment.entries, manifest)
+    # every entry it composes (`pixi.ComposedSpec.of`), before any credential is minted to ask GitHub
+    in_sandbox = builder and _in_sandbox(environment.entries, manifest)
     moves = _checked_moves(environment, manifest, request.entries, builder=builder)
     if builder:
         _moves_one([move.entry_id for move in moves if move.ref != move.pinned])
     _private_sources_readable(environment, manifest)
-    return CheckedRequest(composition, manifest, moves)
+    return CheckedRequest(composition, manifest, moves, in_sandbox)
 
 
 async def create_composed(
@@ -266,7 +275,7 @@ async def create_composed(
     it moves at least one entry, each to a commit on a branch (B2, whatever the entry's flag), so it is restricted to
     its maker; no entry is private (step 3: the builder repository's logs and package are public); and it is recorded
     with an empty `builder` (its run is recorded when it is dispatched), counted in its maker's ``building_cap``."""
-    composition, manifest, moves = check_composed(environment, request, bundled=bundled, builder=builder)
+    composition, manifest, moves, in_sandbox = check_composed(environment, request, bundled=bundled, builder=builder)
     manifest, moved = await _moved(manifest, moves)
     restricted = restrict_to_maker or any("branch" in m for m in moved.values())
     if restricted and created_by is None:
@@ -283,8 +292,9 @@ async def create_composed(
         "runner": pixi.runner_source(),  # what it is built and rebuilt with, whatever compose-api's runner becomes
     }
     roles = entry_roles([entry.id for entry in spec.entries], manifest)
-    if builder:  # its run is recorded when it is dispatched (`builder.dispatch`); until then its deadline holds
-        recorded["builder"] = {}  # (`builder.watch_runs`), and it holds none of this cluster's slots
+    if builder:  # its run (or its sandbox Job) is recorded when it is started (`builder.dispatch`, `sandbox.start`);
+        # until then its deadline holds (`builder.watch_runs`), and it holds none of this cluster's build slots
+        recorded["builder"] = {"place": "sandbox"} if in_sandbox else {}
     if roles:  # a private repository's version keeps its roles, whatever the manifest says later (registry/access.py)
         recorded["access_roles"] = sorted(roles)
     sources = source_credentials.private_sources(recorded["entries"])

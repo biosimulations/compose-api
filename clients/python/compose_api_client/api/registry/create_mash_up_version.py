@@ -115,12 +115,16 @@ def sync_detailed(
 
     **A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder
     version**,
-    built from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-
-    versions.md):
-    every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the
-    entry's flag;
-    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and
-    administrators),
+    built from the builder's own commits on GitHub's runners, never in this cluster's build pod
+    (docs/plan-builder-versions.md): every entry it moves is `{branch, commit}`, on a branch of the
+    entry's own
+    repository, whatever the entry's flag; at least one moves. One with a private entry (whose access
+    role the builder
+    holds) is built in this cluster's **sandbox** instead, where the builder's code runs unprivileged,
+    with no
+    credential and no way into the cluster's network, on a service that offers it
+    (`PRIVATE_BUILDER_ROUTE`), and is
+    refused on any other. It is runnable, and visible, by its creator alone (and administrators),
     is never made the default, and counts in its creator's versions being built (429 over the limit). It
     is
     `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
@@ -180,12 +184,16 @@ def sync(
 
     **A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder
     version**,
-    built from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-
-    versions.md):
-    every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the
-    entry's flag;
-    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and
-    administrators),
+    built from the builder's own commits on GitHub's runners, never in this cluster's build pod
+    (docs/plan-builder-versions.md): every entry it moves is `{branch, commit}`, on a branch of the
+    entry's own
+    repository, whatever the entry's flag; at least one moves. One with a private entry (whose access
+    role the builder
+    holds) is built in this cluster's **sandbox** instead, where the builder's code runs unprivileged,
+    with no
+    credential and no way into the cluster's network, on a service that offers it
+    (`PRIVATE_BUILDER_ROUTE`), and is
+    refused on any other. It is runnable, and visible, by its creator alone (and administrators),
     is never made the default, and counts in its creator's versions being built (429 over the limit). It
     is
     `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
@@ -240,12 +248,16 @@ async def asyncio_detailed(
 
     **A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder
     version**,
-    built from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-
-    versions.md):
-    every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the
-    entry's flag;
-    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and
-    administrators),
+    built from the builder's own commits on GitHub's runners, never in this cluster's build pod
+    (docs/plan-builder-versions.md): every entry it moves is `{branch, commit}`, on a branch of the
+    entry's own
+    repository, whatever the entry's flag; at least one moves. One with a private entry (whose access
+    role the builder
+    holds) is built in this cluster's **sandbox** instead, where the builder's code runs unprivileged,
+    with no
+    credential and no way into the cluster's network, on a service that offers it
+    (`PRIVATE_BUILDER_ROUTE`), and is
+    refused on any other. It is runnable, and visible, by its creator alone (and administrators),
     is never made the default, and counts in its creator's versions being built (429 over the limit). It
     is
     `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.
@@ -303,12 +315,16 @@ async def asyncio(
 
     **A builder's** (`environment_builder_role`, on a service with a builder repository) is a **builder
     version**,
-    built from the builder's own commits on GitHub's runners, never in this cluster (docs/plan-builder-
-    versions.md):
-    every entry it moves is `{branch, commit}`, on a branch of the entry's own repository, whatever the
-    entry's flag;
-    at least one moves; no entry is private. It is runnable, and visible, by its creator alone (and
-    administrators),
+    built from the builder's own commits on GitHub's runners, never in this cluster's build pod
+    (docs/plan-builder-versions.md): every entry it moves is `{branch, commit}`, on a branch of the
+    entry's own
+    repository, whatever the entry's flag; at least one moves. One with a private entry (whose access
+    role the builder
+    holds) is built in this cluster's **sandbox** instead, where the builder's code runs unprivileged,
+    with no
+    credential and no way into the cluster's network, on a service that offers it
+    (`PRIVATE_BUILDER_ROUTE`), and is
+    refused on any other. It is runnable, and visible, by its creator alone (and administrators),
     is never made the default, and counts in its creator's versions being built (429 over the limit). It
     is
     `resolving` while its run builds it, then `building` while its image is pulled, then `ready`.

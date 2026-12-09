@@ -653,25 +653,28 @@ def _clone_container(name: str, site: BuildSite, private: PrivateBuild, work: V1
     )
 
 
-def _publish_inspections(inspections: dict[str, Path]) -> str:
+def _publish_inspections(inspections: dict[str, Path], source: str | None = None) -> str:
     """Each file read from the image (file kind -> its target) written beside its target and renamed, if it was."""
+    source = WORK_DIR if source is None else source
     return "".join(
-        f'if [ -f {WORK_DIR}/image.{kind} ]; then cp {WORK_DIR}/image.{kind} "{target}.part-$HOSTNAME" && '
+        f'if [ -f {source}/image.{kind} ]; then cp {source}/image.{kind} "{target}.part-$HOSTNAME" && '
         f'mv -f "{target}.part-$HOSTNAME" "{target}"; fi\n'
         for kind, target in inspections.items()
     )
 
 
-def publish_script(container: Path, inspections: dict[str, Path] | None = None) -> str:
+def publish_script(container: Path, inspections: dict[str, Path] | None = None, source: str | None = None) -> str:
     """As the service user: the image written beside its target and renamed, so a reader never sees a partial one;
-    then whatever the build read from it (``inspections``: file kind -> its target), each only if it was written."""
-    extra = _publish_inspections(inspections or {})
+    then whatever the build read from it (``inspections``: file kind -> its target), each only if it was written;
+    all from the folder ``source`` (the build's work folder by default)."""
+    source = WORK_DIR if source is None else source
+    extra = _publish_inspections(inspections or {}, source)
     return (
         dedent(f"""\
         set -eu
         id
         mkdir -p "{container.parent}"
-        cp {WORK_DIR}/image.sif "{container}.part-$HOSTNAME"
+        cp {source}/image.sif "{container}.part-$HOSTNAME"
         mv -f "{container}.part-$HOSTNAME" "{container}"
         ls -la "{container}"
         """)
@@ -956,8 +959,10 @@ class K8sBuilds:
             if not pod_name:
                 continue
             spec = pod.spec
-            names = {c.name for c in [*(spec.init_containers or []), *(spec.containers or [])]} if spec else set()
-            for container in [*([CLONE_CONTAINER] if CLONE_CONTAINER in names else []), "build", "copy"]:
+            # every container, in the order they run: a private repository's clone, then build and copy (a sandbox
+            # build's own, build_sandbox.py)
+            names = [c.name for c in [*(spec.init_containers or []), *(spec.containers or [])]] if spec else []
+            for container in names:
                 try:
                     text = self.core.read_namespaced_pod_log(
                         name=pod_name, namespace=self.namespace, container=container, tail_lines=400
@@ -985,6 +990,17 @@ def k8s_builds() -> K8sBuilds:
     if _builds is None:
         _builds = K8sBuilds(get_settings().build_k8s_namespace)
     return _builds
+
+
+_sandbox_builds: K8sBuilds | None = None
+
+
+def sandbox_builds() -> K8sBuilds:
+    """The sandbox's Jobs (build_sandbox.py), in its own namespace."""
+    global _sandbox_builds
+    if _sandbox_builds is None:
+        _sandbox_builds = K8sBuilds(get_settings().sandbox_k8s_namespace)
+    return _sandbox_builds
 
 
 class K8sPoller:

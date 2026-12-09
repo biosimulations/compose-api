@@ -408,7 +408,7 @@ def test_a_private_builds_log_includes_its_clone() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_builds_own_token_is_never_the_cache(fake_github: FakeGitHub) -> None:
+async def test_a_sandbox_builds_token_is_its_own_never_the_cache(fake_github: FakeGitHub) -> None:
     """Falsified if a fresh token is served from, or left in, the cache other Jobs read: revoking it (once its clone
     has run) would then take another Job's token away, or leave this one held by others."""
     cached = await source_credentials.token_for([V2ECOLI])

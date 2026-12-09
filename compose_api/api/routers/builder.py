@@ -89,18 +89,6 @@ async def _capped_body(request: Request, limit: int) -> bytes | None:
     return bytes(body)
 
 
-def _what_is_wrong(e: ValidationError) -> str:
-    """Where a report departs from its form, by the report's own fields, and how, each said once: never a value or a
-    name it sent (an extra field's, a key's), which are a run's claims, kept as its version's failure."""
-
-    def where(loc: tuple[int | str, ...]) -> str:
-        if not loc:
-            return "body"
-        return str(loc[0]) if loc[0] in builder.BuilderReport.model_fields else "a field it does not have"
-
-    return "; ".join(dict.fromkeys(f"{where(d['loc'])}: {d['msg']}" for d in e.errors(include_input=False)))
-
-
 class _Refused(Exception):
     """A report refused: the status it is answered with, and why, as its version's failure says it."""
 
@@ -121,7 +109,7 @@ async def _taken(
     try:
         report = builder.BuilderReport.model_validate_json(body)
     except ValidationError as e:
-        why = f"its report is not a builder report: {_what_is_wrong(e)}"
+        why = f"its report is not a builder report: {builder.what_is_wrong(e, builder.BuilderReport)}"
         raise _Refused(status.HTTP_422_UNPROCESSABLE_CONTENT, why) from None
     try:
         return await builder.take_report(database_service, version, word, report)
