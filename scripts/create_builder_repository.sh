@@ -11,8 +11,9 @@
 # - a ruleset on main refusing force pushes and deletion.
 # compose-api does not rely on the environment or the ruleset (it checks the run's repository, workflow file at main,
 # approved commit and dispatch, docs/plan-builder-versions.md, B5); they keep a run that should not publish from doing
-# so. A private repository has environments and rulesets only on a paid GitHub plan (Pro, Team or Enterprise), so
-# --role refuses an organization on GitHub Free. An organization owner then installs the builder App on the
+# so. A private repository has environments and rulesets only on a paid GitHub plan (Pro, Team or Enterprise): on
+# GitHub Free, --role makes the repository without them and says so, and main is then kept by who may write to the
+# repository (its organization's owners alone, by default). An organization owner then installs the builder App on the
 # repository (the App's settings, "Only select repositories"). Each step checks what is there first, so a run stopped
 # halfway is finished by running it again.
 #
@@ -56,6 +57,7 @@ builder_commit() {
 }
 
 unset BODY
+protected=true
 dry_run=false
 sha_only=false
 audience=""
@@ -122,7 +124,11 @@ if ! $dry_run; then
     fi
     if [ -n "$role" ]; then
         plan=$(gh api "orgs/$owner" --jq '.plan.name // empty' 2>/dev/null) || plan=""
-        [ "$plan" != free ] || fail "$owner is on GitHub Free: a private repository there has no environments or rulesets"
+        if [ "$plan" = free ]; then
+            protected=false
+            echo "create_builder_repository: $owner is on GitHub Free, where a private repository has no environments" \
+                "or rulesets: it is made without them, and main is kept by who may write to it" >&2
+        fi
         [ -n "$plan" ] || echo "create_builder_repository: could not read $owner's plan (an owner can); going on" >&2
     fi
 fi
@@ -153,29 +159,31 @@ else
 fi
 
 change variable set COMPOSE_API_URL --repo "$repository" --body "$audience"
-BODY='{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}' \
-    change api --method PUT "repos/$repository/environments/publish"
-policies=$($dry_run || gh api "repos/$repository/environments/publish/deployment-branch-policies" \
-    --jq '[.branch_policies[] | "\(.type):\(.name)"] | join(" ")')
-if [ "$policies" != branch:main ]; then
-    [ -z "$policies" ] || fail "the publish environment deploys from $policies: make it the branch main alone"
-    BODY='{"name": "main", "type": "branch"}' \
-        change api --method POST "repos/$repository/environments/publish/deployment-branch-policies"
-fi
-# the repository's own ruleset named main (never one it inherits), and what it enforces
-ruleset=$($dry_run || gh api "repos/$repository/rulesets?includes_parents=false" \
-    --jq '[.[] | select(.name == "main") | .id] | first // empty')
-if [ -n "$ruleset" ]; then
-    enforces=$(gh api "repos/$repository/rulesets/$ruleset" --jq \
-        '[.enforcement, .target, ([.rules[].type] | sort | join(",")), (.conditions.ref_name.include | join(","))]
-        | join(" ")')
-    [ "$enforces" = "active branch deletion,non_fast_forward refs/heads/main" ] ||
-        fail "$repository's ruleset main enforces $enforces, not what a builder repository's must"
-else
-    BODY='{"name": "main", "target": "branch", "enforcement": "active",
-"conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
-"rules": [{"type": "non_fast_forward"}, {"type": "deletion"}]}' \
-        change api --method POST "repos/$repository/rulesets"
+if $protected; then
+    BODY='{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}' \
+        change api --method PUT "repos/$repository/environments/publish"
+    policies=$($dry_run || gh api "repos/$repository/environments/publish/deployment-branch-policies" \
+        --jq '[.branch_policies[] | "\(.type):\(.name)"] | join(" ")')
+    if [ "$policies" != branch:main ]; then
+        [ -z "$policies" ] || fail "the publish environment deploys from $policies: make it the branch main alone"
+        BODY='{"name": "main", "type": "branch"}' \
+            change api --method POST "repos/$repository/environments/publish/deployment-branch-policies"
+    fi
+    # the repository's own ruleset named main (never one it inherits), and what it enforces
+    ruleset=$($dry_run || gh api "repos/$repository/rulesets?includes_parents=false" \
+        --jq '[.[] | select(.name == "main") | .id] | first // empty')
+    if [ -n "$ruleset" ]; then
+        enforces=$(gh api "repos/$repository/rulesets/$ruleset" --jq \
+            '[.enforcement, .target, ([.rules[].type] | sort | join(",")), (.conditions.ref_name.include | join(","))]
+            | join(" ")')
+        [ "$enforces" = "active branch deletion,non_fast_forward refs/heads/main" ] ||
+            fail "$repository's ruleset main enforces $enforces, not what a builder repository's must"
+    else
+        BODY='{"name": "main", "target": "branch", "enforcement": "active",
+    "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+    "rules": [{"type": "non_fast_forward"}, {"type": "deletion"}]}' \
+            change api --method POST "repos/$repository/rulesets"
+    fi
 fi
 
 if $dry_run; then

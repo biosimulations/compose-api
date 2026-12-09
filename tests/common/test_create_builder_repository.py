@@ -249,12 +249,25 @@ def test_a_new_repository_gets_the_builder_commit_and_its_settings_once(tmp_path
             "enforces disabled",
         ),
         ({"scopes": "repo, read:org"}, "lacks the workflow scope"),
-        ({"plan": "free"}, "is on GitHub Free"),
     ],
-    ids=["public", "another commit", "a tag policy", "a disabled ruleset", "no workflow scope", "free plan"],
+    ids=["public", "another commit", "a tag policy", "a disabled ruleset", "no workflow scope"],
 )
 def test_what_a_builder_repository_must_not_be_is_refused(tmp_path: Path, state: dict[str, str], refusal: str) -> None:
     env, _ = _github(tmp_path, **state)
     refused = _make(env)
     assert refused.returncode != 0
     assert refusal in refused.stderr
+
+
+def test_on_github_free_a_private_repository_is_made_without_what_free_cannot_give_it(tmp_path: Path) -> None:
+    """Falsified if the script stops on GitHub Free, where a private repository has no environments or rulesets
+    (compose-api does not rely on them), does so without saying, or leaves out what Free does give: the builder
+    commit and the variable."""
+    env, held = _github(tmp_path, plan="free")
+    made = _make(env)
+    assert made.returncode == 0, made.stderr
+    assert "lab is on GitHub Free" in made.stderr
+    calls = (held / "calls").read_text()
+    assert f"{BUILDER_COMMIT}:refs/heads/main" in calls
+    assert "gh variable set COMPOSE_API_URL" in calls
+    assert "environments" not in calls and "rulesets" not in calls

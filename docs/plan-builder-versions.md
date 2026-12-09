@@ -77,7 +77,10 @@ This table answers the question a reviewer asks first, and step 5's user page re
 A repository holding only the workflow, under the same organization; its `main` is protected (open question 1).
 `scripts/create_builder_repository.sh` makes one, the public one or an access role's private one, from one
 deterministic commit of `assets/builder`, so a single approved `BUILDER_WORKFLOW_SHAS` commit covers every builder
-repository; `--sha` prints that commit, and `--dry-run` the GitHub calls it would make.
+repository; `--sha` prints that commit, and `--dry-run` the GitHub calls it would make. On GitHub Free a private
+repository has no environments or rulesets, so an access role's repository there is made without the `publish`
+environment and the ruleset on `main`, which compose-api does not rely on (B5); `main` is then kept by who may write
+to the repository.
 `workflow_dispatch` takes one input, the version's id, which is not a secret; fetch gets everything else (B5).
 
 1. **fetch** (trusted, `id-token: write`): gets the version's build files from this service (`pixi.toml`, the runner,
