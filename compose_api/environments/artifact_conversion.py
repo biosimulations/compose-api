@@ -9,6 +9,7 @@ artifact is gone.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -18,7 +19,7 @@ from compose_api.config import get_settings
 from compose_api.environments.builder_artifacts import EXPIRED_REASON, ArtifactError, artifact_metadata, delete_artifact
 from compose_api.environments.github_app import GitHubApp, GitHubAppError
 from compose_api.environments.source_credentials import revoke
-from compose_api.simulation.build_k8s import submit_artifact, wait_for_build
+from compose_api.simulation.build_k8s import k8s_builds, submit_artifact, wait_for_build
 from compose_api.simulation.builds import BuildFailedError
 
 if TYPE_CHECKING:
@@ -38,6 +39,10 @@ CONSUMED_REASON = (
 CONVERSION_REASON = "the run's image artifact could not be converted into an image: its build's logs say why"
 ARCHIVE_WITHOUT_ARTIFACT_REASON = (
     "this image has no build record holding its run's artifact, so it cannot be made: ask for the version again"
+)
+ACCOUNTS_MISSING_REASON = (
+    "the service user's passwd ConfigMap (BUILD_K8S_ACCOUNTS_CONFIGMAP) is not deployed in this namespace: "
+    "an administrator deploys it with the API (kustomize/overlays/compose-api-rke/accounts-configmap.yaml)"
 )
 UNCONFIGURED_REASON = "this deployment has no fetch image or accounts ConfigMap for artifact builds"
 
@@ -78,6 +83,8 @@ async def convert(
         raise ImageUnavailable(UNCONFIGURED_REASON)
     if record.get("consumed"):
         raise ImageUnavailable(CONSUMED_REASON)
+    if not await asyncio.to_thread(k8s_builds().accounts_present, settings.build_k8s_accounts_configmap):
+        raise ImageUnavailable(ACCOUNTS_MISSING_REASON)
     repository: str = record["repository"]
     artifact_id: int = record["image_artifact_id"]
     read_token = await mint(repository, READ)

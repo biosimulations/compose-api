@@ -27,5 +27,13 @@ resources:
   - secret-github-app.yaml
   - secret-shared.yaml
   - secret-ssh.yaml
+  - accounts-configmap.yaml
   - ../../config/compose-api-rke
   - ../../base
+
+# Production only: the artifact settings and their passwd entry (artifacts.env, accounts-configmap.yaml).
+configMapGenerator:
+  - name: api-config
+    behavior: merge
+    envs:
+      - artifacts.env

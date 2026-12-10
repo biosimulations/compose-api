@@ -32,6 +32,18 @@ SETTINGS = {
 }
 
 
+class _Present:
+    """The cluster, as these tests need it: the passwd ConfigMap is deployed (a test overrides it to say otherwise)."""
+
+    def accounts_present(self, _name: str) -> bool:
+        return True
+
+
+@pytest.fixture(autouse=True)
+def _cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(conversion, "k8s_builds", lambda: _Present())
+
+
 def _version(definition: ContainerizationFileRepr) -> Any:
     return SimpleNamespace(
         database_id=7,
@@ -271,3 +283,25 @@ def test_the_artifact_name_is_recognised_as_a_builder_package_so_no_admin_can_ma
 
     with override_settings(**WHOLE, builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)]):
         assert in_package(f"ghcr.io/vivarium-collective/compose-builder-v2ecoli@sha256:{SHA}")
+
+
+@pytest.mark.asyncio
+async def test_a_missing_accounts_configmap_fails_the_version_before_any_token_or_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Falsified if a missing passwd ConfigMap let a Job be made (its pod would wait out the deadline) or a token be
+    minted: the version fails at once with the reason, and nothing is created."""
+
+    class Cluster:
+        def accounts_present(self, _name: str) -> bool:
+            return False
+
+    async def no_token(*_args: Any) -> str:
+        raise AssertionError("a token was minted for a version whose ConfigMap is missing")
+
+    monkeypatch.setattr(conversion, "k8s_builds", lambda: Cluster())
+    monkeypatch.setattr(conversion, "mint", no_token)
+    with override_settings(**SETTINGS), pytest.raises(conversion.ImageUnavailable, match="passwd ConfigMap"):
+        await conversion.convert(
+            _version(artifact_definition(SHA)), 3, RECORD, cast(Any, object()), cast(Any, _Environments(RECORD)), "s"
+        )

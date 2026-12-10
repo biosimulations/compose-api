@@ -1082,6 +1082,18 @@ class K8sBuilds:
         self.batch = k8s.BatchV1Api()
         self.core = k8s.CoreV1Api()
 
+    def accounts_present(self, name: str) -> bool:
+        """Whether the ConfigMap ``name`` is deployed in this namespace (missing: an artifact build fails at once)."""
+        from kubernetes.client.exceptions import ApiException
+
+        try:
+            self.core.read_namespaced_config_map(name, self.namespace)
+        except ApiException as e:
+            if e.status == 404:
+                return False
+            raise
+        return True
+
     def create(self, job: V1Job) -> V1Job:
         """The Job as created: with its uid, which its Secret's owner reference names."""
         created: V1Job = self.batch.create_namespaced_job(namespace=self.namespace, body=job)

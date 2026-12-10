@@ -24,6 +24,9 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get"]  # whether an artifact Job's passwd ConfigMap is deployed, before its Job is made
 
 ---
 
