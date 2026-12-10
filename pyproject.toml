@@ -67,6 +67,11 @@ dev = [
     "process-bigraph==1.11.2",
     "bigraph-schema==1.8.4",
 ]
+# viva-mcp, the MCP server that fronts this API for Claude, run against the real app by tests/viva_mcp; not in
+# default-groups, so the production image (`uv sync --frozen`) never carries it. `uv sync --group viva-mcp` adds it.
+viva-mcp = [
+    "viva-mcp>=0.3.0,<0.4",
+]
 docs = [
     "mkdocs>=1.4.2,<2",
     "mkdocs-material>=9.2.7,<10",
