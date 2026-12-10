@@ -107,6 +107,7 @@ async def test_a_build_under_way_is_joined_not_started_again(
         handlers._download_or_build_container(
             cast(Any, _NoDownload()), simulator, hpc_db, cast(Any, None), "r",
             simulator_db=database_service.get_simulator_db(),
+            environments_db=database_service.get_environments_db(),
         ),
         timeout=10,
     )  # fmt: skip

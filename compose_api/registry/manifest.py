@@ -15,6 +15,18 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from compose_api.config import DEFAULT_ROLE
 
+# The variables a composed image sets itself (environments/pixi.py's definition and OCI recipe), which an entry's
+# `image_environment` cannot set; and PATH, which Apptainer treats apart when it converts an OCI image
+IMAGE_SETS = frozenset({
+    "COMPOSE_RUNNER_TYPES",
+    "COMPOSE_RUNNER_ENV_PREFIXES",
+    "LD_LIBRARY_PATH",
+    "TMPDIR",
+    "MPLCONFIGDIR",
+    "XDG_CACHE_HOME",
+    "PATH",
+})
+
 _MANIFEST_PATH = Path(__file__).parent / "manifest.yaml"
 # Generated from the vivarium-collective catalog by `python -m compose_api.registry.catalog`: every wrapper, at
 # level `listed`. An entry in manifest.yaml takes precedence over one here with the same id.
@@ -46,7 +58,7 @@ class CurationLevel(enum.StrEnum):
 HPC_MINIMUM_LEVEL = CurationLevel.TESTED
 
 
-_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+_COMMIT = re.compile(r"[0-9a-f]{40}")  # fullmatch: `$` accepts a trailing newline
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 # a wheel by https URL, with nothing a definition's shell line or a TOML string would have to escape
 _WHEEL_URL = re.compile(r"^https://[^\s'\"#?]+/(?P<file>[^/\s'\"#?]+\.whl)$")
@@ -78,7 +90,7 @@ class Install(BaseModel):
             raise ValueError("`sha256` is for a `url` install")
         if self.pypi is not None and not self.version:
             raise ValueError(f"`pypi: {self.pypi}` needs its exact `version`")
-        if self.git is not None and not (self.commit and _COMMIT.match(self.commit)):
+        if self.git is not None and not (self.commit and _COMMIT.fullmatch(self.commit)):
             raise ValueError(f"`git: {self.git}` needs a full 40-character `commit`, never a branch")
         return self
 
@@ -154,6 +166,26 @@ class RegistryEntry(BaseModel):
         for name, text in value.items():
             if not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or not re.fullmatch(r"[A-Za-z0-9_./:-]*", text):
                 raise ValueError(f"image_environment {name}={text!r}: an upper-case name and a plain value")
+            if name in IMAGE_SETS:
+                raise ValueError(f"image_environment {name}: the image sets it itself")
+        return value
+
+    # Plain words too, since the image quotes them: an Apptainer definition would expand `$` or a backtick when a run
+    # starts, a Dockerfile when the image is built (environments/pixi.py)
+    @field_validator("types")
+    @classmethod
+    def _types_are_module_attributes(cls, value: list[str]) -> list[str]:
+        for name in value:
+            if not re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*(:[A-Za-z_]\w*)?", name, flags=re.ASCII):
+                raise ValueError(f"types {name!r}: `module.path:attribute`")
+        return value
+
+    @field_validator("run_environment")
+    @classmethod
+    def _run_environment_is_prefixes(cls, value: list[str]) -> list[str]:
+        for prefix in value:
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*", prefix):
+                raise ValueError(f"run_environment {prefix!r}: an upper-case prefix")
         return value
 
     # the library entries a component needs installed beside it (an engine its package does not declare), which join
@@ -175,6 +207,13 @@ class RegistryEntry(BaseModel):
     access_role: str | None = None
     # generic-check failures accepted for this entry's components, each with its reason and evidence
     accepted_findings: list[AcceptedFinding] = Field(default_factory=list)
+    # whose commit an environment administrator may move by making a version, without a pull request
+    # (docs/plan-entry-updates.md, E2): any commit on the repository's default branch (`main`), or only one a release
+    # tag points at (`tags`). Only a git install can move; its compliance cases are what certify the new commit.
+    # `branches`: a commit on a named branch of the repository itself (its head, or behind it: a fork's is refused), for
+    # a version only its maker and the other environment administrators run until an administrator makes it the
+    # default (docs/plan-entry-updates.md, "A commit on any branch")
+    updates: Literal["main", "tags", "branches"] | None = None
 
     @model_validator(mode="after")
     def _pinned(self) -> "RegistryEntry":
@@ -193,7 +232,15 @@ class RegistryEntry(BaseModel):
                 raise ValueError(f"registry entry {self.id!r} accepts a finding for {accepted.component}, not its own")
         if self.short_names and (self.kind != "core" or len(self.module_roots) != 1):
             raise ValueError(f"registry entry {self.id!r}: only a core entry with one module root has `short_names`")
+        if self.updates is not None and (self.install is None or self.install.git is None):
+            raise ValueError(f"registry entry {self.id!r} has `updates`, which only a `git` install can follow")
         return self
+
+    def at_commit(self, commit: str) -> "RegistryEntry":
+        """This entry moved to ``commit`` (docs/plan-entry-updates.md): its pin and its install's, nothing else."""
+        if self.install is None or self.install.git is None:
+            raise ValueError(f"registry entry {self.id!r} is not a git install, so it has no commit to move")
+        return self.model_copy(update={"commit": commit, "install": self.install.model_copy(update={"commit": commit})})
 
 
 class Manifest(BaseModel):

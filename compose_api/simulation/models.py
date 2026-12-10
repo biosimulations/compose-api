@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel as _BaseModel
 from pydantic import ConfigDict, Field
@@ -229,6 +229,11 @@ class EnvironmentVersion(BaseModel):
     lock_sha256: str | None = None
     runtime_contract: int = 1
     created_by: str | None = None
+    restricted_to: str | None = Field(
+        default=None,
+        description="A user version's creator, the only caller who may run it (and see it, besides administrators)"
+        " until an administrator makes it the default (docs/plan-environment-versions.md, User versions)",
+    )
     created_at: datetime.datetime | None = None
     note: str | None = None
     failure: str | None = Field(default=None, description="Why it failed: for a composed version, its lock's conflict")
@@ -310,6 +315,18 @@ class EnvironmentVersions(BaseModel):
     versions: list[EnvironmentVersion] = Field(default_factory=list)
 
 
+class BranchCommit(BaseModel):
+    """A full commit on a branch of an entry's own repository: that branch's head or behind it, checked with GitHub
+    (a fork's commit is refused, though GitHub serves it as the repository's own). In an administrator's version, only
+    for an entry flagged `updates: branches`; in a builder's, for any public entry installed from git
+    (docs/plan-builder-versions.md, B2)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    branch: str = Field(description="The branch's name in the entry's repository, as git names it (never owner:branch)")
+    commit: str = Field(description="40 lowercase hexadecimal characters")
+
+
 class NewEnvironmentVersion(BaseModel):
     """What to make a version from. A composed environment (one that lists its registry entries): a date to resolve
     its entries at (default now); a mash-up is an environment of its own, never a version of another. A prebuilt one:
@@ -321,6 +338,48 @@ class NewEnvironmentVersion(BaseModel):
     resolved_at: datetime.datetime | None = None
     image: str | None = None
     note: str | None = None
+    entries: dict[str, str | BranchCommit] = Field(
+        default_factory=dict,
+        description="A composed environment's flagged entries (`updates` in the manifest) moved to another commit, by"
+        " entry id: a full commit on the repository's default branch, or the branch's name for its head (`updates:"
+        " main`); a release tag or its commit (`updates: tags`); {branch, commit}, a full commit on a branch of the"
+        " repository (`updates: branches`, which makes a version only its maker and the other environment"
+        " administrators run, until an administrator makes it the default). Checked with GitHub;"
+        " docs/plan-entry-updates.md",
+    )
+
+
+class NewMashUpVersion(BaseModel):
+    """A version of the mash-up of exactly these registry entries (an environment administrator's, or a builder's
+    builder version): some moved to another commit (on a branch of their repository, for an entry flagged `branches`,
+    or for any entry of a builder's), the rest at the manifest's own."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    entries: dict[str, str | BranchCommit] = Field(
+        min_length=1,
+        description="Entries to move, by id, as their `updates` flag in the manifest allows (as on POST"
+        " .../environments/{name}/versions): {branch, commit} for `branches`; a builder gives {branch, commit} for"
+        " any entry. The version is runnable by its maker and the environment administrators: an administrator's until"
+        " one makes it the default, a builder's always. docs/plan-entry-updates.md, docs/plan-builder-versions.md",
+    )
+    with_entries: list[str] = Field(
+        default_factory=list,
+        alias="with",
+        description="More entries of the mash-up, at the manifest's commits",
+    )
+    note: str | None = None
+
+
+class MashUpVersionCheck(BaseModel):
+    """What `POST /registry/mash-ups/versions` would do with the same request, as far as it can be told before its
+    commits are pushed: it would be accepted, as a version of this mash-up, built here or on GitHub's runners."""
+
+    environment: str = Field(description="The mash-up the version would be of (made with it, if new)")
+    built_on: Literal["here", "github"] = Field(
+        description="here: an administrator's version, built in this cluster; github: a builder version, built on"
+        " GitHub's runners (docs/plan-builder-versions.md)"
+    )
 
 
 class ComplianceCase(BaseModel):
@@ -540,6 +599,8 @@ class SimulationAccess(BaseModel):
     # the roles a caller needs before anything else, for a run in a private repository's environment
     # (compose_api.registry.access); empty for every other run
     access_roles: frozenset[str] = frozenset()
+    # whom the environment version it ran in is restricted to, now; None for a version that is everyone's
+    version_restricted_to: str | None = None
 
 
 class SubmissionInfo(BaseModel):

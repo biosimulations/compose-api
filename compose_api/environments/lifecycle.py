@@ -5,6 +5,7 @@ The administrator's routes (``api/routers/registry.py``) and the run route (``ap
 these. The services are looked up through ``compose_api.dependencies`` when called, as the routes' own are.
 """
 
+import asyncio
 import datetime
 import hashlib
 import logging
@@ -14,20 +15,27 @@ import string
 from compose_api import dependencies
 from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
-from compose_api.environments import compliance_runs
+from compose_api.environments import builder, compliance_runs
 from compose_api.environments import service as environment_service
 from compose_api.environments.contents import inspect_prebuilt_version, inspect_shared_version, record_contents
 from compose_api.environments.source_credentials import SourceCredentialsError
+from compose_api.registry.access import usable
 from compose_api.registry.environments import EnvironmentSpec, load_environments
-from compose_api.registry.manifest import HPC_MINIMUM_LEVEL, Manifest
+from compose_api.registry.manifest import HPC_MINIMUM_LEVEL, Manifest, load_manifest
 from compose_api.simulation import handlers
-from compose_api.simulation.models import EnvironmentVersion, NewEnvironmentVersion, SimulatorVersion, VersionState
+from compose_api.simulation.models import (
+    EnvironmentVersion,
+    NewEnvironmentVersion,
+    NewMashUpVersion,
+    SimulatorVersion,
+    VersionState,
+)
 
 logger = logging.getLogger(__name__)
 
 #: at most this many mash-ups are locked or built at once (D7.5); more wait for one to finish
 MAX_MASH_UP_BUILDS = 2
-#: their versions in these states count against that
+#: their versions in these states count against that (not a builder version's: `_builds_under_way`)
 _UNDER_WAY = frozenset({VersionState.RESOLVING, VersionState.BUILDING})
 
 
@@ -36,7 +44,10 @@ def _suffix() -> str:
 
 
 async def build_version(version: EnvironmentVersion, simulator: SimulatorVersion) -> None:
-    """Make the version's image available through the run path's own function; its state follows the outcome."""
+    """Make the version's image available through the run path's own function; its state follows the outcome
+    (`finish_build`). Of two builds of one version at once (a version asked for again while building, or a builder
+    version's pull resumed), one makes it `ready` (the first to succeed, even after the other failed), and only that
+    one reads it back and starts its compliance cases; a version retired meanwhile stays so."""
     database_service = dependencies.get_required_database_service()
     environments_db = database_service.get_environments_db()
     try:
@@ -49,16 +60,100 @@ async def build_version(version: EnvironmentVersion, simulator: SimulatorVersion
         )
     except SourceCredentialsError as e:  # nothing was built; its page, and a mash-up's 409, say why
         logger.exception(f"The build of {version.label} could not read its private repositories")
-        await environments_db.set_failure(version.database_id, f"its build could not read its repositories: {e}")
+        why = f"its build could not read its repositories: {e}"
+        await environments_db.finish_build(version.database_id, VersionState.FAILED, why)
+        return
+    except handlers.PullOnlyError:
+        logger.exception(f"The image of {version.label} (simulator {simulator.database_id}) could not be pulled")
+        why = (
+            "its image could not be pulled, and a builder version's image is never built here (a builder repository's "
+            "package must be public: an administrator makes it public once, after its first run)"
+        )
+        await environments_db.finish_build(version.database_id, VersionState.FAILED, why)
         return
     except Exception:
         logger.exception(f"The image of {version.label} (simulator {simulator.database_id}) failed")
-        await environments_db.set_state(version.database_id, VersionState.FAILED)
+        await environments_db.finish_build(version.database_id, VersionState.FAILED)
         return
-    await environments_db.set_state(version.database_id, VersionState.READY)
+    if not await environments_db.finish_build(version.database_id, VersionState.READY):
+        logger.info(f"{version.label} was ready or retired when its image was made available: left as it is")
+        return
     logger.info(f"{version.label} is ready")
     await read_back(version)
     await start_compliance(version)
+
+
+# --- a builder version's pull (docs/plan-builder-versions.md, step 2) ------------------------------------------------
+
+#: the builder versions whose image this process is pulling (`pull_builder_version`)
+_pulling: set[int] = set()
+#: the pulls `resume_builder_pulls` started, held until they end (a task held only by its loop may be collected)
+_resumed: set[asyncio.Task[None]] = set()
+
+
+async def pull_builder_version(version: EnvironmentVersion, simulator: SimulatorVersion) -> None:
+    """Pull a builder version's image (`build_version`: only pulled, B4a), unless this process is pulling it already:
+    started by the report that gave the version its image, and again by `resume_builder_pulls`."""
+    if version.database_id in _pulling:
+        return
+    _pulling.add(version.database_id)
+    try:
+        await build_version(version, simulator)
+    finally:
+        _pulling.discard(version.database_id)
+
+
+async def resume_builder_pulls(database_service: DatabaseService) -> list[asyncio.Task[None]]:
+    """Pull again, in the background, the image of each builder version left `building` that this process is not
+    pulling: one whose pull a restart cut short, between its run's report and the pull's end. A pull of it under way
+    in another process is waited for, not repeated (`handlers.ensure_image` holds the image's lock across processes),
+    and the version is made `ready`, and its compliance started, once (`build_version`). The pulls started."""
+    started: list[asyncio.Task[None]] = []
+    for version in await database_service.get_environments_db().builder_versions_building():
+        if version.database_id in _pulling or version.simulator_id is None:
+            continue
+        simulator = await database_service.get_simulator_db().get_simulator(version.simulator_id)
+        if simulator is None:
+            logger.warning(f"{version.label} is building, but its simulator {version.simulator_id} is gone")
+            continue
+        logger.info(f"Pulling {version.label}'s image again: no pull of it is under way here")
+        task = asyncio.create_task(pull_builder_version(version, simulator))
+        _resumed.add(task)
+        task.add_done_callback(_resumed.discard)
+        started.append(task)
+    return started
+
+
+async def watch_builder_versions(database_service: DatabaseService) -> None:
+    """One pass over the builder versions not yet done, so none is left waiting: those a restart left `building` are
+    pulled again (`resume_builder_pulls`), and those awaiting a run that will not report fail (`builder.watch_runs`,
+    which asks GitHub). Each step is tried whatever the other did."""
+    for step in (resume_builder_pulls, builder.watch_runs):
+        try:
+            await step(database_service)
+        except Exception:
+            logger.exception(f"Watching the builder versions: {step.__name__} failed")
+
+
+async def stop_resumed_pulls() -> None:
+    """Cancel the pulls `resume_builder_pulls` started, and wait for them: at shutdown, before the services they use
+    are closed, so none ends by failing its version for want of them. A pull cut short leaves its version `building`,
+    to be pulled again at the next start."""
+    resumed = list(_resumed)
+    for task in resumed:
+        task.cancel()
+    await asyncio.gather(*resumed, return_exceptions=True)
+
+
+async def watch_builder_versions_periodically(database_service: DatabaseService, interval_seconds: float) -> None:
+    """`watch_builder_versions` at startup, then every ``interval_seconds``; a failed pass is logged and the next one
+    tried."""
+    while True:
+        try:
+            await watch_builder_versions(database_service)
+        except Exception:
+            logger.exception("Watching the builder versions failed")
+        await asyncio.sleep(interval_seconds)
 
 
 async def start_compliance(version: EnvironmentVersion) -> None:
@@ -98,10 +193,14 @@ async def build_and_export(version: EnvironmentVersion, simulator: SimulatorVers
 async def read_back(version: EnvironmentVersion, reread: bool = False) -> None:
     """Store what the version's image installed and provides: left beside a built image by its build (or, with
     ``reread``, by a Job that reads the built image again), or read from a pulled (prebuilt) one by a Job of its own.
-    Never fails the version."""
+    Never fails the version. A builder's version, or image, is not read here: reading imports its code, and its
+    read-back is its run's (`builder.from_builder`)."""
     database_service = dependencies.get_required_database_service()
     k8s = get_settings().build_backend == "k8s"
     try:
+        if await builder.from_builder(database_service, version):
+            logger.info(f"{version.label}'s image is a builder version's: only that version's run reads it back")
+            return
         if version.image is not None:
             recorded = k8s and await inspect_prebuilt_version(database_service, version)
         elif reread:
@@ -178,13 +277,70 @@ async def mash_up_spec(database_service: DatabaseService, name: str) -> Environm
 
 
 async def _builds_under_way(database_service: DatabaseService) -> int:
+    """The mash-up versions being locked or built here (D7.5's slots). Not a builder version's: its run locks and
+    builds it on GitHub, and here its image is only pulled, so it holds no slot while its run goes on, for up to a
+    day (docs/plan-builder-versions.md)."""
     environments_db = database_service.get_environments_db()
     count = 0
     for record in await environments_db.environments():
         if record.kind == "mash-up":
             versions = await environments_db.list_versions(record.name)
-            count += sum(1 for v in versions if v.state in _UNDER_WAY)
+            count += sum(1 for v in versions if v.state in _UNDER_WAY and "builder" not in (v.spec or {}))
     return count
+
+
+async def mash_up_version(
+    database_service: DatabaseService,
+    request: NewMashUpVersion,
+    created_by: str,
+    roles: frozenset[str],
+    *,
+    builder: bool = False,
+) -> EnvironmentVersion:
+    """A new version of the mash-up of exactly the entries ``request`` names, resolving: some entries moved as their
+    flag allows (a commit on a branch of their own repository, for `updates: branches`). The version is always
+    restricted to its maker (and the administrators), whatever the flag, because a mash-up with no default is given
+    to the next run that needs its entries (``mash_up_for``) and this one is built from what the administrator gave.
+    It is never made the default here. The mash-up is made with this version, so a request that is refused leaves
+    nothing behind. The entries are those ``roles`` may use. `environment_service.VersionRequestError` when they
+    cannot be composed, or a commit is refused; its lock and build are the caller's to start (``resolve_and_build``).
+
+    A ``builder`` version (docs/plan-builder-versions.md) is the builder workflow's to lock and build on GitHub instead
+    (``builder.start``): its moves need no flag, but a branch (B2); it holds a slot of its maker's
+    ``user_versions_building_max`` (`TooManyBuildingError`) and none of this cluster's (``_builds_under_way``)."""
+    spec, version_request = _mash_up_request(request, roles)
+    return await environment_service.create_composed(
+        database_service,
+        spec,
+        version_request,
+        created_by,
+        bundled=False,
+        restrict_to_maker=True,
+        builder=builder,
+        building_cap=get_settings().user_versions_building_max if builder else None,
+    )
+
+
+def check_mash_up_version(request: NewMashUpVersion, roles: frozenset[str], *, builder: bool = False) -> str:
+    """The name of the mash-up `mash_up_version` would make a version of, once ``request`` has passed every check it
+    makes that asks no one: what a client may ask before its commit is pushed. Nothing is made. Only GitHub's answer
+    (that each commit is on its branch of the entry's own repository) and the caller's count of versions being built
+    are left to the request itself. `environment_service.VersionRequestError` says why it would be refused."""
+    spec, version_request = _mash_up_request(request, roles)
+    environment_service.check_composed(spec, version_request, bundled=False, builder=builder)
+    return spec.name
+
+
+def _mash_up_request(request: NewMashUpVersion, roles: frozenset[str]) -> tuple[EnvironmentSpec, NewEnvironmentVersion]:
+    """The mash-up ``request`` names and the version it asks for, once its entries, those ``roles`` may use, can be
+    composed."""
+    entries = set(request.entries) | set(request.with_entries)
+    problems = composable(entries, usable(load_manifest(), roles))
+    if problems:
+        raise environment_service.VersionRequestError("; ".join(problems))
+    return _mash_up_spec(mash_up_name(entries), entries), NewEnvironmentVersion(
+        entries=request.entries, note=request.note
+    )
 
 
 async def mash_up_for(
@@ -195,8 +351,10 @@ async def mash_up_for(
     simulator returned, None when it is already under way or done). `MashUpError` when it cannot be made or used."""
     name = mash_up_name(entries)
     environments_db = database_service.get_environments_db()
-    # only a mash-up's first version is made for a run (D7.7): once it exists, runs use it or are told why they cannot
-    existing = await environments_db.get_default(name) or next(iter(await environments_db.list_versions(name)), None)
+    # only a mash-up's first version is made for a run (D7.7): once it exists, runs use it or are told why they cannot.
+    # A restricted version is no run's: it is its creator's, and the administrators' (environments/versions.py)
+    unrestricted = [v for v in await environments_db.list_versions(name) if v.restricted_to is None]
+    existing = await environments_db.get_default(name) or next(iter(unrestricted), None)
     if existing is not None:
         if existing.state in (VersionState.FAILED, VersionState.RETIRED):
             raise MashUpError(

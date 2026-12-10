@@ -33,7 +33,7 @@ def _local_auth0_env() -> Path:
     kustomization = yaml.safe_load((LOCAL_OVERLAY / "kustomization.yaml").read_text())
     [generator] = [g for g in kustomization.get("configMapGenerator", []) if g["name"] == "api-config"]
     assert generator["behavior"] == "merge", "the local overlay must override the shared config, not replace it"
-    [env_file] = generator["envs"]
+    [env_file] = [name for name in generator["envs"] if name == "auth0.env"]  # beside it, builder.env
     return LOCAL_OVERLAY / str(env_file)
 
 

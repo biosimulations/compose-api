@@ -5,7 +5,7 @@ namespace: compose-api-local
 
 images:
   - name: ghcr.io/biosimulations/compose-api
-    newTag: 0.7.126
+    newTag: 0.7.129
   - name: docker.io/library/mongo
     newTag: 8.3.11
 
@@ -30,10 +30,12 @@ resources:
   - ../../config/compose-api-rke
   - ../../base
 
-# The API pods here load ../../config/compose-api-rke, the production config. Override only the
-# Auth0 keys so this cluster never accepts production tokens (or production, dev ones).
+# The API pods here load ../../config/compose-api-rke, the production config. Override the Auth0
+# keys so this cluster never accepts production tokens (or production, dev ones), and the builder
+# settings so it never takes, or starts, the production builder repository's runs.
 configMapGenerator:
   - name: api-config
     behavior: merge
     envs:
       - auth0.env
+      - builder.env

@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "body": {
+    "name": "dependabot/uv/cryptography-48.0.1",
+    "commit": {
+      "sha": "04f5dd23a4c7d3f7db01af0ea5c3c5fc8d1ee220"
+    }
+  }
+}

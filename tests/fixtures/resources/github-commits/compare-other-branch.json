@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "body": {
+    "status": "diverged",
+    "ahead_by": 15,
+    "behind_by": 1,
+    "total_commits": 15
+  }
+}

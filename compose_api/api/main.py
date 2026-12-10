@@ -13,6 +13,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 
+from compose_api.api.routers import builder as builder_routes
 from compose_api.api.webapp import mount_webapp
 from compose_api.authentication import BEARER_SCHEME_NAME
 from compose_api.common.gateway.models import ServerMode
@@ -25,6 +26,7 @@ from compose_api.dependencies import (
     init_standalone,
     shutdown_standalone,
 )
+from compose_api.environments import lifecycle
 from compose_api.environments.versions import NoDefaultVersionError
 from compose_api.simulation import images
 from compose_api.version import __version__
@@ -104,10 +106,22 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         )
     )
 
+    # builder versions whose run never reports fail, and those a restart left building are pulled again
+    # (docs/plan-builder-versions.md, step 2)
+    watching = asyncio.create_task(
+        lifecycle.watch_builder_versions_periodically(
+            get_required_database_service(), get_settings().builder_watch_interval_seconds
+        )
+    )
+
     try:
         yield
     finally:
         verifying.cancel()
+        watching.cancel()
+        # the watch, then the pulls it resumed, end before the services they use are closed
+        await asyncio.gather(watching, return_exceptions=True)
+        await lifecycle.stop_resumed_pulls()
         await job_monitor.close()
     await shutdown_standalone()
 
@@ -135,6 +149,10 @@ for api_name in APP_ROUTERS:
         )
     except Exception:
         logger.exception(f"Could not register the following api: {api_name}")
+# Only the builder workflow's trusted jobs call these, with GitHub's OIDC tokens, never a person's: so outside the
+# business routers, each of which takes the caller's Auth0 identity, and outside the published API its clients and CLI
+# cover.
+app.include_router(builder_routes.config.router, prefix=builder_routes.config.prefix, include_in_schema=False)
 
 
 def _openapi_with_optional_bearer() -> dict[str, Any]:

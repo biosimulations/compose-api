@@ -55,3 +55,9 @@ environments:
     # (docker/compose.Dockerfile). Its Python is a plain venv, nothing to activate; the read-back Job starts the image
     # with its own command, not the image's ENTRYPOINT (compose-api's runner)
     python: [/opt/venv/bin/python]
+    # its compose-image workflow builds any branch's commit on a manual run, labels the image with it and attests its
+    # build provenance, so anyone who may use it can register such an image as a version they alone run
+    # (docs/plan-environment-versions.md, "User versions"; vivarium-workbench's "Commit and build")
+    user_builds:
+      repository: vivarium-collective/viva-biogears
+      image: ghcr.io/vivarium-collective/viva-biogears-compose

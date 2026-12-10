@@ -38,6 +38,9 @@ class EnvironmentVersionDetail:
         lock_sha256 (None | str | Unset):
         runtime_contract (int | Unset):  Default: 1.
         created_by (None | str | Unset):
+        restricted_to (None | str | Unset): A user version's creator, the only caller who may run it (and see it,
+            besides administrators) until an administrator makes it the default (docs/plan-environment-versions.md, User
+            versions)
         created_at (datetime.datetime | None | Unset):
         note (None | str | Unset):
         failure (None | str | Unset): Why it failed: for a composed version, its lock's conflict
@@ -68,6 +71,7 @@ class EnvironmentVersionDetail:
     lock_sha256: None | str | Unset = UNSET
     runtime_contract: int | Unset = 1
     created_by: None | str | Unset = UNSET
+    restricted_to: None | str | Unset = UNSET
     created_at: datetime.datetime | None | Unset = UNSET
     note: None | str | Unset = UNSET
     failure: None | str | Unset = UNSET
@@ -140,6 +144,12 @@ class EnvironmentVersionDetail:
             created_by = UNSET
         else:
             created_by = self.created_by
+
+        restricted_to: None | str | Unset
+        if isinstance(self.restricted_to, Unset):
+            restricted_to = UNSET
+        else:
+            restricted_to = self.restricted_to
 
         created_at: None | str | Unset
         if isinstance(self.created_at, Unset):
@@ -243,6 +253,8 @@ class EnvironmentVersionDetail:
             field_dict["runtime_contract"] = runtime_contract
         if created_by is not UNSET:
             field_dict["created_by"] = created_by
+        if restricted_to is not UNSET:
+            field_dict["restricted_to"] = restricted_to
         if created_at is not UNSET:
             field_dict["created_at"] = created_at
         if note is not UNSET:
@@ -366,6 +378,15 @@ class EnvironmentVersionDetail:
             return cast(None | str | Unset, data)
 
         created_by = _parse_created_by(d.pop("created_by", UNSET))
+
+        def _parse_restricted_to(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        restricted_to = _parse_restricted_to(d.pop("restricted_to", UNSET))
 
         def _parse_created_at(data: object) -> datetime.datetime | None | Unset:
             if data is None:
@@ -523,6 +544,7 @@ class EnvironmentVersionDetail:
             lock_sha256=lock_sha256,
             runtime_contract=runtime_contract,
             created_by=created_by,
+            restricted_to=restricted_to,
             created_at=created_at,
             note=note,
             failure=failure,

@@ -7,17 +7,21 @@ read comes from the registry entries whose `bundles` name the environment. The A
 app's editor and checker (`/registry/environments`).
 """
 
+import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from compose_api.registry.manifest import CurationLevel, Manifest, RegistryEntry, load_manifest
 
 ENVIRONMENTS_PATH = Path(__file__).parent / "environments.yaml"
 INTERFACES_VERSION = "pbg-interfaces/1"
+_FULL_COMMIT = re.compile(
+    r"[0-9a-f]{40}"
+)  # the same form manifest.Install.commit takes; fullmatch, not $ (a "\n" passes $)
 
 
 class DescribeSource(BaseModel):
@@ -31,6 +35,21 @@ class DescribeSource(BaseModel):
         return f"https://raw.githubusercontent.com/{repo}/{self.ref}/{self.path}"
 
 
+class UserBuilds(BaseModel):
+    """Where a prebuilt environment's user versions come from (docs/plan-environment-versions.md, "User versions"):
+    images that this repository's CI built, by this workflow, pushed to this image repository. Declaring it is the
+    reviewed opt-in: anyone who may use the environment may then register such an image as a version only they can
+    run, once its signed build provenance says so (compose_api/environments/provenance.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    repository: str = Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", description="owner/name, on github.com")
+    workflow: str = Field(
+        default=".github/workflows/compose-image.yml", pattern=r"^\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$"
+    )
+    image: str = Field(pattern=r"^ghcr\.io/[a-z0-9_.-]+(/[a-z0-9_.-]+)+$", description="without a tag or digest")
+
+
 class EnvironmentSpec(BaseModel):
     name: str
     # a mash-up's spec is made from its entries (environments/lifecycle.py), never declared here
@@ -40,6 +59,17 @@ class EnvironmentSpec(BaseModel):
     # A prebuilt image's contents are its owner's, so it lists none.
     entries: list[str] = Field(default_factory=list)
     python_version: str | None = None
+    # a prebuilt environment whose repository's CI may build versions for its users (UserBuilds); none: admins only
+    user_builds: UserBuilds | None = None
+    # the commit an entry installs at in this environment, when it is not the entry's own install commit: {entry id:
+    # full commit of that entry's git source}. The entry is unchanged; only this environment's composition uses it.
+    pins: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _user_builds_are_images(self) -> Self:
+        if self.user_builds is not None and self.kind != "prebuilt":
+            raise ValueError(f"{self.name}: only a prebuilt environment's versions are images a user's CI can build")
+        return self
 
 
 class Composition(BaseModel):
@@ -75,6 +105,23 @@ def _conda_conflicts(name: str, entry_id: str, wanted: dict[str, str], seen: dic
     return conflicts
 
 
+def _pin_problems(spec: EnvironmentSpec, by_id: Mapping[str, RegistryEntry]) -> list[str]:
+    """What keeps one of the environment's pins from applying: an entry it does not list, one not installed from git,
+    or a commit that is not a full one."""
+    problems: list[str] = []
+    if spec.pins and spec.kind != "shared":
+        problems.append(f"{spec.name}: pins are for named shared environments only, not {spec.kind}")
+    for entry_id, commit in spec.pins.items():
+        entry = by_id.get(entry_id)
+        if entry_id not in spec.entries:
+            problems.append(f"{spec.name}: pins {entry_id!r}, which it does not list as an entry")
+        elif entry is not None and (entry.install is None or entry.install.git is None):
+            problems.append(f"{spec.name}: pins {entry_id!r}, which does not install from a git commit")
+        if not _FULL_COMMIT.fullmatch(commit):
+            problems.append(f"{spec.name}: the pin of {entry_id!r} is not a full 40-character commit: {commit!r}")
+    return problems
+
+
 def spec_problems(spec: EnvironmentSpec, manifest: Manifest, *, bundled: bool = True) -> list[str]:
     """What keeps one environment's `entries` from being composed (`composition_problems`); without ``bundled``, a
     mash-up's: its entries are not bundled in the environment it is a version of."""
@@ -102,6 +149,7 @@ def spec_problems(spec: EnvironmentSpec, manifest: Manifest, *, bundled: bool = 
                 if other != entry_id:
                     problems.append(f"{spec.name}: {other!r} and {entry_id!r} both install {entry.install.name}")
             problems += _conda_conflicts(spec.name, entry_id, entry.conda, conda)
+    problems.extend(_pin_problems(spec, by_id))
     problems.extend(_unlisted_requirements(spec, by_id))
     in_bundle = {e.id for e in manifest.entries if spec.name in e.bundles}
     if bundled and in_bundle != set(spec.entries):
@@ -159,10 +207,12 @@ def offered(spec: EnvironmentSpec, prebuilt: Mapping[str, str]) -> bool:
 
 
 class EntryRef(BaseModel):
-    """The registry entry a component belongs to (by module root), and its curation level."""
+    """The registry entry a component belongs to (by module root), its curation level, and the commit its git install
+    is at in the environment: the environment's pin, else the entry's own (None when it installs otherwise)."""
 
     id: str
     level: CurationLevel
+    commit: str | None = None
 
 
 class InterfaceComponent(BaseModel):
@@ -240,7 +290,11 @@ def summarize(
     registry = load_manifest()
     recorded = (manifest.environment or {}).get("image") if manifest else None
     members = members_of(spec, registry)  # its entries, the core's left out as everywhere (composition 7c-1)
-    entries = [EntryRef(id=e.id, level=e.level) for e in registry.entries if e.id in members]
+    entries = [
+        EntryRef(id=e.id, level=e.level, commit=spec.pins.get(e.id) or (e.install.commit if e.install else None))
+        for e in registry.entries
+        if e.id in members
+    ]
     return EnvironmentSummary(
         name=spec.name,
         kind=spec.kind,

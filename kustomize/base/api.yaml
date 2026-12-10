@@ -72,6 +72,9 @@ spec:
             - name: github-app
               mountPath: /run/secrets/github-app
               readOnly: true
+            - name: builder-app
+              mountPath: /run/secrets/builder-app
+              readOnly: true
       volumes:
         - name: api-cache-pvc
           persistentVolumeClaim:
@@ -94,6 +97,17 @@ spec:
         - name: github-app
           secret:
             secretName: github-app
+            optional: true
+            defaultMode: 256 # 0400
+            items:
+              - key: private-key.pem
+                path: private-key.pem
+        # The builder's GitHub App's key, for starting builder runs in the builder repository alone
+        # (environments/builder.py, docs/plan-builder-versions.md). Optional, so a deployment without the App
+        # runs, and makes no builder versions.
+        - name: builder-app
+          secret:
+            secretName: builder-app
             optional: true
             defaultMode: 256 # 0400
             items:

@@ -28,7 +28,7 @@ from compose_api.dependencies import (
 from compose_api.environments import lifecycle
 from compose_api.environments.admission import standing_for
 from compose_api.environments.manifests import interfaces_of
-from compose_api.environments.versions import VersionUnavailableError, chosen_version, environment_of, prebuilt_images
+from compose_api.environments.versions import VersionUnavailableError, chosen_for, environment_of, prebuilt_images
 from compose_api.registry.access import entry_roles, environment_roles, hidden_environments, recorded_roles, usable
 from compose_api.registry.environments import EnvironmentSpec, load_environments, members_of, offered
 from compose_api.registry.manifest import SERVICE_BUNDLE, Manifest, load_manifest
@@ -76,14 +76,16 @@ REJECTED_RESPONSE = error(
 
 
 async def _named_environment(
-    environment: str | None, simulator: str | None, hidden: frozenset[str]
+    environment: str | None, simulator: str | None, hidden: frozenset[str], *, numbered: bool = False
 ) -> tuple[str | None, str | None]:
     """The prebuilt simulator a request's `environment` and `simulator` name (None: the shared environment, or none
     named), and the undeclared composed environment it names (a mash-up), if it does. `environment` names any
     environment this deployment offers or the database holds; `simulator` is the older name for a prebuilt one, kept
     for a release (docs/plan-environment-composition.md, D7.1). A prebuilt one is offered when it has a default
-    version (D8.3). A 400 when they disagree or the name is unknown; one ``hidden`` from the caller (a private
-    repository's, registry/access.py) is unknown to them."""
+    version (D8.3); named as an `environment` with a version number (``numbered``), whenever it is declared, since a
+    user version can be the only one it has (docs/plan-environment-versions.md, "User versions"; the number is then
+    checked as the caller's, ``chosen_for``). A 400 when they disagree or the name is unknown; one ``hidden`` from the
+    caller (a private repository's, registry/access.py) is unknown to them."""
     images = {
         name: image for name, image in (await prebuilt_images(get_database_service())).items() if name not in hidden
     }
@@ -99,7 +101,7 @@ async def _named_environment(
         if simulator is not None:
             raise HTTPException(status_code=400, detail=f"`environment={environment}` is a mash-up, not `{simulator}`.")
         return None, environment
-    if spec is None or not offered(spec, images):
+    if spec is None or not (offered(spec, images) or (numbered and spec.kind == "prebuilt")):
         raise HTTPException(status_code=400, detail=f"No environment {environment!r} is offered here.")
     named = spec.name if spec.kind == "prebuilt" else None
     if simulator is not None and simulator != named:
@@ -346,13 +348,16 @@ async def submit_simulation(
     roles = roles_of(principal)
     manifest = usable(load_manifest(), roles)
     simulator, composed = await _named_environment(
-        environment, simulator, await hidden_environments(get_database_service(), roles)
+        environment,
+        simulator,
+        await hidden_environments(get_database_service(), roles),
+        numbered=environment_version is not None,
     )
     named = environment is not None or simulator is not None or environment_version is not None
     if environment_version is not None:
         try:
-            await chosen_version(
-                get_required_database_service(), composed or environment_of(simulator), environment_version
+            await chosen_for(
+                get_required_database_service(), composed or environment_of(simulator), environment_version, principal
             )
         except VersionUnavailableError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
@@ -380,7 +385,8 @@ async def submit_simulation(
     # Checked before anything is recorded or submitted: the container resolves addresses itself, and will import
     # whatever module it is told to, so this is the only point a submission is checked. A prebuilt simulator's
     # image brings its own processes, which this registry does not describe, so its classes are not looked up (the
-    # administrator vouched for the image by registering it as a version); the unsafe forms, `local:!`
+    # administrator vouched for the image by registering it as a version; a user version's image is proven to be its
+    # repository's CI build of a commit, and its creator alone runs it); the unsafe forms, `local:!`
     # and any other protocol, are refused for it all the same.
     # what the version it will run in certifies (docs/plan-environment-composition.md, step 5c): a component refused
     # there, or an entry whose compliance cases failed there, is refused before the manifest's level is consulted

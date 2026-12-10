@@ -1,6 +1,6 @@
 [project]
 name = "compose-api"
-version = "0.7.126"
+version = "0.7.129"
 description = "An API server for reproducible biological workflows and cosimulations."
 authors = [{ name = "Jim Schaff", email = "schaff@uchc.edu" }]
 requires-python = ">=3.13.2,<4.0"
@@ -36,6 +36,8 @@ dependencies = [
     "python-libsbml>=5.20.5",
     "pyjwt[crypto]>=2.15.0,<3",
     "kubernetes>=31",
+    "sigstore>=4.6,<5",
+    "cramjam>=2.14,<3",
 ]
 
 [project.urls]

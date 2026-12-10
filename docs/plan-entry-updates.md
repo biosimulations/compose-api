@@ -1,12 +1,13 @@
 # Entry updates: a trusted repository's commit moves by API, not by pull request
 
-**Status (2026-10-29): proposed.** Asked for by Jim on 2026-10-29 while updating viva-pde-particle (its #69). One PR
+**Status (2026-10-29): the active plan; step 1 in review.** Asked for by Jim on 2026-10-29 while updating viva-pde-particle (its #69). One PR
 per step, each merged with a merge commit; deploying is a release, as usual.
 
 | Step | What | State |
 |---|---|---|
-| 0 | This document | in review |
-| 1 | The manifest flag, and a version made at a newer commit of a flagged entry (API, CLI) | — |
+| 0 | This document | merged (#480) |
+| 1 | The manifest flag, and a version made at a newer commit of a flagged entry (API, CLI) | in review |
+| 1b | A commit on a branch (`updates: branches`), and a mash-up version of exactly some entries, for administrators | in review |
 | 2 | Compliance gates a moved commit: refused until its cases pass, and never the default before then | — |
 | 3 | The web page: "new commits" on an environment's page, and making a version from one | — |
 | 4 | (Later, if wanted) candidates made by the service when a flagged repository moves | — |
@@ -48,10 +49,10 @@ per step, each merged with a merge commit; deploying is a release, as usual.
   - Unflagged entries, and PyPI and wheel entries, move by PR as now. A PyPI pin could follow later with
     `updates: releases`.
 - **E3. A moved commit is checked against the repository.**
-  - The API asks GitHub, anonymously, as `registry/catalog.py` does, that the commit exists and is on the default
-    branch, or is a tag's.
-  - Anything else is a 422. Branch names are never accepted, only a full commit; `HEAD` of the branch, resolved and
-    recorded, is the convenience form.
+  - The API asks GitHub, anonymously, as `registry/catalog.py` does, that the commit is on the default branch, or is
+    a tag's (or, for `updates: branches`, step 1b, that it is on the named branch of the repository itself).
+  - Anything else is a 422. For `main` and `tags`, branch names are never accepted, only a full commit; `HEAD` of the
+    branch, resolved and recorded, is the convenience form.
 - **E4. The manifest's commit becomes the default for new versions.**
   - "Which commit is live" is the default version, as the API and web pages already show.
   - The manifest comment says so. Nothing writes the manifest back automatically; see open question 2.
@@ -78,6 +79,58 @@ per step, each merged with a merge commit; deploying is a release, as usual.
   `--entry viva-pde-particle=main` to resolve the branch's head (E3).
 - Flag viva-pde-particle `updates: main` in the same PR. It has compliance cases, and its own CI runs this service's
   job contract on every push.
+
+### 1b. A commit on any branch, for administrators
+Step 1 moves a flagged entry to the default branch's commits, or a tag's. A workspace's author works on a branch, so
+this lets an administrator build a branch's commit from source, without a pull request here and without rebuilding
+the shared environment.
+- **The flag `updates: branches`** allows a commit on a branch of the entry's own repository (E2's third word), given
+  as `{branch, commit}`: a full 40-character commit, and the branch it is on. `registry/upstream.py` looks the branch
+  up in the entry's repository (`GET /repos/{repository}/branches/{name}`, which must answer with that name: a renamed
+  branch answers with its new one) and compares the commit with the branch's head (`GET
+  /repos/{repository}/compare/{head}...{commit}`): it must be that head or behind it, never ahead of it or off it. A
+  missing branch or commit is a 422. What can be refused on its face is refused before any credential is minted or
+  GitHub is asked, for every entry of the request: a branch for `main` or `tags`, none for `branches`, a commit that
+  is not 40 lowercase hexadecimal characters, a name git would not give a branch (`:` among them, which GitHub's
+  compare reads as another repository's branch; the name never reaches compare here, so this is a second line). For a
+  private repository (an entry with an `access_role`) the request carries the service's own GitHub App token,
+  read-only, as the Jobs that fetch the repository use; a deployment with no App answers 503 and records nothing.
+- **Why the branch is asked for.** GitHub serves a commit pushed to any fork as the repository's own:
+  `GET /repos/{repository}/commits/{sha}` answers 200 for a fork's commit that no branch of the repository holds
+  (seen 2026-12-03 for `vivarium-collective/process-bigraph` and a fork's merge commit; the answers are in
+  `tests/fixtures/resources/github-commits/`). Asking whether the commit exists would let anyone with a fork choose
+  the code an administrator builds as root; asking where it is, in the repository itself, does not.
+- **Only administrators run it.** A version with an entry moved to a commit of a branch is `restricted_to` the
+  administrator who made it, and the spec records the move as `moved: {id: {from, to, branch}}`, with the branch's
+  name. Its maker and the other environment administrators may see and run it (`versions.may_see`); no one else, and
+  no run is given it: a run that needs the same entries gets a version of its own (`lifecycle.mash_up_for` skips a
+  restricted one), until an administrator makes it the default (`PUT …/default` clears the restriction;
+  [plan-environment-versions](plan-environment-versions.md#user-versions)). On `POST …/environments/{name}/versions`
+  the flags `main` and `tags` are as they were: their versions are not restricted. The mash-up route below restricts
+  whatever the flag, because a mash-up that has no default is given to the next run that needs its entries.
+- **A full commit only.** An entry flagged `branches` no longer takes the name `main` for its default branch's head
+  (`environments create --entry id=main`): it takes 40 lowercase hexadecimal characters and the branch they are on
+  (`--entry id=<branch>:<commit>`; git allows no `:` in a branch's name), so that what is recorded is what was
+  checked. An entry that needs both words is not what the flag is for; flag it `main`. Only an entry flagged
+  `branches` is given a branch; for `main` or `tags`, a branch is a 422.
+- **Nothing is flagged `branches` yet.** Until an entry is, no commit of a branch can be taken. The mash-up route
+  below already works for an entry flagged `main` or `tags` (today `viva-pde-particle`, `main`), and restricts its
+  version the same way.
+- **`POST /registry/mash-ups/versions {entries: {id: commit or {branch, commit}}, with: [id]}`** (`compose-api
+  environments mash-up --entry id=<branch>:<commit> --with id`) makes a version of the mash-up of exactly the entries
+  of `entries` and `with`, named by that set as every mash-up is (`lifecycle.mash_up_name`) and made if it does not
+  exist. The `entries` are moved as above; the `with` ones stay at the manifest's commits and must include what the
+  entries `require`, or the answer is a 422 that says which. It never makes the version the default. The entries are
+  those the administrator's roles may use: a private entry without its role is no entry (422). The mash-up is made
+  with its first version, in the same transaction, so a request that is refused (422, 502, 503) leaves no environment
+  row, which anyone could list.
+- **Administrators only, and why.** The version is built from code no one has reviewed, as root, in the privileged
+  build pod (plan-environment-builds E7), and every run of it then runs that code on HPC as the service user. What
+  limits it is the administrator, the flag (a reviewed manifest change, with compliance cases, opts an entry in) and the
+  restriction. The user route, for builders (`environment_builder_role`), is an image the workspace's own CI built, with its provenance
+  proven (plan-environment-versions, "User versions"); it is not this.
+- **What the check cannot say.** That the code at the commit is safe: it is the repository's own, on its own branch, but
+  no one has reviewed it. An administrator reads what they build.
 
 ### 2. Compliance gates it
 - **Admission:** `admission.standing_of` marks a moved entry. `registry/validation.py` refuses its classes unless its
@@ -123,8 +176,8 @@ per step, each merged with a merge commit; deploying is a release, as usual.
   - `environments default mash-05956395cf 3` succeeds only then.
 
 ## Open questions
-1. `updates: main` or only `updates: tags` for viva-pde-particle? `main` is what its prebuilt image follows today;
-   `tags` would need it to tag releases.
+1. `updates: main` or only `updates: tags` for viva-pde-particle? Step 1 flags it `main`, what its prebuilt image
+   follows today; `tags` would need it to tag releases.
 2. Write the defaults back? A scheduled PR that sets each flagged entry's manifest commit to its default version's
    would keep `git log` a readable history, at the cost of a bot PR per move.
 3. Should a run that names a version explicitly be able to use a moved entry before its compliance passes, for the

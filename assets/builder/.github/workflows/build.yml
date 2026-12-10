@@ -1,0 +1,247 @@
+# The builder workflow (docs/plan-builder-versions.md, "The builder repository and its workflow"): compose-api's copy of
+# the file its builder repository runs, at .github/workflows/build.yml there (BUILDER_WORKFLOW). compose-api believes a
+# run of it only at a commit an administrator approved (BUILDER_WORKFLOW_SHAS), on main, started by compose-api's own
+# dispatch, and only through the OIDC tokens of the three jobs that run none of the builder's code: fetch, publish and
+# failure. The build job, which locks, installs and reads back the builder's code, has no permissions and no secrets.
+#
+# The builder repository needs, besides this file:
+# - the repository variable COMPOSE_API_URL: compose-api's URL, as its BUILDER_AUDIENCE;
+# - an environment named "publish" whose deployment branches are main alone (Settings > Environments);
+# - its package, ghcr.io/<owner>/<name>, public once the first run has pushed to it (GitHub makes a new package
+#   private, and the organization must allow public packages): the cluster pulls a builder version's image anonymously.
+#
+# Nothing a build job makes reaches a trusted job's script but as a file it reads as data: never through `${{ }}`. The
+# build job's own steps read only plain files from the folders its containers could write: never a link they left.
+# No job uses the Actions cache (cache-mode: none), so one build cannot leave anything for another to restore. Every
+# action is pinned by its commit. Every job runs in a run's first attempt alone (`github.run_attempt`): a re-run spends
+# no minute, since compose-api takes no word from one and counts each run's minutes once.
+name: build
+run-name: build ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The environment version to build, as environment@number (compose-api's dispatch names it)
+        required: true
+        type: string
+
+permissions: {}
+cache-mode: none
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fetch:
+    # trusted: gets the version's build files from compose-api, with this job's token for /builder/fetch
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write # its token for /builder/fetch: what compose-api believes this run's trusted job by
+    steps:
+      - name: Fetch the version's build files from compose-api
+        env:
+          SERVICE: ${{ vars.COMPOSE_API_URL }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          SERVICE=${SERVICE%/}  # compose-api takes its audience with no trailing slash
+          audience=$(jq -rn --arg url "$SERVICE/builder/fetch" '$url | @uri')
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -er .value)
+          echo "::add-mask::$token"
+          curl -fsS --proto =https -H "Authorization: Bearer $token" "$SERVICE/builder/fetch" -o bundle.json
+          given=$(jq -er .version bundle.json)
+          if [ "$given" != "$VERSION" ]; then
+            echo "compose-api gave the files of $given, not of $VERSION" >&2
+            exit 1
+          fi
+          mkdir bundle
+          for name in pixi.toml runner.py Dockerfile read_back.sh; do
+            jq -je --arg name "$name" '.files[$name]' bundle.json > "bundle/$name" \
+              || { echo "compose-api gave no $name" >&2; exit 1; }
+          done
+          jq -je .pixi_image bundle.json > bundle/pixi_image \
+            || { echo "compose-api named no image to build from" >&2; exit 1; }
+          if jq -e '.private != null' bundle.json > /dev/null; then
+            # the version's private sources: each cloned at its commit with the token minted for this fetch alone,
+            # sent in a header git keeps nowhere, then revoked; the build gets the clones and their gitconfig, no token
+            source_token=$(jq -er .private.token bundle.json)
+            echo "::add-mask::$source_token"
+            revoke() {
+              curl -fsS --proto =https -X DELETE -H "Authorization: Bearer $source_token" \
+                -H "Accept: application/vnd.github+json" https://api.github.com/installation/token \
+                || echo "::warning::the sources' token was not revoked; it expires within its hour"
+            }
+            trap revoke EXIT
+            basic=$(printf 'x-access-token:%s' "$source_token" | base64 -w0)
+            echo "::add-mask::$basic"
+            jq -je .private.gitconfig bundle.json > bundle/gitconfig
+            count=$(jq -er '.private.sources | length' bundle.json)
+            for ((i = 0; i < count; i++)); do
+              url=$(jq -er --argjson i "$i" '.private.sources[$i].url' bundle.json)
+              commit=$(jq -er --argjson i "$i" '.private.sources[$i].commit' bundle.json)
+              git init -q --bare "bundle/git/$i"
+              GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+                GIT_CONFIG_VALUE_0="Authorization: Basic $basic" \
+                git -C "bundle/git/$i" fetch -q --depth 1 "$url" "$commit"
+              if [ "$(git -C "bundle/git/$i" rev-parse FETCH_HEAD)" != "$commit" ]; then
+                echo "$url gave another commit than $commit" >&2
+                exit 1
+              fi
+              # a ref, so the clone keeps refs/ through the artifact, which drops empty folders: git takes a folder
+              # without one for no repository
+              git -C "bundle/git/$i" update-ref refs/heads/source "$commit"
+            done
+          fi
+          rm bundle.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle
+          path: bundle/
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    # untrusted: runs the builder's code (locking runs a git source's build backend; installing runs it again; the
+    # read-back imports it), so no permissions, no secrets and no token
+    needs: fetch
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle
+          path: bundle
+      - name: Make room for the image
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Lock the workspace
+        # in a folder of its own, with the workspace's pixi.toml alone, as the cluster's lock Job is given it; only the
+        # lock comes out, and only as a plain file
+        run: |
+          set -euo pipefail
+          mkdir lock
+          cp bundle/pixi.toml lock/
+          set --  # a version's private sources: their clones and gitconfig (the fetch job's), read-only
+          if [ -f bundle/gitconfig ]; then
+            set -- --volume "$PWD/bundle/git:/mnt:ro" --volume "$PWD/bundle/gitconfig:/etc/compose-api-gitconfig:ro" \
+              --env GIT_CONFIG_GLOBAL=/etc/compose-api-gitconfig
+          fi
+          docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp --volume "$PWD/lock:/workspace" "$@" \
+            --workdir /workspace "$(cat bundle/pixi_image)" pixi exec --spec git -- pixi lock
+          if [ ! -f lock/pixi.lock ] || [ -L lock/pixi.lock ]; then
+            echo "pixi left no lock" >&2
+            exit 1
+          fi
+          cp lock/pixi.lock bundle/pixi.lock
+      - name: Build the image
+        # one image, its manifest alone (no attestation beside it), whichever image store the runner's docker uses
+        run: docker build --provenance=false --tag image --file bundle/Dockerfile bundle
+      - name: Read the image back
+        run: |
+          set -euo pipefail
+          mkdir read-back
+          cp bundle/read_back.sh read-back/
+          docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp --volume "$PWD/read-back:/read-back" \
+            --workdir /read-back --entrypoint /bin/sh image read_back.sh
+          echo '{}' > read-back.json
+          for name in installed.txt interfaces.json types.json; do
+            if [ -f "read-back/$name" ] && [ ! -L "read-back/$name" ]; then
+              jq --arg name "$name" --rawfile text "read-back/$name" '. + {($name): $text}' read-back.json > next.json
+              mv next.json read-back.json
+            fi
+          done
+      - name: Save the image
+        run: docker save --output image.tar image
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: image.tar
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: bundle/pixi.lock
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: read-back.json
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    # trusted, runs none of the builder's code: pushes the image the build saved to this repository's package, takes
+    # its digest from the push itself, and reports it to compose-api with this job's token for /builder/report
+    needs: build
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: publish
+    permissions:
+      id-token: write # its token for /builder/report
+      packages: write # to push the image to this repository's package
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image.tar
+          path: built
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pixi.lock
+          path: built
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: read-back.json
+          path: built
+      - name: Push the image and report it to compose-api
+        env:
+          SERVICE: ${{ vars.COMPOSE_API_URL }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SERVICE=${SERVICE%/}  # compose-api takes its audience with no trailing slash
+          package="ghcr.io/$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+          skopeo copy --retry-times 3 --digestfile digest docker-archive:built/image.tar "docker://$package:run-$RUN_ID"
+          jq -n --rawfile digest digest --rawfile lock built/pixi.lock --slurpfile read_back built/read-back.json \
+            '{digest: ($digest | rtrimstr("\n")), lock: $lock, read_back: $read_back[0]}' > report.json
+          audience=$(jq -rn --arg url "$SERVICE/builder/report" '$url | @uri')
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -er .value)
+          echo "::add-mask::$token"
+          curl -fsS --proto =https -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+            --data-binary @report.json "$SERVICE/builder/report"
+
+  failure:
+    # trusted: when the run has not published (a job before it failed, timed out or was cancelled), tells compose-api,
+    # with this job's token for /builder/failure, so the version fails now rather than at its deadline
+    needs: [fetch, build, publish]
+    if: always() && github.run_attempt == '1' && needs.publish.result != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write # its token for /builder/failure
+    steps:
+      - name: Tell compose-api the run failed
+        env:
+          SERVICE: ${{ vars.COMPOSE_API_URL }}
+        run: |
+          set -euo pipefail
+          SERVICE=${SERVICE%/}  # compose-api takes its audience with no trailing slash
+          audience=$(jq -rn --arg url "$SERVICE/builder/failure" '$url | @uri')
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -er .value)
+          echo "::add-mask::$token"
+          curl -fsS --proto =https -X POST -H "Authorization: Bearer $token" "$SERVICE/builder/failure"

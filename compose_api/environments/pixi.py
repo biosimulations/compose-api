@@ -11,7 +11,9 @@ the lock does, as for a shared version (``definition.py``).
 import datetime
 import hashlib
 import json
+import posixpath
 import re
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -44,6 +46,15 @@ def _toml(value: object) -> str:
     return json.dumps(value)
 
 
+def _pinned(entry: RegistryEntry, pins: dict[str, str]) -> RegistryEntry:
+    """The entry as its environment installs it: at the environment's pinned commit, when it pins one (the entry in the
+    manifest is unchanged; registry_env's pins are a declaration, not an edit of the entry)."""
+    commit = pins.get(entry.id)
+    if commit is None or entry.install is None or entry.install.commit == commit:
+        return entry
+    return entry.model_copy(update={"install": entry.install.model_copy(update={"commit": commit})})
+
+
 @dataclass(frozen=True)
 class ComposedSpec:
     """What a composed version is made from: its entries' installs, the core, Python, and the resolution date."""
@@ -68,10 +79,11 @@ class ComposedSpec:
         `KeyError` for an entry the manifest does not have."""
         by_id = {e.id: e for e in manifest.entries}
         chosen = entries if entries is not None else spec.entries
+        pins = spec.pins if entries is None else {}  # a mash-up's entries are not the environment's to pin
         utc = resolved_at.astimezone(datetime.UTC) if resolved_at.tzinfo else resolved_at.replace(tzinfo=datetime.UTC)
         return cls(
             environment=spec.name,
-            entries=tuple(by_id[entry_id] for entry_id in chosen),
+            entries=tuple(_pinned(by_id[entry_id], pins) for entry_id in chosen),
             core=tuple(sorted(composition.core.items())),
             platform=composition.platform,
             python_version=spec.python_version or DEFAULT_PYTHON_VERSION,
@@ -181,7 +193,21 @@ class PixiLock:
 BUILD_FILES = "/work/files"
 TOML_FILE, LOCK_FILE, RUNNER_FILE = "pixi.toml", "pixi.lock", "runner.py"
 
-_TEMPLATE = """\
+# What installs the lock in the image: the Apptainer definition's %post, and the OCI recipe's RUN (`_OCI_TEMPLATE`)
+_POST = """\
+# pixi installs a git source with the git executable, which the pixi image lacks
+apt-get update
+apt-get install -y --no-install-recommends git ca-certificates
+rm -rf /var/lib/apt/lists/*
+{url_checks}cd {workspace}
+# exactly the lock: --frozen never re-solves
+pixi install --frozen
+pixi shell-hook --frozen > {shell_hook}
+rm -rf /root/.cache/rattler /root/.cache/uv
+"""
+
+_TEMPLATE = (
+    """\
 Bootstrap: docker
 From: {pixi_image}
 
@@ -197,16 +223,9 @@ From: {pixi_image}
 
 %post
 
-# pixi installs a git source with the git executable, which the pixi image lacks
-apt-get update
-apt-get install -y --no-install-recommends git ca-certificates
-rm -rf /var/lib/apt/lists/*
-{url_checks}cd {workspace}
-# exactly the lock: --frozen never re-solves
-pixi install --frozen
-pixi shell-hook --frozen > {shell_hook}
-rm -rf /root/.cache/rattler /root/.cache/uv
-
+"""
+    + _POST
+    + """
 %environment
 export COMPOSE_RUNNER_TYPES={types}
 {run_environment}# wheels that link libpython (libroadrunner) find conda-forge's here: the wheel carries no rpath to it
@@ -218,6 +237,7 @@ export TMPDIR=/tmp MPLCONFIGDIR=/tmp XDG_CACHE_HOME=/tmp
 # run by /bin/sh, which has no `source`: pixi's activation is a bash script
 exec /bin/bash -c 'source {shell_hook} && exec python {runner} "$@"' runner "$@"
 """
+)
 
 
 # A wheel installed by URL (composition 7c-2): pixi checks no hash for a direct URL, neither when it locks nor when it
@@ -242,8 +262,21 @@ def url_wheels(lock: PixiLock) -> list[tuple[str, str]]:
     return [(m.group(1), m.group(2)) for m in _URL_WHEEL.finditer(lock.text)]
 
 
-def _url_checks(lock: PixiLock) -> str:
-    wheels = url_wheels(lock)
+def workspace_url_wheels(toml: str) -> list[tuple[str, str]]:
+    """Every wheel the workspace installs by URL, with the sha256 its entry gave (``pixi_toml`` writes it as the URL's
+    fragment, which the lock keeps), in the workspace's order: the wheels :func:`url_wheels` finds in its lock, known
+    before it is made. Unlike the lock's, these leave out a package's own dependency by URL with a hash, which only the
+    lock would show: the cluster's definition, made from the lock, would check that one against its package's claimed
+    hash, and this recipe does not."""
+    wheels = []
+    for value in tomllib.loads(toml).get("pypi-dependencies", {}).values():
+        if isinstance(value, dict) and "url" in value:
+            url, _, sha256 = str(value["url"]).partition("#sha256=")
+            wheels.append((url, sha256))
+    return wheels
+
+
+def _url_checks(wheels: list[tuple[str, str]]) -> str:
     if not wheels:
         return ""
     return _URL_CHECKS.format(checks="".join(_URL_CHECK.format(url=url, sha256=sha) for url, sha in wheels))
@@ -308,8 +341,81 @@ def definition_of(
         # lines only for an environment that declares prefixes or variables, so every other definition is byte for
         # byte as it was
         run_environment=prefix_line + variable_lines,
-        url_checks=_url_checks(lock),
+        url_checks=_url_checks(url_wheels(lock)),
     )
     return ContainerizationFileRepr(
         representation=representation, containerization_engine=ContainerizationEngine.APPTAINER
+    )
+
+
+# A builder version's image (docs/plan-builder-versions.md, B3, B4): what a composed definition makes, built as an OCI
+# image by docker on a GitHub runner, from the lock the build job made there beside this recipe and the files it copies
+# (its build context: OCI_CONTEXT).
+# - %post runs as one script, as Apptainer runs it (`/bin/sh -ex`).
+# - The files are copied in readable by all, as the cluster's build unpacks them (``build_k8s.encode_files``), whatever
+#   their modes in the context, into directories made first, as %files makes them: `COPY --chmod` gives a directory it
+#   makes the files' mode, which only root can enter (seen 2026-12-04: the image lost its environment).
+# - Apptainer makes the SIF's environment from ENV and its runscript from ENTRYPOINT when it pulls the image.
+# - The image's digest is its identity, so it carries no labels of its files' hashes: the files are in it.
+OCI_RECIPE = "Dockerfile"
+OCI_CONTEXT = (TOML_FILE, LOCK_FILE, RUNNER_FILE, OCI_RECIPE)
+# A version with private sources (docs/plan-builder-versions.md, "Private sources"): its context also holds
+# their clones, fetched by the run's trusted job, and the gitconfig that fetches them from those clones, both bound
+# into the install alone (read-only, kept in no layer), where git reads that gitconfig.
+OCI_SOURCES = "git"
+OCI_GITCONFIG = "gitconfig"
+OCI_GITCONFIG_PATH = "/etc/compose-api-gitconfig"
+_OCI_TEMPLATE = """\
+FROM {pixi_image}
+RUN mkdir -p {workspace} {runner_directory}
+COPY --chmod=0644 {toml_file} {lock_file} {workspace}/
+COPY --chmod=0644 {runner_file} {runner}
+RUN {mounts}<<'COMPOSE_API_POST'
+set -ex
+{post}COMPOSE_API_POST
+{environment}ENTRYPOINT {entrypoint}
+"""
+
+
+def oci_recipe_of(
+    toml: str,
+    types: list[str],
+    pixi_image: str,
+    run_environment: list[str] | None = None,
+    image_environment: dict[str, str] | None = None,
+    sources_mount: str | None = None,
+) -> str:
+    """The OCI recipe (a Dockerfile) of the image :func:`definition_of` defines from the same record: the same base,
+    files, install, variables and runscript. The lock is the build's own, so it is not an argument: its URL wheels are
+    the workspace's (:func:`workspace_url_wheels`). With ``sources_mount``, the install fetches the version's private
+    sources from their clones, bound there (`OCI_SOURCES`, `OCI_GITCONFIG`)."""
+    variables = {
+        "COMPOSE_RUNNER_TYPES": json.dumps(",".join(types)),
+        **({"COMPOSE_RUNNER_ENV_PREFIXES": json.dumps(",".join(run_environment))} if run_environment else {}),
+        **{name: json.dumps(text) for name, text in (image_environment or {}).items()},
+        "LD_LIBRARY_PATH": f"{WORKSPACE}/.pixi/envs/default/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}",
+        "TMPDIR": "/tmp",  # noqa: S108 - the image's, as the definition's %environment
+        "MPLCONFIGDIR": "/tmp",  # noqa: S108
+        "XDG_CACHE_HOME": "/tmp",  # noqa: S108
+    }
+    post = _POST.format(url_checks=_url_checks(workspace_url_wheels(toml)), workspace=WORKSPACE, shell_hook=SHELL_HOOK)
+    mounts = ""
+    if sources_mount is not None:
+        mounts = (
+            f"--mount=type=bind,source={OCI_SOURCES},target={sources_mount} "
+            f"--mount=type=bind,source={OCI_GITCONFIG},target={OCI_GITCONFIG_PATH} "
+        )
+        post = f"export GIT_CONFIG_GLOBAL={OCI_GITCONFIG_PATH}\n{post}"
+    return _OCI_TEMPLATE.format(
+        mounts=mounts,
+        pixi_image=pixi_image,
+        toml_file=TOML_FILE,
+        lock_file=LOCK_FILE,
+        runner_file=RUNNER_FILE,
+        workspace=WORKSPACE,
+        runner=RUNNER,
+        runner_directory=posixpath.dirname(RUNNER),
+        post=post,
+        environment="".join(f"ENV {name}={value}\n" for name, value in variables.items()),
+        entrypoint=json.dumps(["/bin/bash", "-c", f'source {SHELL_HOOK} && exec python {RUNNER} "$@"', "runner"]),
     )

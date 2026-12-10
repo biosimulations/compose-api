@@ -149,7 +149,13 @@ async def test_a_build_is_a_k8s_run_the_monitor_updates_and_its_image_is_recorde
 
     async def dispatch() -> None:
         await handlers._download_or_build_container(
-            cast(Any, _NoDownload()), simulator, hpc_db, cast(Any, None), "AbCdE", simulator_db=simulator_db
+            cast(Any, _NoDownload()),
+            simulator,
+            hpc_db,
+            cast(Any, None),
+            "AbCdE",
+            simulator_db=simulator_db,
+            environments_db=database_service.get_environments_db(),
         )
 
     try:

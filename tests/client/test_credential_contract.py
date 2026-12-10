@@ -17,6 +17,7 @@ def test_every_post_has_an_explicit_submission_policy() -> None:
         "retire-environment-version",
         "inspect-environment-version",
         "clear-suite-problem",  # a second clear answers 409
+        "check-mash-up-version",  # makes nothing: what create-mash-up-version would do
     }
     idempotent = {
         path

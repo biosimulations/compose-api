@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
 from dotenv import load_dotenv
-from pydantic import Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
 # One exact https origin: a lower-case host and an optional port, and nothing else. A CSP source list is split on
@@ -38,6 +38,19 @@ if os.getenv(ENV_CONFIG_ENV_FILE) is not None and os.path.exists(str(os.getenv(E
 
 if os.getenv(ENV_SECRET_ENV_FILE) is not None and os.path.exists(str(os.getenv(ENV_SECRET_ENV_FILE))):
     load_dotenv(os.getenv(ENV_SECRET_ENV_FILE))
+
+
+class BuilderRoleRepository(BaseModel):
+    """A private builder repository, for one access role's entries (docs/plan-builder-versions.md, "Private entries"):
+    named and identified as `builder_repository` is; its workflow, the approved commits of it, the audience and the
+    App are the public builder repository's."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    role: str  # the access role whose entries it builds
+    repository: str  # owner/name
+    repository_id: str
+    owner_id: str
 
 
 class Settings(BaseSettings):
@@ -213,6 +226,54 @@ class Settings(BaseSettings):
     # Role name allowed to mark, edit and clear a suite's known problems (docs/plan-known-problems.md, K6). Empty
     # disables those actions; suite runs still read every problem. DEFAULT_ROLE is refused, as for admin_role.
     suite_curator_role: str = ""
+    # Role name allowed to make versions of their own commits, runnable by them alone until an environment
+    # administrator makes one the default (docs/plan-builder-versions.md, B1): for now, a user version of a prebuilt
+    # environment that declares `user_builds`, an image its own repository's CI built from a commit, as the image's
+    # signed build provenance proves (compose_api/environments/provenance.py; docs/plan-environment-versions.md, "User
+    # versions"). Environment administrators may too. Empty keeps making versions to administrators, as before;
+    # versions already made stay as they are. DEFAULT_ROLE is refused: it would vet no one.
+    environment_builder_role: str = ""
+    # How many of one caller's user versions may be building at once: each is an image to pull and convert
+    user_versions_building_max: Annotated[int, Field(gt=0)] = 2
+    # The builder repository (docs/plan-builder-versions.md, B3, B5): a builder version is built by its workflow on
+    # GitHub's runners, and the service takes only its trusted jobs' word, by their GitHub Actions OIDC tokens: from
+    # this repository and owner, by id (so a repository that later takes the name is not it), from `builder_workflow`
+    # (directly under .github/workflows/, as GitHub requires) at main, at a commit an administrator approved
+    # (`builder_workflow_shas`, full SHAs, comma-separated), addressed to `builder_audience` (this service's URL) plus
+    # the endpoint. Tokens name the repository as GitHub spells it, so `builder_repository` must match it, case too;
+    # after a rename or a transfer (a new owner id) these settings change with it, or every token is refused. The
+    # service starts the workflow through `builder_app_id`'s GitHub App, installed on the builder repository alone (an
+    # App's `actions: write` reaches every workflow of every repository it is installed on), its key mounted from the
+    # Secret `builder-app`; not the App that reads private repositories. Empty: no builder versions.
+    builder_repository: str = ""  # owner/name
+    builder_repository_id: str = ""
+    builder_repository_owner_id: str = ""
+    builder_workflow: str = ".github/workflows/build.yml"
+    builder_workflow_shas: str = ""
+    builder_audience: str = ""
+    builder_app_id: str = ""
+    builder_app_key_file: str = "/run/secrets/builder-app/private-key.pem"
+    # One private builder repository per access role, for builder versions of that role's private entries
+    # (docs/plan-builder-versions.md, "Private entries"), as a JSON list of {role, repository, repository_id,
+    # owner_id}: each its own repository, by name and ids as `builder_repository` is, in any organization the builder
+    # App is installed on (its own owner id; docs/plan-builder-versions.md says how to move them). Each runs the
+    # builder workflow at a commit the public one approved, under one audience,
+    # started by the same App, so `builder_repository` must be set too; its tokens must also say it is private. Empty
+    # (`[]`), the default: a builder version of a private entry is refused, as before.
+    builder_role_repositories: list[BuilderRoleRepository] = []
+    # A builder version whose run has not reported fails once GitHub says the run ended or was re-run (asked every
+    # `builder_watch_interval_seconds`, when a builder version left `building` by a restart is also pulled again), and
+    # in any case `builder_run_deadline_seconds` after the version was made: long past any build, for a run GitHub
+    # never ends, or a GitHub that cannot be asked.
+    builder_watch_interval_seconds: Annotated[int, Field(gt=0)] = 300
+    builder_run_deadline_seconds: Annotated[int, Field(gt=0)] = 24 * 3600
+    # The minutes a calendar month's builds in the access roles' private builder repositories may spend together, on
+    # the minutes their organization's plan gives private repositories (GitHub Free: 2,000 a month, shared with every
+    # other private repository there; past them a run is billed or refused). Each run counts at its longest (the sum of
+    # its workflow's jobs' timeout-minutes) until its jobs' minutes are measured, so a run never takes the month past
+    # this: a request that could is refused (429). Set it well below the plan's minutes, leaving the organization's
+    # other private repositories theirs.
+    builder_private_minutes_max: Annotated[int, Field(gt=0)] = 1000
 
     # The static web UI build served at /ui (webapp/, `npm run generate`). Absent: the API runs without a UI.
     webapp_dist_dir: str = f"{REPO_ROOT}/webapp/.output/public"
@@ -236,6 +297,76 @@ class Settings(BaseSettings):
             raise ValueError("SLURM_MAX_TIME_LIMIT_MINUTES must not be below SLURM_TIME_LIMIT_MINUTES")
         return self
 
+    @model_validator(mode="after")
+    def _builder_repository_is_whole(self) -> Self:
+        # Fails at startup rather than taking a word it cannot check: a builder repository with no id, no approved
+        # workflow commit or no audience would match any run, or none; and rather than leave builder versions off
+        # without a word when the repository's name is what is missing (or misspelled).
+        others = (
+            "builder_repository_id",
+            "builder_repository_owner_id",
+            "builder_workflow_shas",
+            "builder_audience",
+            "builder_app_id",
+            "builder_app_key_file",
+        )
+        if not self.builder_repository:
+            given = [
+                name.upper()
+                for name in (*others, "builder_workflow", "builder_role_repositories")
+                if getattr(self, name) != type(self).model_fields[name].default
+            ]
+            if given:
+                raise ValueError(f"{', '.join(given)} given without BUILDER_REPOSITORY")
+            return self
+        missing = [name.upper() for name in others if not str(getattr(self, name)).strip()]
+        if missing:
+            raise ValueError(f"BUILDER_REPOSITORY is set, so {', '.join(missing)} must be too")
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", self.builder_repository, flags=re.ASCII):
+            raise ValueError("BUILDER_REPOSITORY is owner/name")
+        if not re.fullmatch(r"\.github/workflows/[\w.-]+\.ya?ml", self.builder_workflow, flags=re.ASCII):
+            raise ValueError("BUILDER_WORKFLOW is a workflow file's path, .github/workflows/<name>.yml")
+        if not all(
+            re.fullmatch("[1-9][0-9]*", i) for i in (self.builder_repository_id, self.builder_repository_owner_id)
+        ):
+            raise ValueError("BUILDER_REPOSITORY_ID and BUILDER_REPOSITORY_OWNER_ID are GitHub's numeric ids")
+        if not all(re.fullmatch(r"[0-9a-f]{40}", sha.strip()) for sha in self.builder_workflow_shas.split(",")):
+            raise ValueError("BUILDER_WORKFLOW_SHAS are full commit SHAs, comma-separated")
+        if self.builder_app_id.strip() == self.github_app_id.strip():
+            # its `actions: write` would then reach every repository that App reads (docs/plan-builder-versions.md, B3)
+            raise ValueError("BUILDER_APP_ID must be an App of its own, not GITHUB_APP_ID's")
+        return self._role_repositories_are_whole()
+
+    def _role_repositories_are_whole(self) -> Self:
+        # Each repository is one role's alone, and no other's: a token is matched to its repository by id, and a
+        # version's run to its role by repository, so one shared (or the public one) would build, or report for,
+        # another role's entries.
+        roles: set[str] = set()
+        names = {self.builder_repository.lower()}
+        ids = {self.builder_repository_id}
+        for entry in self.builder_role_repositories:
+            role = entry.role
+            if role.strip() in ("", DEFAULT_ROLE) or role != role.strip():
+                # every signed-in caller holds DEFAULT_ROLE, and a role is matched as spelled
+                raise ValueError(
+                    f"BUILDER_ROLE_REPOSITORIES' roles are access roles as spelled, never empty or {DEFAULT_ROLE!r}"
+                )
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", entry.repository, flags=re.ASCII):
+                raise ValueError("BUILDER_ROLE_REPOSITORIES' repositories are owner/name")
+            if not all(re.fullmatch("[1-9][0-9]*", i) for i in (entry.repository_id, entry.owner_id)):
+                raise ValueError("BUILDER_ROLE_REPOSITORIES' repository_id and owner_id are GitHub's numeric ids")
+            if role in roles:
+                raise ValueError(f"BUILDER_ROLE_REPOSITORIES names role {role!r} twice")
+            if entry.repository.lower() in names or entry.repository_id in ids:
+                raise ValueError(
+                    f"BUILDER_ROLE_REPOSITORIES' {entry.repository} is named twice, or is BUILDER_REPOSITORY: each"
+                    " role's repository is its own"
+                )
+            roles.add(role)
+            names.add(entry.repository.lower())
+            ids.add(entry.repository_id)
+        return self
+
     @field_validator("webapp_document_origins")
     @classmethod
     def _document_origins_are_exact(cls, value: list[str]) -> list[str]:
@@ -249,7 +380,7 @@ class Settings(BaseSettings):
                 )
         return value
 
-    @field_validator("admin_role", "environment_admin_role", "suite_curator_role")
+    @field_validator("admin_role", "environment_admin_role", "environment_builder_role", "suite_curator_role")
     @classmethod
     def _admin_role_is_not_everyone(cls, value: str, info: ValidationInfo) -> str:
         # Fails the deployment at startup (settings load at import) rather than granting every signed-in caller.
@@ -257,6 +388,7 @@ class Settings(BaseSettings):
             what = {
                 "admin_role": "read every private simulation",
                 "environment_admin_role": "create and change environment versions",
+                "environment_builder_role": "build and run their own, unreviewed commits",
                 "suite_curator_role": "mark and clear suites' known problems",
             }[str(info.field_name)]
             raise ValueError(

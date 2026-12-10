@@ -1064,6 +1064,7 @@ $ compose-api environments [OPTIONS] COMMAND [ARGS]...
 * `export`: Write the files that recreate a version...
 * `compliance`: Where each entry of a version stands...
 * `create`: Make a new version (or answer the existing...
+* `mash-up`: Make a version of the mash-up of exactly...
 * `default`: Make a ready version the one runs get when...
 * `inspect`: Read a version's image back again: what it...
 * `retire`: Retire a version: it refuses new runs; its...
@@ -1276,6 +1277,31 @@ $ compose-api environments create [OPTIONS] NAME
 * `--resolved-at [%Y-%m-%d|%Y-%m-%dT%H:%M:%S|%Y-%m-%d %H:%M:%S]`: A shared environment: resolve as of this time (UTC); default now.
 * `--image TEXT`: A prebuilt environment: its image, by digest.
 * `--note TEXT`: Why this version exists.
+* `--entry TEXT`: Move a flagged entry to another commit, id=&lt;commit&gt;, or id=main for its default branch's head (`updates: main`); an entry flagged `branches` takes id=&lt;branch&gt;:&lt;commit&gt;, a full commit on that branch of its own repository, and its version runs for administrators only until one makes it the default. Repeatable; docs/plan-entry-updates.md.
+* `--json`: Print JSON (the same as --output json).
+* `--help`: Show this message and exit.
+
+### `compose-api environments mash-up`
+
+Make a version of the mash-up of exactly these entries (the mash-up is made if it does not exist): a branch's
+commit built from source, runnable by you and the other environment administrators until an administrator makes it
+the default (`environments default`), whatever the entries' flags; it never becomes the default itself. Needs the
+environment administrator role (built from unreviewed code, as root, in the privileged build pod), or, on a service
+with a builder repository, the builder role: then any entry moves to a commit on a branch of its own repository, and
+the version is built on GitHub's runners and is never the default. With --check, nothing is made.
+
+**Usage**:
+
+```console
+$ compose-api environments mash-up [OPTIONS]
+```
+
+**Options**:
+
+* `--entry TEXT`: An entry at another commit, as its `updates` flag allows: id=&lt;branch&gt;:&lt;commit&gt; for `branches`, a full commit on that branch of its own repository (repeatable, at least one).
+* `--with TEXT`: Another entry of the mash-up, at the manifest's commit (repeatable).
+* `--note TEXT`: Why this version exists.
+* `--check`: Only ask whether the version would be made (and where it would be built), making nothing: before the commits are pushed.
 * `--json`: Print JSON (the same as --output json).
 * `--help`: Show this message and exit.
 

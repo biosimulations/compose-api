@@ -65,6 +65,9 @@ class ORMEnvironmentVersion(DeclarativeTableBase):
     interfaces: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     runtime_contract: Mapped[int] = mapped_column(nullable=False, server_default="1")
     created_by: Mapped[str | None] = mapped_column(nullable=True)
+    # a user version (docs/plan-environment-versions.md, "User versions"): runnable by this subject alone until an
+    # administrator makes it the default, which clears it
+    restricted_to: Mapped[str | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(server_default=func.now())
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     # why a version failed (a composed version's lock did not resolve: pixi's explanation)
@@ -89,6 +92,7 @@ class ORMEnvironmentVersion(DeclarativeTableBase):
             lock_sha256=self.lock_sha256,
             runtime_contract=self.runtime_contract,
             created_by=self.created_by,
+            restricted_to=self.restricted_to,
             created_at=self.created_at,
             note=self.note,
             failure=self.failure,

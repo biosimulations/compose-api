@@ -11,6 +11,7 @@ import pytest
 from compose_api.environments import compliance
 from compose_api.environments.compliance import (
     Case,
+    TypesTooComplexError,
     accumulating_leaves,
     evaluate,
     import_findings,
@@ -74,6 +75,80 @@ def test_a_step_whose_results_accumulate_fails_and_a_process_does_not() -> None:
     assert (finding.component, finding.check, finding.severity) == ("pkg.steps.UTC", "step-outputs-replace", "fail")
     assert "result.time: list[float] (appends)" in finding.detail and "overwrite[" in finding.detail
     assert port_findings(_manifest(), {"numeric_result": FIXED}, ["pkg"]) == []
+
+
+def _nested(levels: int) -> str:
+    return "map[" * levels + "float" + "]" * levels
+
+
+def test_the_budget_holds_at_its_edges() -> None:
+    """A builder's read-back is untrusted: a type is followed at most ``MAX_TYPE_DEPTH`` deep, and judging it costs at
+    most ``MAX_TYPE_WORK`` (one per type visited, plus what each visit reads: here, the expression's characters)."""
+    deepest = compliance.MAX_TYPE_DEPTH
+    assert accumulating_leaves(_nested(deepest), {}, "p") == [f"p{'[*]' * deepest}: float (adds)"]
+    with pytest.raises(TypesTooComplexError, match=r"^its port types are nested too deep to judge \(over 64 levels\)$"):
+        accumulating_leaves(_nested(deepest + 1), {}, "p")
+    longest = "x" * (compliance.MAX_TYPE_WORK - 1)  # with its visit, the whole budget (at a port with no name)
+    assert accumulating_leaves(longest, {}, "") == []
+    with pytest.raises(TypesTooComplexError, match=r"^its port types are too large to judge \(over 1000000 steps\)$"):
+        accumulating_leaves(longest + "x", {}, "")
+
+
+def test_a_dicts_keys_count_even_those_passed_over() -> None:
+    """Each visit of a dict reads all its keys, those starting ``_`` (passed over, not judged) too: a type naming one
+    with a million of them costs past the budget at once, however rarely it is visited."""
+    passed_over = {f"_{i}": "float" for i in range(compliance.MAX_TYPE_WORK // 3)}  # each key at least 3 steps
+    with pytest.raises(TypesTooComplexError, match="too large"):
+        accumulating_leaves("T", {"T": passed_over}, "p")
+    assert accumulating_leaves("T", {"T": dict(list(passed_over.items())[:1000])}, "p") == []
+
+
+def test_the_path_to_each_type_counts() -> None:
+    """A long name at the top is in the path, and so in the text of every leaf below it: each visit costs its path."""
+    name = "k" * (compliance.MAX_TYPE_WORK * 6 // 10)
+    with pytest.raises(TypesTooComplexError, match="too large"):
+        accumulating_leaves({name: {"a": "float", "b": "float"}}, {}, "")
+    assert accumulating_leaves({"k": {"a": "float"}}, {}, "") == ["k.a: float (adds)"]
+
+
+def test_a_table_that_doubles_at_each_name_is_refused_and_a_small_one_is_judged() -> None:
+    """Each name naming the next twice: the leaves of the first grow as 2**n. At 30 names (a few hundred bytes, 60
+    levels deep: each name is two, the name and its tuple) it is refused for its size, within the depth judged; at 10,
+    each of its 1024 leaves is found."""
+
+    def doubling(names: int) -> dict[str, Any]:
+        return {f"T{i}": f"tuple[T{i + 1},T{i + 1}]" for i in range(names)} | {f"T{names}": "float"}
+
+    with pytest.raises(TypesTooComplexError, match="too large"):
+        accumulating_leaves("T0", doubling(30), "p")
+    leaves = accumulating_leaves("T0", doubling(10), "p")
+    assert len(leaves) == 2**10 and set(leaves) == {
+        f"p{''.join(f'[{i}]' for i in index)}: float (adds)"
+        for index in ([(n >> (9 - k)) & 1 for k in range(10)] for n in range(2**10))
+    }
+
+
+def test_one_budget_covers_a_whole_read_back_and_what_it_cannot_judge_fails() -> None:
+    """Steps whose ports each cost most of the budget are each judged alone. In one read-back the budget is shared:
+    the steps judged before it ran out keep their findings, and the step it ran out on and every step after it fail,
+    unjudged (closed, never open); processes are not judged either way."""
+    costly = "x" * (compliance.MAX_TYPE_WORK * 6 // 10)
+
+    def step(name: str, port: str) -> dict[str, Any]:
+        return {"name": name, "kind": "step", "module": "pkg.steps", "outputs": {"out": port}}
+
+    for alone in (step("C", costly), step("D", costly)):
+        assert port_findings({"components": [alone]}, {}, ["pkg"]) == []
+    process = {"name": "P", "kind": "process", "module": "pkg.procs", "outputs": {"x": "float"}}
+    components = [step("A", "overwrite[float]"), step("B", "float"), step("C", costly), process, step("D", costly)]
+    found = port_findings({"components": [*components, step("E", "overwrite[float]")]}, {}, ["pkg"])
+    unjudged = "a step's results must replace, and its outputs could not be judged: its port types are too large"
+    assert [(f.component, f.check, f.severity) for f in found] == [
+        ("pkg.steps.B", "step-outputs-replace", "fail"),
+        ("pkg.steps.D", "step-outputs-replace", "fail"),
+        ("pkg.steps.E", "step-outputs-replace", "fail"),
+    ]
+    assert "accumulate" in found[0].detail and all(f.detail.startswith(unjudged) for f in found[1:])
 
 
 def test_a_module_that_does_not_import_and_a_missing_solver_class_fail() -> None:
@@ -414,3 +489,39 @@ async def test_only_a_composed_version_accepts_and_only_what_it_recorded(monkeyp
         await contents._store(Database(), version, files)  # type: ignore[arg-type]
         (utc,) = [f for f in stored[-1] if f["component"] == "pkg.steps.UTC"]
         assert (utc["severity"], utc["accepted"]) == ("fail", expected)
+
+
+@pytest.mark.asyncio
+async def test_a_read_back_too_complex_to_judge_is_stored_with_its_steps_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In the cluster too, a read-back whose port types cannot be judged is stored, its contents and its findings, with
+    each step it could not judge refused: admission refuses them (fail closed), and the version is read back."""
+    from compose_api.environments import contents
+    from compose_api.simulation.models import EnvironmentVersion, VersionState
+
+    stored: list[Any] = []
+
+    class Versions:
+        async def set_contents(self, version_id: int, installed: str | None, interfaces: object) -> None:
+            stored.append(("contents", installed))
+
+        async def set_findings(self, version_id: int, findings: list[dict[str, Any]]) -> None:
+            stored.append(("findings", [(f["component"], f["severity"], f["detail"][:56]) for f in findings]))
+
+    class Database:
+        def get_environments_db(self) -> Versions:
+            return Versions()
+
+    monkeypatch.setattr(contents, "version_roots", lambda version: ["pkg"])
+    step = {"name": "UTC", "kind": "step", "module": "pkg.steps", "outputs": {"result": _nested(65)}}
+    version = EnvironmentVersion(
+        database_id=1, environment_id=1, environment="mash-pkg", number=1, state=VersionState.READY, simulator_id=1,
+        spec={"entries": []},
+    )  # fmt: skip
+    files = {"interfaces.json": json.dumps({"components": [step]}), "installed.txt": "pkg==1\n"}
+    await contents._store(Database(), version, files)  # type: ignore[arg-type]
+    assert stored == [
+        ("contents", "pkg==1\n"),
+        ("findings", [("pkg.steps.UTC", "fail", "a step's results must replace, and its outputs could not")]),
+    ]
