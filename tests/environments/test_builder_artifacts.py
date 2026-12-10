@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from compose_api.environments.builder_artifacts import ArtifactError, fetch_image
+from compose_api.environments.builder_artifacts import ArtifactError, delete_artifact, fetch_image
 
 REPO = "vivarium-collective/repo-v2ecoli-builder"
 RUN = 987
@@ -40,7 +40,13 @@ def _transport(artifacts: list[dict[str, object]], zipped: bytes, seen: list[htt
 
 
 def _artifact(zipped: bytes, **overrides: object) -> dict[str, object]:
-    base: dict[str, object] = {"id": 55, "name": "image", "expired": False, "size_in_bytes": len(zipped)}
+    base: dict[str, object] = {
+        "id": 55,
+        "name": "image",
+        "expired": False,
+        "size_in_bytes": len(zipped),
+        "workflow_run": {"id": RUN},
+    }
     return {**base, **overrides}
 
 
@@ -117,3 +123,38 @@ async def test_a_zip_path_traversal_member_is_refused(tmp_path: Path) -> None:
             transport=_transport([_artifact(zipped)], zipped, []),
         )  # fmt: skip
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_an_artifact_of_another_run_is_refused_before_any_download(tmp_path: Path) -> None:
+    zipped = _zip({"image.tar": TAR})
+    seen: list[httpx.Request] = []
+    other = _artifact(zipped, workflow_run={"id": RUN + 1})
+    with pytest.raises(ArtifactError, match="is not run"):
+        await fetch_image(
+            REPO, RUN, "tok", tmp_path / "image.tar", SHA, len(TAR), transport=_transport([other], zipped, seen)
+        )
+    assert not any(r.url.path.endswith("/zip") for r in seen)
+
+
+@pytest.mark.asyncio
+async def test_an_image_larger_than_the_declared_size_is_stopped_while_streaming(tmp_path: Path) -> None:
+    zipped = _zip({"image.tar": TAR})
+    dest = tmp_path / "image.tar"
+    with pytest.raises(ArtifactError, match="larger than"):
+        await fetch_image(
+            REPO, RUN, "tok", dest, SHA, len(TAR) - 5, transport=_transport([_artifact(zipped)], zipped, [])
+        )
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_delete_artifact_asks_github_to_delete_that_artifact() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(204)
+
+    await delete_artifact(REPO, 55, "tok", transport=httpx.MockTransport(handler))
+    assert [(r.method, r.url.path) for r in seen] == [("DELETE", f"/repos/{REPO}/actions/artifacts/55")]

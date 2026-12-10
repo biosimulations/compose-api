@@ -52,6 +52,8 @@ async def fetch_image(
         if len(artifacts) != 1:
             raise ArtifactError(f"run {run_id} has {len(artifacts)} '{IMAGE_ARTIFACT}' artifacts, expected one")
         (artifact,) = artifacts
+        if (artifact.get("workflow_run") or {}).get("id") != run_id:
+            raise ArtifactError(f"the image artifact is not run {run_id}'s")
         if artifact.get("expired"):
             raise ArtifactError(f"run {run_id}'s image artifact has expired")
         zip_path = dest.parent / (dest.name + ".zip.part")
@@ -84,10 +86,23 @@ def _extract_checked(zip_path: Path, dest: Path, sha256: str, size: int, zip_siz
         fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "wb") as out, archive.open(IMAGE_MEMBER) as source:
             for chunk in iter(lambda: source.read(_CHUNK), b""):
-                digest.update(chunk)
                 written += len(chunk)
+                if written > size:  # never write past the size the report declared
+                    partial.unlink(missing_ok=True)
+                    raise ArtifactError(f"the image is larger than the {size} bytes the build reported")
+                digest.update(chunk)
                 out.write(chunk)
     if written != size or digest.hexdigest() != sha256:
         partial.unlink(missing_ok=True)
         raise ArtifactError(f"the image does not match the build report: {written} bytes, sha256 {digest.hexdigest()}")
     os.replace(partial, dest)
+
+
+async def delete_artifact(
+    repository: str, artifact_id: int, token: str, transport: httpx.AsyncBaseTransport | None = None
+) -> None:
+    """Delete the run's image artifact once its image is kept, so the archive stops counting against storage."""
+    headers = {"Authorization": f"Bearer {token}", "X-GitHub-Api-Version": DISPATCH_API_VERSION}
+    async with httpx.AsyncClient(base_url=GITHUB_API, headers=headers, timeout=60, transport=transport) as client:
+        answer = await client.delete(f"/repos/{repository}/actions/artifacts/{artifact_id}")
+        answer.raise_for_status()
