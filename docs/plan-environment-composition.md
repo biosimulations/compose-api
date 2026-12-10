@@ -691,3 +691,7 @@
 - **Where the pixi image and the builder's pixi version are pinned.** Probably beside the describe pin in `environments.yaml`.
 - ~~How a mash-up is named, and when an implicit mash-up is garbage-collected.~~ Proposed as D7.6 and D7.8.
 - **Placement across islands when a composite cannot share one environment** (EV6–EV8, rule 3 of decision 5). It stays out of this round: a conflict is reported, not split.
+
+## Environment-scoped pins
+
+An environment may pin an entry to a commit of its own (`pins` in `environments.yaml`, for named shared environments only): see [plan-environment-scoped-pins.md](plan-environment-scoped-pins.md).

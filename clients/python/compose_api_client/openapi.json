@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "compose-api",
-    "version": "0.7.126"
+    "version": "0.7.127"
   },
   "paths": {
     "/curated/copasi": {
@@ -6476,6 +6476,17 @@
           },
           "level": {
             "$ref": "#/components/schemas/CurationLevel"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
           }
         },
         "type": "object",
@@ -6484,7 +6495,7 @@
           "level"
         ],
         "title": "EntryRef",
-        "description": "The registry entry a component belongs to (by module root), and its curation level."
+        "description": "The registry entry a component belongs to (by module root), its curation level, and the commit its git install\nis at in the environment: the environment's pin, else the entry's own (None when it installs otherwise)."
       },
       "EnvironmentExport": {
         "properties": {

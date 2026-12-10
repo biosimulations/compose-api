@@ -46,7 +46,7 @@ class CurationLevel(enum.StrEnum):
 HPC_MINIMUM_LEVEL = CurationLevel.TESTED
 
 
-_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+_COMMIT = re.compile(r"[0-9a-f]{40}")  # fullmatch: `$` accepts a trailing newline
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 # a wheel by https URL, with nothing a definition's shell line or a TOML string would have to escape
 _WHEEL_URL = re.compile(r"^https://[^\s'\"#?]+/(?P<file>[^/\s'\"#?]+\.whl)$")
@@ -78,7 +78,7 @@ class Install(BaseModel):
             raise ValueError("`sha256` is for a `url` install")
         if self.pypi is not None and not self.version:
             raise ValueError(f"`pypi: {self.pypi}` needs its exact `version`")
-        if self.git is not None and not (self.commit and _COMMIT.match(self.commit)):
+        if self.git is not None and not (self.commit and _COMMIT.fullmatch(self.commit)):
             raise ValueError(f"`git: {self.git}` needs a full 40-character `commit`, never a branch")
         return self
 
