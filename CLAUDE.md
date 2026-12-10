@@ -103,6 +103,12 @@ this repo's `main`. It applies `kustomize/overlays/compose-api-rke` within a min
   identity, so two fixtures overriding disjoint settings compose and overlapping ones raise.
 - Postgres and MongoDB fixtures use **testcontainers**, so Docker must be running for most of the suite.
 - All fixtures live in `tests/fixtures/` and are re-exported from `tests/conftest.py`; add new fixtures there too.
+- `tests/viva_mcp/` runs **viva-mcp** (the MCP server for Claude) as a real process, over HTTP, against this app
+  served by uvicorn inside the test's own event loop (`tests/fixtures/viva_mcp_fixtures.py`). It is the optional
+  `viva-mcp` dependency group (`uv sync --group viva-mcp`; CI passes `--group viva-mcp`); without it those tests skip
+  (`needs_viva_mcp`). Both servers listen on 127.0.0.1 only, and viva-mcp's environment is built from nothing: no
+  `COMPOSE_API_TOKEN`, and `COMPOSE_API_URL` is always the test's server (production only through
+  `viva_mcp_on_production`, read-only and anonymous, `cluster_only`). Expected answers are this API's own.
 - Service fixtures swap the module-level singletons in `compose_api/dependencies.py` and restore the previous value on
   teardown — follow that save/set/yield/restore pattern.
 
