@@ -84,6 +84,8 @@ class BuilderBuild:
     installed: str | None
     interfaces: dict[str, Any] | None
     findings: list[dict[str, Any]] | None
+    # a private build's artifact (repository, image_artifact_id, image_sha256, image_bytes), kept in spec["builder"]
+    artifact: dict[str, Any] | None = None
 
 
 class ReportOutcome(StrEnum):
@@ -679,6 +681,9 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
             version.simulator_id, version.image = build.simulator_id, build.image
             version.lock, version.lock_sha256 = build.lock, build.lock_sha256
             version.installed, version.interfaces, version.findings = build.installed, build.interfaces, build.findings
+            if build.artifact is not None:
+                builder = {**(version.spec or {}).get("builder", {}), "artifact": build.artifact}
+                version.spec = {**(version.spec or {}), "builder": builder}
             version.state = VersionState.BUILDING.value
             await session.flush()
             return ReportOutcome.TAKEN, version.to_environment_version()
