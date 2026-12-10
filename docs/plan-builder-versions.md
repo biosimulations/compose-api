@@ -123,10 +123,11 @@ builder's claims as text. `simulation/prebuilt.py`'s rule "Only images an admini
 administrator registered, or a builder version's verified report named".
 
 **Turning it on, and back off.**
-- The first run: an administrator who holds the builder role makes the first builder version once the release is
-  deployed. GitHub makes the run's new package private, so its pull fails, saying so. The administrator then makes the
-  package (`ghcr.io/<builder repository>`) public in its settings and asks for the version again; only then is the role
-  given to anyone else.
+- The first run: a builder who is not an environment administrator makes the first builder version once the release
+  is deployed (an administrator's mash-up version is always built in this cluster, never on GitHub:
+  `_builds_on_github_within_cap`). GitHub makes the run's new package private, so its pull fails, saying so. An
+  organization owner then makes the package (`ghcr.io/<builder repository>`) public in its settings, and the builder
+  asks for the version again.
 - The role: give it to a few people until the caps of B8 exist. Each builder version's image is pulled onto HPC
   storage and its compliance cases run there.
 - `BUILDER_ROLE_REPOSITORIES` stays empty until a private build's image can come back to the cluster (step 3's last
