@@ -1179,10 +1179,27 @@ class K8sBuilds:
     def container_log(self, name: str, container: str) -> str:
         """One container's whole log, from the Job's newest pod ("" when it has none)."""
         pods = self.core.list_namespaced_pod(namespace=self.namespace, label_selector=f"compose-api-build={name}")
-        names = [p.metadata.name for p in pods.items if p.metadata is not None and p.metadata.name]
-        if not names:
+        pod = next((p for p in reversed(pods.items) if p.metadata is not None and p.metadata.name), None)
+        if pod is None or pod.metadata is None or pod.metadata.name is None:
             return ""
-        log: str = self.core.read_namespaced_pod_log(name=names[-1], namespace=self.namespace, container=container)
+        # a container that never started (a step after a failed one) has no log: its state says so, and reading it
+        # would raise
+        status = pod.status
+        statuses = [
+            *((status.init_container_statuses or []) if status else []),
+            *((status.container_statuses or []) if status else []),
+        ]
+        started = any(
+            s.name == container
+            and s.state is not None
+            and (s.state.running is not None or s.state.terminated is not None)
+            for s in statuses
+        )
+        if not started:
+            return ""
+        log: str = self.core.read_namespaced_pod_log(
+            name=pod.metadata.name, namespace=self.namespace, container=container
+        )
         return log
 
 

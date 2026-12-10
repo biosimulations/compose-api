@@ -297,3 +297,44 @@ async def test_an_image_over_the_cap_is_refused_even_when_its_zip_is_within_the_
             REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", SHA, len(TAR), len(TAR) - 1,
             transport=_transport(_meta(zipped), zipped, []),
         )  # fmt: skip
+
+
+def test_the_entry_point_prints_no_signature_for_a_refused_redirect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Falsified if `main` printed the exception itself rather than `describe`: the line the Job writes is what becomes
+    the version's reason and shows in the build log, so the blob URL's signature must not be on stderr."""
+    import functools
+
+    from compose_api.environments import builder_artifacts
+
+    zipped = _zip({"image.tar": TAR})
+    signed = "https://blob.example.net/a.zip?sv=2023&sig=SECRETSIG&se=x"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/repos/{REPO}/actions/artifacts/{ARTIFACT}":
+            return httpx.Response(200, json=_meta(zipped))
+        if request.url.host == "blob.example.net":
+            return httpx.Response(403, request=request)
+        return httpx.Response(302, headers={"Location": signed}, request=request)
+
+    token = tmp_path / "token"
+    token.write_text("tok\n")
+    monkeypatch.setattr(
+        builder_artifacts, "fetch_image", functools.partial(fetch_image, transport=httpx.MockTransport(handler))
+    )
+    for name, value in {
+        "REPOSITORY": REPO,
+        "RUN_ID": str(RUN),
+        "ARTIFACT_ID": str(ARTIFACT),
+        "DEST": str(tmp_path / "image.tar"),
+        "SHA256": SHA,
+        "IMAGE_BYTES": str(len(TAR)),
+        "MAX_BYTES": str(MAX),
+        "TOKEN_FILE": str(token),
+    }.items():
+        monkeypatch.setenv(name, value)
+    assert builder_artifacts.main() == 1
+    err = capsys.readouterr().err
+    assert "403" in err and "blob.example.net/a.zip" in err
+    assert "sig=" not in err and "SECRETSIG" not in err

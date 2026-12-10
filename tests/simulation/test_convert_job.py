@@ -176,3 +176,31 @@ def test_the_logs_read_every_step_of_an_artifact_job_in_the_order_they_run() -> 
     text = builds.logs("job")
     assert read == ["fetch", "convert", "copy"]
     assert "== p1 / fetch ==\nlog of fetch" in text
+
+
+def test_a_container_that_never_started_has_no_log_read() -> None:
+    """Falsified if a step after a failed one were read: it has no log, and reading it raises (a traceback each
+    time)."""
+    from types import SimpleNamespace as NS
+
+    read: list[str] = []
+
+    class Core:
+        def list_namespaced_pod(self, **_kwargs: Any) -> Any:
+            statuses = [
+                NS(name="fetch", state=NS(running=None, terminated=NS(exit_code=1))),
+                NS(name="convert", state=NS(running=None, terminated=None, waiting=NS(reason="PodInitializing"))),
+            ]
+            pod = NS(metadata=NS(name="p1"), status=NS(init_container_statuses=statuses, container_statuses=[]))
+            return NS(items=[pod])
+
+        def read_namespaced_pod_log(self, *, name: str, namespace: str, container: str) -> str:
+            read.append(container)
+            return f"log of {container}"
+
+    builds = K8sBuilds.__new__(K8sBuilds)
+    builds.core = cast(Any, Core())
+    builds.namespace = "ns"
+    assert builds.container_log("job", "convert") == ""
+    assert builds.container_log("job", "fetch") == "log of fetch"
+    assert read == ["fetch"]

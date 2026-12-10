@@ -295,8 +295,13 @@ async def test_a_failed_conversion_gives_the_fetch_steps_reason_and_leaves_the_a
 
     class Cluster(_Present):
         def container_log(self, _name: str, container: str) -> str:
-            assert container == "fetch"
-            return "some noise\nbuilder artifact: the run's image artifact expired before it was taken; ask again\n"
+            logs = {
+                "fetch": (
+                    "some noise\nbuilder artifact: the run's image artifact expired before it was taken; ask again\n"
+                ),
+                "copy": "",
+            }
+            return logs[container]
 
     async def wait(run: Any, _hpc: Any) -> Any:
         order.append("wait")
@@ -447,3 +452,58 @@ async def test_a_failed_mark_after_the_delete_keeps_the_run_and_logs_it(
         await conversion.release(RECORD["repository"], 55, 3, cast(Any, Environments(RECORD)))
     assert order == ["mint-actions", "delete-actions", "revoke-actions"]
     assert "could not be marked consumed" in caplog.text
+
+
+async def _reason_from(monkeypatch: pytest.MonkeyPatch, logs: dict[str, str]) -> str:
+    """The reason of a failed conversion whose containers wrote ``logs`` (the steps that never ran have no log)."""
+
+    class Cluster(_Present):
+        def container_log(self, _name: str, container: str) -> str:
+            return logs.get(container, "")
+
+    async def wait(run: Any, _hpc: Any) -> Any:
+        raise BuildFailedError("the Job failed")
+
+    async def metadata(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"expired": False}
+
+    async def submit(*_args: Any) -> Any:
+        return SimpleNamespace(database_id=11, external_id="convert-x")
+
+    async def mint(repository: str, permissions: dict[str, str]) -> str:
+        return "token"
+
+    async def revoke(token: str) -> bool:
+        return True
+
+    monkeypatch.setattr(conversion, "k8s_builds", lambda: Cluster())
+    monkeypatch.setattr(conversion, "wait_for_build", wait)
+    monkeypatch.setattr(conversion, "artifact_metadata", metadata)
+    monkeypatch.setattr(conversion, "submit_artifact", submit)
+    monkeypatch.setattr(conversion, "mint", mint)
+    monkeypatch.setattr(conversion, "revoke", revoke)
+    with override_settings(**SETTINGS), pytest.raises(conversion.ImageUnavailable) as failure:
+        await _convert(RECORD)
+    return str(failure.value)
+
+
+@pytest.mark.asyncio
+async def test_a_copy_only_line_becomes_the_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Falsified if the copy step's own line (no SIF made) were not read: a failure there would say nothing."""
+    reason = await _reason_from(monkeypatch, {"copy": "builder artifact: no regular image.sif was made\n"})
+    assert reason.endswith("no regular image.sif was made")
+
+
+@pytest.mark.asyncio
+async def test_the_last_line_wins_when_fetch_and_copy_both_wrote_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Falsified if the fetch step's earlier line were chosen over the copy's later one: the copy runs after the
+    fetch, so its line is the one that says what happened last."""
+    reason = await _reason_from(
+        monkeypatch,
+        {
+            "fetch": "builder artifact: the download was refused\n",
+            "copy": "builder artifact: no regular image.sif was made\n",
+        },
+    )
+    assert reason.endswith("no regular image.sif was made")
+    assert "download was refused" not in reason
