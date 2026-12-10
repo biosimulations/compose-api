@@ -267,6 +267,12 @@ class Settings(BaseSettings):
     # never ends, or a GitHub that cannot be asked.
     builder_watch_interval_seconds: Annotated[int, Field(gt=0)] = 300
     builder_run_deadline_seconds: Annotated[int, Field(gt=0)] = 24 * 3600
+    # The largest image a private build may report (bytes), refused before any download: the archive is an
+    # untrusted build's and lands on the cluster's scratch disk, so the cap also bounds that disk (2 GiB).
+    builder_artifact_max_bytes: Annotated[int, Field(gt=0)] = 2 * 1024**3
+    # The compose-api image, at the tag the API runs, that the artifact download (`python -m
+    # compose_api.environments.builder_artifacts`) runs in: already trusted and pulled in the namespace.
+    build_k8s_fetch_image: str = ""
     # The minutes a calendar month's builds in the access roles' private builder repositories may spend together, on
     # the minutes their organization's plan gives private repositories (GitHub Free: 2,000 a month, shared with every
     # other private repository there; past them a run is billed or refused). Each run counts at its longest (the sum of

@@ -530,36 +530,138 @@ async def inspect_prebuilt(
 
 
 ACCOUNTS_FILE = "/etc/passwd"
+ARTIFACT_CREDENTIALS_DIR = (
+    "/run/artifact-token"  # the Job's installation token, a 0400 Secret mounted for the fetch only
+)
+ARTIFACT_CREDENTIALS_VOLUME = "artifact-credentials"
+#: scratch holds the zip, the archive, apptainer's cache and the SIF: this many times the size cap, as a hard limit
+SCRATCH_CAP_FACTOR = 4
 
 
-def convert_job(name: str, site: BuildSite, archive: Path, sif: Path, passwd_configmap: str) -> V1Job:
-    """A Job that converts a ``docker save`` archive (on the shared store, at ``archive``) to a SIF at ``sif``, as the
-    service user: unprivileged, no ``--fakeroot``, all capabilities dropped. Apptainer refuses a uid that has no passwd
-    entry ("Couldn't determine user account information"), so the Job mounts ``passwd_configmap``'s ``passwd`` key
-    over ``/etc/passwd``. The archive is a stand-in for an artifact's image (docs/plan-builder-versions.md)."""
+def artifact_token_secret(name: str, uid: str, token: str) -> V1Secret:
+    """The Secret the fetch step of artifact Job ``name`` reads its token from (key ``token``), owned by the Job, so
+    it goes with the Job: the Job's own token, minted for that Job alone, and revoked by the service afterwards."""
     from kubernetes import client as k8s
 
-    script = dedent(f"""\
-        set -eu
-        apptainer build {shlex.quote(str(sif))} docker-archive:{shlex.quote(str(archive))}
-        echo "{INSPECT_MARKER} rc 0"
-        """)
-    shared = k8s.V1VolumeMount(name="shared", mount_path=site.pvc_mount_path, sub_path=site.pvc_sub_path or None)
+    return k8s.V1Secret(
+        metadata=k8s.V1ObjectMeta(
+            name=f"{name}-token",
+            labels={"app": LABEL, "compose-api-build": name},
+            owner_references=[k8s.V1OwnerReference(api_version="batch/v1", kind="Job", name=name, uid=uid)],
+        ),
+        type="Opaque",
+        string_data={"token": token},
+    )
+
+
+def artifact_job(
+    name: str,
+    site: BuildSite,
+    *,
+    repository: str,
+    run_id: int,
+    artifact_id: int,
+    sha256: str,
+    image_bytes: int,
+    max_bytes: int,
+    final: Path,
+    fetch_image: str,
+    accounts_configmap: str,
+) -> V1Job:
+    """A Job that makes a private build's SIF from its run's artifact, in three steps. Only the last step touches the
+    shared store:
+
+    1. ``fetch`` (init): compose-api's own image, ``python -m compose_api.environments.builder_artifacts``, which
+       downloads the artifact into scratch and checks it. It alone holds the token (a 0400 Secret).
+    2. ``convert`` (init): apptainer, unprivileged and as the service user, builds the SIF from the archive in scratch.
+       No shared mount, no token.
+    3. ``copy`` (container): the only one mounting the shared store; it copies the SIF to ``final`` through a partial
+       file and a rename.
+
+    Scratch is an emptyDir with a hard size limit of ``SCRATCH_CAP_FACTOR`` times ``max_bytes``. Nothing runs as root
+    or without a uid: a site with no service uid is refused (fail closed), because apptainer then runs as the image's
+    default user."""
+    from kubernetes import client as k8s
+
+    if site.run_as_uid <= 0 or site.run_as_gid <= 0:
+        raise ValueError("an artifact Job needs a non-root service uid and gid: refusing to run as the image's default")
+    labels = {"app": LABEL, "compose-api-build": name}
+    security = k8s.V1SecurityContext(
+        privileged=False,
+        run_as_user=site.run_as_uid,
+        run_as_group=site.run_as_gid,
+        run_as_non_root=True,
+        allow_privilege_escalation=False,
+        capabilities=k8s.V1Capabilities(drop=["ALL"]),
+    )
+    scratch = k8s.V1VolumeMount(name="scratch", mount_path=SCRATCH_DIR)
     passwd = k8s.V1VolumeMount(name="passwd", mount_path=ACCOUNTS_FILE, sub_path="passwd", read_only=True)
+    token = k8s.V1VolumeMount(name=ARTIFACT_CREDENTIALS_VOLUME, mount_path=ARTIFACT_CREDENTIALS_DIR, read_only=True)
+    shared = k8s.V1VolumeMount(name="shared", mount_path=site.pvc_mount_path, sub_path=site.pvc_sub_path or None)
+    sif = f"{SCRATCH_DIR}/image.sif"
+    tar = f"{SCRATCH_DIR}/image.tar"
+    fetch = k8s.V1Container(
+        name="fetch",
+        image=fetch_image,
+        command=["python", "-m", "compose_api.environments.builder_artifacts"],
+        env=[
+            k8s.V1EnvVar(name="REPOSITORY", value=repository),
+            k8s.V1EnvVar(name="RUN_ID", value=str(run_id)),
+            k8s.V1EnvVar(name="ARTIFACT_ID", value=str(artifact_id)),
+            k8s.V1EnvVar(name="DEST", value=tar),
+            k8s.V1EnvVar(name="SHA256", value=sha256),
+            k8s.V1EnvVar(name="IMAGE_BYTES", value=str(image_bytes)),
+            k8s.V1EnvVar(name="MAX_BYTES", value=str(max_bytes)),
+            k8s.V1EnvVar(name="TOKEN_FILE", value=f"{ARTIFACT_CREDENTIALS_DIR}/token"),
+        ],
+        security_context=security,
+        volume_mounts=[scratch, token],
+    )
+    convert = k8s.V1Container(
+        name="convert",
+        image=site.image,
+        command=["/bin/bash", "-c", f"set -eu\napptainer build {sif} docker-archive:{tar}\n"],
+        env=[k8s.V1EnvVar(name="APPTAINER_CACHEDIR", value=f"{SCRATCH_DIR}/cache")],
+        security_context=security,
+        volume_mounts=[scratch, passwd],
+    )
+    dest = shlex.quote(str(final))
+    copy = k8s.V1Container(
+        name="copy",
+        image=site.image,
+        command=[
+            "/bin/bash",
+            "-c",
+            f"set -eu\ncp {sif} {dest}.part\nmv {dest}.part {dest}\n",
+        ],
+        security_context=security,
+        volume_mounts=[scratch, shared],
+    )
     volumes = [
         k8s.V1Volume(
-            name="shared",
-            persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(claim_name=site.pvc_claim),
+            name="scratch",
+            empty_dir=k8s.V1EmptyDirVolumeSource(size_limit=str(SCRATCH_CAP_FACTOR * max_bytes)),
         ),
         k8s.V1Volume(
             name="passwd",
             config_map=k8s.V1ConfigMapVolumeSource(
-                name=passwd_configmap, items=[k8s.V1KeyToPath(key="passwd", path="passwd")]
+                name=accounts_configmap,
+                items=[k8s.V1KeyToPath(key="passwd", path="passwd")],
             ),
         ),
-        k8s.V1Volume(name="scratch", empty_dir=k8s.V1EmptyDirVolumeSource()),
+        k8s.V1Volume(
+            name=ARTIFACT_CREDENTIALS_VOLUME,
+            secret=k8s.V1SecretVolumeSource(
+                secret_name=f"{name}-token",
+                default_mode=0o400,
+                items=[k8s.V1KeyToPath(key="token", path="token", mode=0o400)],
+            ),
+        ),
+        k8s.V1Volume(
+            name="shared",
+            persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(claim_name=site.pvc_claim),
+        ),
     ]
-    labels = {"app": LABEL, "compose-api-build": name}
     return k8s.V1Job(
         metadata=k8s.V1ObjectMeta(name=name, labels=labels),
         spec=k8s.V1JobSpec(
@@ -572,23 +674,8 @@ def convert_job(name: str, site: BuildSite, archive: Path, sif: Path, passwd_con
                     restart_policy="Never",
                     node_selector={"vlan": "internal"},
                     automount_service_account_token=False,
-                    containers=[
-                        k8s.V1Container(
-                            name=INSPECT_CONTAINER,
-                            image=site.image,
-                            command=["/bin/bash", "-c", script],
-                            env=[k8s.V1EnvVar(name="APPTAINER_CACHEDIR", value=SCRATCH_DIR)],
-                            security_context=k8s.V1SecurityContext(
-                                privileged=False,
-                                run_as_user=site.run_as_uid or None,
-                                run_as_group=site.run_as_gid or None,
-                                run_as_non_root=bool(site.run_as_uid),
-                                allow_privilege_escalation=False,
-                                capabilities=k8s.V1Capabilities(drop=["ALL"]),
-                            ),
-                            volume_mounts=[shared, passwd, k8s.V1VolumeMount(name="scratch", mount_path=SCRATCH_DIR)],
-                        )
-                    ],
+                    init_containers=[fetch, convert],
+                    containers=[copy],
                     volumes=volumes,
                 ),
             ),

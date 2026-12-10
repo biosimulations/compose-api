@@ -14,6 +14,7 @@ on a cross-origin redirect, so the token never reaches the storage host.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import stat
@@ -54,10 +55,12 @@ async def fetch_image(
     dest: Path,
     expected_sha256: str,
     expected_bytes: int,
+    max_bytes: int,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
     """Download the artifact ``artifact_id`` of run ``run_id`` and keep its ``image.tar`` at ``dest`` (mode 0600), only
-    if it is exactly ``expected_bytes`` long and hashes to ``expected_sha256``. Raises `ArtifactError` otherwise and
+    if it is exactly ``expected_bytes`` long and hashes to ``expected_sha256``. Refused before any download when either
+    size exceeds ``max_bytes``; the download stops at the artifact's declared size. Raises `ArtifactError` otherwise and
     leaves no file behind."""
     async with httpx.AsyncClient(
         base_url=GITHUB_API, headers=_headers(token), timeout=60, transport=transport
@@ -72,13 +75,20 @@ async def fetch_image(
         if artifact.get("expired"):
             raise ArtifactError(f"artifact {artifact_id} has expired")
         zip_size = int(artifact.get("size_in_bytes", -1))
+        if zip_size < 0 or zip_size > max_bytes or expected_bytes > max_bytes:
+            raise ArtifactError(f"the image is larger than the {max_bytes}-byte cap")
         zip_path = dest.parent / (dest.name + ".zip.part")
         async with client.stream(
             "GET", f"/repos/{repository}/actions/artifacts/{artifact_id}/zip", follow_redirects=True
         ) as answer:
             answer.raise_for_status()
+            written = 0
             with zip_path.open("wb") as out:
                 async for chunk in answer.aiter_bytes(_CHUNK):
+                    written += len(chunk)
+                    if written > zip_size:  # the stream stops at the size GitHub declared for the artifact
+                        zip_path.unlink(missing_ok=True)
+                        raise ArtifactError(f"the download is larger than the {zip_size} bytes GitHub listed")
                     out.write(chunk)
     try:
         _extract_checked(zip_path, dest, expected_sha256, expected_bytes, zip_size)
@@ -152,13 +162,11 @@ async def delete_artifact(
 
 def main() -> int:
     """The Job's entry point. Reads its settings from the environment and its token from the file ``TOKEN_FILE``:
-    REPOSITORY, RUN_ID, ARTIFACT_ID, DEST, SHA256, IMAGE_BYTES, TOKEN_FILE. Prints one line on success and exits 0;
+    REPOSITORY, RUN_ID, ARTIFACT_ID, DEST, SHA256, IMAGE_BYTES, MAX_BYTES, TOKEN_FILE. Prints one line on success;
     exits 1 with the reason on stderr otherwise."""
     env = os.environ
     try:
         token = Path(env["TOKEN_FILE"]).read_text().strip()
-        import asyncio
-
         asyncio.run(
             fetch_image(
                 env["REPOSITORY"],
@@ -168,6 +176,7 @@ def main() -> int:
                 Path(env["DEST"]),
                 env["SHA256"],
                 int(env["IMAGE_BYTES"]),
+                int(env["MAX_BYTES"]),
             )
         )
     except (ArtifactError, httpx.HTTPError, KeyError, ValueError, OSError) as e:

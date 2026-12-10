@@ -12,12 +12,13 @@ from pathlib import Path
 import httpx
 import pytest
 
-from compose_api.environments.builder_artifacts import ArtifactError, delete_artifact, fetch_image
+from compose_api.environments.builder_artifacts import ArtifactError, _copy, delete_artifact, fetch_image
 
 REPO = "vivarium-collective/repo-v2ecoli-builder"
 RUN = 987
 ARTIFACT = 55
 TAR = b"docker archive bytes for the test"
+MAX = 10**9
 SHA = hashlib.sha256(TAR).hexdigest()
 
 
@@ -64,7 +65,7 @@ async def _fetch(
     tmp_path: Path, zipped: bytes, meta: dict[str, object], nbytes: int = len(TAR), sha: str = SHA
 ) -> None:
     await fetch_image(
-        REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", sha, nbytes,
+        REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", sha, nbytes, MAX,
         transport=_transport(meta, zipped, []),
     )  # fmt: skip
 
@@ -75,7 +76,7 @@ async def test_the_image_is_kept_at_0600_when_size_and_sha256_match(tmp_path: Pa
     seen: list[httpx.Request] = []
     dest = tmp_path / "image.tar"
     await fetch_image(
-        REPO, RUN, ARTIFACT, "tok", dest, SHA, len(TAR), transport=_transport(_meta(zipped), zipped, seen)
+        REPO, RUN, ARTIFACT, "tok", dest, SHA, len(TAR), MAX, transport=_transport(_meta(zipped), zipped, seen)
     )
     assert dest.read_bytes() == TAR
     assert stat.S_IMODE(dest.stat().st_mode) == 0o600
@@ -106,7 +107,7 @@ async def test_an_artifact_of_another_run_is_refused_before_any_download(tmp_pat
     seen: list[httpx.Request] = []
     with pytest.raises(ArtifactError, match="is not run"):
         await fetch_image(
-            REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", SHA, len(TAR),
+            REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", SHA, len(TAR), MAX,
             transport=_transport(_meta(zipped, workflow_run={"id": RUN + 1}), zipped, seen),
         )  # fmt: skip
     assert not any(r.url.path.endswith("/zip") for r in seen)
@@ -125,7 +126,7 @@ async def test_an_expired_artifact_is_refused_before_any_download(tmp_path: Path
     seen: list[httpx.Request] = []
     with pytest.raises(ArtifactError, match="has expired"):
         await fetch_image(
-            REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", SHA, len(TAR),
+            REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", SHA, len(TAR), MAX,
             transport=_transport(_meta(zipped, expired=True), zipped, seen),
         )  # fmt: skip
     assert not any(r.url.path.endswith("/zip") for r in seen)
@@ -178,3 +179,41 @@ async def test_delete_artifact_asks_github_to_delete_that_artifact() -> None:
 
     await delete_artifact(REPO, ARTIFACT, "tok", transport=httpx.MockTransport(handler))
     assert [(r.method, r.url.path) for r in seen] == [("DELETE", f"/repos/{REPO}/actions/artifacts/{ARTIFACT}")]
+
+
+@pytest.mark.asyncio
+async def test_the_download_stops_at_the_size_github_declared(tmp_path: Path) -> None:
+    zipped = _zip({"image.tar": TAR})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/repos/{REPO}/actions/artifacts/{ARTIFACT}":
+            return httpx.Response(200, json=_meta(zipped, size_in_bytes=len(zipped) - 10))
+        return httpx.Response(200, content=zipped)  # more bytes than the declared size
+
+    with pytest.raises(ArtifactError, match="larger than the"):
+        await fetch_image(
+            REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", SHA, len(TAR), MAX,
+            transport=httpx.MockTransport(handler),
+        )  # fmt: skip
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_an_artifact_over_the_cap_is_refused_before_any_download(tmp_path: Path) -> None:
+    zipped = _zip({"image.tar": TAR})
+    seen: list[httpx.Request] = []
+    with pytest.raises(ArtifactError, match="cap"):
+        await fetch_image(
+            REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", SHA, len(TAR), 10,
+            transport=_transport(_meta(zipped), zipped, seen),
+        )  # fmt: skip
+    assert not any(r.url.path.endswith("/zip") for r in seen)
+
+
+def test_a_member_that_decompresses_past_its_size_is_stopped_at_the_size(tmp_path: Path) -> None:
+    import io as _io
+
+    out = _io.BytesIO()
+    with pytest.raises(ArtifactError, match="larger than"):
+        _copy(_io.BytesIO(b"x" * 100), out, 10, lambda chunk: None)
+    assert len(out.getvalue()) <= 10  # nothing past the declared size was written
