@@ -16,10 +16,10 @@ import posixpath
 import re
 import shlex
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
@@ -736,13 +736,20 @@ def _storable(text: str) -> bool:
 
 
 class BuilderReport(BaseModel):
-    """What a run's trusted publish job reports: the digest of the image it pushed to the builder repository's package,
-    and, as the run's untrusted build job made them, the version's lock and what the build read back from the image
-    (the files an inspection leaves beside a built image, `contents.py`)."""
+    """What a run's trusted publish job reports: its image, and, as the run's untrusted build job made them, the
+    version's lock and what the build read back from the image (the files an inspection leaves beside a built image,
+    `contents.py`). The image is the public builder repository's digest of the image it pushed to its package, or a
+    role's private repository's run artifact "image" (a zip of the image.tar `docker save` wrote): its id, and the size
+    and sha256 the publish job measured of the image.tar in it, which the artifact downloaded is checked against."""
 
     model_config = ConfigDict(extra="forbid")
 
-    digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", description="The pushed image's manifest digest")
+    digest: str | None = Field(
+        default=None, pattern=r"^sha256:[0-9a-f]{64}$", description="The pushed image's manifest digest"
+    )
+    image_artifact_id: int | None = Field(default=None, gt=0, strict=True, description='The run\'s artifact "image"')
+    image_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$", description="The image.tar's sha256")
+    image_bytes: int | None = Field(default=None, gt=0, strict=True, description="The image.tar's size, in bytes")
     lock: str = Field(min_length=1, description=f"The {pixi.LOCK_FILE} the build locked the version's workspace to")
     read_back: dict[str, str] = Field(default_factory=dict, description="What the build read back, by file")
 
@@ -763,6 +770,15 @@ class BuilderReport(BaseModel):
         if not all(_storable(text) for text in read_back.values()):
             raise ValueError(f"it {_CANNOT_STORE}")
         return read_back
+
+    @model_validator(mode="after")
+    def _one_image(self) -> Self:
+        artifact = (self.image_artifact_id, self.image_sha256, self.image_bytes)
+        if self.digest is None and None in artifact:
+            raise ValueError("it names its image by a digest, or by its artifact's id, sha256 and size")
+        if self.digest is not None and artifact != (None, None, None):
+            raise ValueError("it names its image by a digest or by an artifact, not both")
+        return self
 
 
 class ReportError(ValueError):
@@ -883,6 +899,13 @@ async def take_report(
 
     Both under the image's container lock, the one a fetch of it holds (`handlers`): reports of one new image make
     one simulator, and no fetch of it starts until a version holds it as a builder's, so pull-only."""
+    if word.repository.role is not None:
+        if report.digest is not None:
+            raise ReportError("a role's private repository's image cannot be pulled: its run reports its artifact")
+        # until its artifact can be brought to the cluster and made an image there (docs/plan-builder-versions.md)
+        raise ReportError("a private build's image artifact cannot be taken yet")
+    if report.digest is None:
+        raise ReportError("the public builder repository's run pushes its image: it reports the image's digest")
     read = await asyncio.to_thread(judged, version, report)  # bounded, but CPU: off the event loop
     image = image_of(word.repository, report.digest)
     definition = prebuilt_definition(image)

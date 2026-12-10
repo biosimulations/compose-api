@@ -162,8 +162,10 @@ jobs:
         run: docker save --output image.tar image
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          # zipped (compressed: a private repository's artifacts share 500 MB), as the artifact "image": a private
+          # repository's image comes back to compose-api as it, which deletes it once taken (else the day's retention)
+          name: image
           path: image.tar
-          archive: false
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -180,8 +182,10 @@ jobs:
           retention-days: 1
 
   publish:
-    # trusted, runs none of the builder's code: pushes the image the build saved to this repository's package, takes
-    # its digest from the push itself, and reports it to compose-api with this job's token for /builder/report
+    # trusted, runs none of the builder's code: reports the image the build saved to compose-api, with this job's token
+    # for /builder/report. A public repository pushes it to its package and reports the digest the push gave; a private
+    # one's package the cluster cannot pull, so it reports the run's artifact "image" instead: its id, and the size and
+    # sha256 of the image.tar in it, measured here, which compose-api checks the artifact it downloads against
     needs: build
     if: github.run_attempt == '1'
     runs-on: ubuntu-24.04
@@ -190,10 +194,26 @@ jobs:
     permissions:
       id-token: write # its token for /builder/report
       packages: write # to push the image to this repository's package
+      actions: read # to find the run's artifact "image"
     steps:
+      - name: Find the run's image
+        # once: the artifact downloaded, measured and reported is this one, by its id
+        id: image
+        env:
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          artifacts=$(curl -fsS --proto =https -H "Authorization: Bearer $GITHUB_TOKEN" \
+            "$GITHUB_API_URL/repos/$REPOSITORY/actions/runs/$RUN_ID/artifacts?name=image")
+          jq -er '.artifacts | if length == 1 then .[0].id else error("not one artifact image") end' \
+            <<< "$artifacts" > image-id
+          echo "id=$(cat image-id)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: image.tar
+          artifact-ids: ${{ steps.image.outputs.id }}
+          merge-multiple: true # its image.tar straight into built/, as a download by name puts it
           path: built
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -203,20 +223,29 @@ jobs:
         with:
           name: read-back.json
           path: built
-      - name: Push the image and report it to compose-api
+      - name: Report the image to compose-api
         env:
           SERVICE: ${{ vars.COMPOSE_API_URL }}
           REPOSITORY: ${{ github.repository }}
+          PRIVATE: ${{ github.event.repository.private }}
           RUN_ID: ${{ github.run_id }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           SERVICE=${SERVICE%/}  # compose-api takes its audience with no trailing slash
-          package="ghcr.io/$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
-          skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
-          skopeo copy --retry-times 3 --digestfile digest docker-archive:built/image.tar "docker://$package:run-$RUN_ID"
-          jq -n --rawfile digest digest --rawfile lock built/pixi.lock --slurpfile read_back built/read-back.json \
-            '{digest: ($digest | rtrimstr("\n")), lock: $lock, read_back: $read_back[0]}' > report.json
+          if [ "$PRIVATE" = true ]; then
+            jq -n --argjson id "$(cat image-id)" --arg sha256 "$(sha256sum built/image.tar | cut -d' ' -f1)" \
+              --argjson bytes "$(wc -c < built/image.tar | tr -d ' ')" --rawfile lock built/pixi.lock \
+              --slurpfile read_back built/read-back.json \
+              '{image_artifact_id: $id, image_sha256: $sha256, image_bytes: $bytes, lock: $lock,
+                read_back: $read_back[0]}' > report.json
+          else
+            package="ghcr.io/$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+            skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+            skopeo copy --retry-times 3 --digestfile digest docker-archive:built/image.tar "docker://$package:run-$RUN_ID"
+            jq -n --rawfile digest digest --rawfile lock built/pixi.lock --slurpfile read_back built/read-back.json \
+              '{digest: ($digest | rtrimstr("\n")), lock: $lock, read_back: $read_back[0]}' > report.json
+          fi
           audience=$(jq -rn --arg url "$SERVICE/builder/report" '$url | @uri')
           token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -er .value)

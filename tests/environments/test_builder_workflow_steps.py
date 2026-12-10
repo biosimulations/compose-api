@@ -42,6 +42,7 @@ EXPRESSIONS = {
     "${{ github.repository }}": REPOSITORY.name,
     "${{ github.run_id }}": RUN_ID,
     "${{ github.token }}": "github-token",
+    "${{ github.event.repository.private }}": "false",
 }
 LOCK = "version: 6\nenvironments: {}\npackages: []\n"
 IMAGE = b"an image archive, as docker save writes one"
@@ -61,7 +62,9 @@ with open(os.environ["STUB_LOG"], "a") as log:
     log.write(f"call {url} {args[args.index('-H') + 1]}\\n")
     if "-X" in args:
         log.write(f"method {args[args.index('-X') + 1]} {url}\\n")
-if url.endswith("/builder/fetch"):
+if "/actions/runs/" in url:  # the run's artifacts by name, as GitHub's API lists them
+    print(os.environ["STUB_ARTIFACTS"])
+elif url.endswith("/builder/fetch"):
     shutil.copy(os.environ["STUB_BUNDLE"], args[args.index("-o") + 1])
 elif url.endswith("/builder/report"):
     shutil.copy(args[args.index("--data-binary") + 1].removeprefix("@"), os.environ["STUB_REPORT"])
@@ -135,6 +138,9 @@ def world(tmp_path: Path) -> dict[str, str]:
         "STUB_SECRET": str(tmp_path / "secret"),
         "STUB_LOCK": LOCK,
         "STUB_IMAGE": IMAGE.decode(),
+        "STUB_ARTIFACTS": json.dumps({"total_count": 1, "artifacts": [{"id": 77, "name": "image"}]}),
+        "GITHUB_API_URL": "https://api.github.example",
+        "GITHUB_OUTPUT": str(tmp_path / "github-output"),
     }
 
 
@@ -176,6 +182,62 @@ def _called(world: dict[str, str], endpoint: Endpoint) -> bool:
     return f"token {audience}" in log and f"call {audience} Authorization: Bearer token-for-{audience}" in log
 
 
+def _hand_to_publish(build: Path, publish: Path) -> None:
+    """The build job's artifacts, as the publish job downloads them (the zipped "image" unzipped to its image.tar)."""
+    for made in (build / "image.tar", build / "bundle" / pixi.LOCK_FILE, build / "read-back.json"):
+        (publish / "built").mkdir(parents=True, exist_ok=True)
+        shutil.copy(made, publish / "built")
+
+
+def _built(run: Callable[..., subprocess.CompletedProcess[str]], world: dict[str, str], tmp_path: Path) -> Path:
+    """A run's fetch and build jobs, done: the build job's folder."""
+    Path(world["STUB_BUNDLE"]).write_text(_bundle().model_dump_json())
+    fetch, build = tmp_path / "fetch", tmp_path / "build"
+    assert (done := run("fetch", "Fetch the version's build files from compose-api", fetch)).returncode == 0, done
+    shutil.copytree(fetch / "bundle", build / "bundle")
+    for step in ("Lock the workspace", "Build the image", "Read the image back", "Save the image"):
+        assert (done := run("build", step, build)).returncode == 0, (step, done.stderr)
+    return build
+
+
+def test_a_private_run_reports_its_artifact_measured_and_pushes_nothing(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
+) -> None:
+    """Falsified if a private repository's run pushes to its package (which the cluster cannot pull), reports an
+    artifact other than the one its run holds, or a size or sha256 other than its image.tar's."""
+    run = _runner(workflow, world)
+    publish = tmp_path / "publish"
+    build = _built(run, world, tmp_path)
+    assert (done := run("publish", "Find the run's image", publish)).returncode == 0, done.stderr
+    # the id found is the one downloaded (download-artifact's `artifact-ids`), then reported
+    assert Path(world["GITHUB_OUTPUT"]).read_text() == "id=77\n"
+    _hand_to_publish(build, publish)
+    done = run("publish", "Report the image to compose-api", publish, PRIVATE="true")
+    assert done.returncode == 0, done.stderr
+    log = _log(world)
+    assert not any(line.startswith(("push ", "login ")) for line in log)
+    listed = f"https://api.github.example/repos/{REPOSITORY.name}/actions/runs/{RUN_ID}/artifacts?name=image"
+    assert f"call {listed} Authorization: Bearer github-token" in log
+    assert _called(world, "report")
+    report = BuilderReport.model_validate_json(Path(world["STUB_REPORT"]).read_text())
+    assert (report.digest, report.image_artifact_id) == (None, 77)
+    assert (report.image_sha256, report.image_bytes) == (hashlib.sha256(IMAGE).hexdigest(), len(IMAGE))
+    assert report.lock == LOCK and {"installed.txt", "interfaces.json"} <= set(report.read_back)
+
+
+@pytest.mark.parametrize("artifacts", [[], [{"id": 77, "name": "image"}, {"id": 78, "name": "image"}]])
+def test_a_run_without_exactly_one_artifact_image_finds_none(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path, artifacts: list[dict[str, Any]]
+) -> None:
+    run = _runner(workflow, world)
+    publish = tmp_path / "publish"
+    _built(run, world, tmp_path)
+    listed = json.dumps({"total_count": len(artifacts), "artifacts": artifacts})
+    done = run("publish", "Find the run's image", publish, STUB_ARTIFACTS=listed)
+    assert done.returncode != 0  # the job stops: nothing is downloaded, pushed or reported
+    assert not Path(world["GITHUB_OUTPUT"]).exists() or "id=" not in Path(world["GITHUB_OUTPUT"]).read_text()
+
+
 def test_a_run_builds_from_the_files_served_and_reports_what_the_service_takes(
     workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
 ) -> None:
@@ -195,10 +257,9 @@ def test_a_run_builds_from_the_files_served_and_reports_what_the_service_takes(
         assert (done := run("build", step, build)).returncode == 0, (step, done.stderr)
     assert "run /workspace HOME=/tmp" in _log(world) and "run /read-back HOME=/tmp" in _log(world)
 
-    for made in (build / "image.tar", build / "bundle" / pixi.LOCK_FILE, build / "read-back.json"):  # archive: false
-        (publish / "built").mkdir(parents=True, exist_ok=True)
-        shutil.copy(made, publish / "built")
-    assert (done := run("publish", "Push the image and report it to compose-api", publish)).returncode == 0, done.stderr
+    assert (done := run("publish", "Find the run's image", publish)).returncode == 0, done.stderr
+    _hand_to_publish(build, publish)
+    assert (done := run("publish", "Report the image to compose-api", publish)).returncode == 0, done.stderr
     assert f"push docker://{builder.package_of(REPOSITORY)}:run-{RUN_ID}" in _log(world)
     assert "login ghcr.io builder-bot github-token" in _log(world)
     assert _called(world, "report")

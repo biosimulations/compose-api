@@ -143,7 +143,7 @@ async def _taken(
     try:
         return await builder.take_report(database_service, version, word, report)
     except builder.ReportError as e:
-        raise _Refused(status.HTTP_422_UNPROCESSABLE_CONTENT, f"its run's read-back cannot be taken: {e}") from None
+        raise _Refused(status.HTTP_422_UNPROCESSABLE_CONTENT, f"its run's report cannot be taken: {e}") from None
 
 
 @config.router.post(

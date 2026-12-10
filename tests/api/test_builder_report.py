@@ -290,9 +290,11 @@ async def test_any_other_caller_is_refused_and_changes_nothing(
     assert (stored.state, stored.image, pulls) == (VersionState.RESOLVING, None, [])
 
 
+#: a private repository's run's image, as its publish job reports it: the run's artifact, and what it measured
+ARTIFACT: dict[str, Any] = {"image_artifact_id": 16312205011, "image_sha256": "ab" * 32, "image_bytes": 84_721_664}
 #: a digest a run sent that is not one: what is wrong with it is said, never what was sent
 SENT = "sha256:not-a-digest-but-something-sent"
-TAKE = "its run's read-back cannot be taken: "
+TAKE = "its run's report cannot be taken: "
 UNSTORABLE = "holds text the service cannot store (a NUL character, or half of a surrogate pair)"
 UNSTORED_JSON = f"its interfaces.json {UNSTORABLE}"
 NUMBER = "its interfaces.json holds a number the service cannot store (NaN, or past a float's range)"
@@ -324,6 +326,21 @@ def _nested(depth: int, inner: str = "") -> str:
             "its report is not a builder report: a field it does not have: Extra inputs are not permitted",
         ),
         (_report(lock=""), 422, "its report is not a builder report: lock:"),
+        (_report(digest=None), 422, "its report is not a builder report"),  # no image at all
+        ({**_report(), **ARTIFACT}, 422, "its report is not a builder report"),  # a digest and an artifact
+        ({**_report(digest=None), **ARTIFACT, "image_bytes": None}, 422, "its report is not a builder report"),
+        ({**_report(digest=None), **ARTIFACT, "image_sha256": None}, 422, "its report is not a builder report"),
+        ({**_report(digest=None), **ARTIFACT, "image_artifact_id": None}, 422, "its report is not a builder report"),
+        ({**_report(digest=None), **ARTIFACT, "image_artifact_id": "16312205011"}, 422, "its report is not a builder"),
+        ({**_report(digest=None), **ARTIFACT, "image_bytes": 7.0}, 422, "its report is not a builder report"),
+        ({**_report(digest=None), **ARTIFACT, "image_bytes": True}, 422, "its report is not a builder report"),
+        ({**_report(digest=None), **ARTIFACT, "image_sha256": "AB" * 32}, 422, "its report is not a builder report"),
+        ({**_report(digest=None), **ARTIFACT, "image_artifact_id": 0}, 422, "its report is not a builder report"),
+        (  # the public repository's run pushes its image: an artifact of it is never taken in its place
+            {**_report(digest=None), **ARTIFACT},
+            422,
+            TAKE + "the public builder repository's run pushes its image: it reports the image's digest",
+        ),
         (
             _report(read_back={"run.sh-something-sent" * 1000: "echo"}),
             422,
@@ -613,3 +630,32 @@ async def test_a_report_is_taken_only_from_the_repository_its_run_was_dispatched
     assert answer.status_code == 404
     stored = await _stored(database_service, version)
     assert (stored.state, stored.image, pulls) == (VersionState.RESOLVING, None, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("role_builder_repository")
+@pytest.mark.parametrize(
+    ("image", "why"),
+    [
+        (ARTIFACT, "a private build's image artifact cannot be taken yet"),
+        ({"digest": DIGEST}, "a role's private repository's image cannot be pulled: its run reports its artifact"),
+    ],
+)
+async def test_a_private_repositorys_report_is_refused_until_its_artifact_can_be_made_an_image(
+    database_service: DatabaseServiceSQL,
+    http_api_client: httpx.AsyncClient,
+    github_actions: FakeGitHubActions,
+    pulls: list[tuple[EnvironmentVersion, SimulatorVersion]],
+    image: dict[str, Any],
+    why: str,
+) -> None:
+    """Falsified if a role's run's report is taken as a public one's: its image would be named in its private package,
+    which the cluster cannot pull, or its artifact taken before anything brings it to the cluster. The version fails
+    saying why, and nothing is pulled."""
+    version = await _dispatched(database_service, repository=ROLE_REPOSITORY)
+    body = {**_report(digest=None), **image}
+    answer = await http_api_client.post("/builder/report", headers=_token(github_actions, **role_claims()), json=body)
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["detail"] == TAKE + why
+    stored = await _stored(database_service, version)
+    assert (stored.state, stored.failure, stored.image, pulls) == (VersionState.FAILED, TAKE + why, None, [])
