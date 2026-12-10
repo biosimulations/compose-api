@@ -95,9 +95,13 @@ to the repository.
    (`environments/pixi.py`), an OCI image equivalent to `pixi.py`'s Apptainer template (keeping its `%environment` and
    `%runscript`), and the read-back. Uploads the image and the files.
 3. **publish** (trusted, runs no user code, in a GitHub Environment restricted to `main`): pushes the build's image
-   archive to the builder repository's package with `skopeo copy` from `docker-archive:` (nothing is unpacked in the
-   trusted job), takes the digest skopeo reports for what it pushed, then reports it, the lock and the read-back to this
-   service with its OIDC token. It needs nothing from fetch.
+   archive to the builder repository's package with `skopeo copy` from `docker-archive:` (the trusted job unzips only
+   the artifact upload-artifact zipped; nothing in the image is unpacked), takes the digest skopeo reports for what it pushed, then reports it, the lock and the read-back to this
+   service with its OIDC token. It needs nothing from fetch. A private repository's publish pushes nothing: it finds
+   the run's artifact `image` (the build's image.tar, zipped) through the API and reports its id with the size and
+   sha256 it measured of the image.tar it downloaded, `{image_artifact_id, image_sha256, image_bytes, lock,
+   read_back}`; the service refuses such a report until it can bring the artifact to the cluster and check it against
+   them, and a public repository's report must name a digest.
 4. **failure** (trusted, runs no user code): when publish did not succeed (a job failed, timed out or was cancelled),
    tells this service with its OIDC token, so the version fails now rather than at its deadline.
 
@@ -165,7 +169,8 @@ private entries (the clone Secret) do not change.
   other role's entries: the same boundary the access roles already draw. Each new private role adds a repository and
   its App installation.
 - **Superseded: the pull credential.** GitHub's container registry refuses GitHub App tokens, so a private build's image
-  comes back as the run's Actions artifact instead (not built yet), and no registry credential is used. As first
+  comes back as the run's Actions artifact `image` instead (reported; taking it is not built yet), and no registry
+  credential is used. As first
   decided: **the pull credential is short-lived and travels on standard input.** For each pull the service mints a token that can
   only read packages, valid for about an hour, and sends it over the SSH connection's standard input into the pull
   command's environment, never in its arguments or a file, so it shows in no process list or log, and a leaked one
