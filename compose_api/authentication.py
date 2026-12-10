@@ -147,7 +147,9 @@ class JwksCache:
             jwk_set = jwt.PyJWKSet.from_dict(document)
 
         except (httpx.HTTPError, ValueError, jwt.PyJWTError):
-            logger.warning("Could not refresh Auth0 JWKS; keeping %d cached key(s)", len(self._keys))
+            logger.warning(
+                "Could not refresh the JWKS at %s; keeping %d cached key(s)", self._jwks_url, len(self._keys)
+            )
 
             if not self._keys:
                 raise AuthenticationError("jwks_unavailable") from None
@@ -166,7 +168,9 @@ class JwksCache:
 
         if not keys:
             # Treated like a failed fetch: keep serving the cached keys until they go stale.
-            logger.warning("Auth0 JWKS contained no usable signing keys; keeping %d cached key(s)", len(self._keys))
+            logger.warning(
+                "The JWKS at %s held no usable signing keys; keeping %d cached key(s)", self._jwks_url, len(self._keys)
+            )
             if not self._keys:
                 raise AuthenticationError("jwks_unavailable")
             return

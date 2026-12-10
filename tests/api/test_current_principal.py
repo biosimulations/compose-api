@@ -180,3 +180,14 @@ async def test_capabilities_are_what_the_configured_roles_grant(
         assert both["capabilities"] == ["environments:admin", "suites:curate"]
         plain = (await authenticated_identity_client.get("/auth/me", headers=headers())).json()
         assert plain["capabilities"] == []
+    # a holder of the builder role may build their own versions, and so may an environment administrator
+    # (docs/plan-builder-versions.md, B1); being signed in is not enough
+    with override_settings(environment_admin_role="admin", environment_builder_role="builder"):
+        builder = (await authenticated_identity_client.get("/auth/me", headers=headers("builder"))).json()
+        assert builder["capabilities"] == ["environments:build-own"]
+        granted = (await authenticated_identity_client.get("/auth/me", headers=admin)).json()["capabilities"]
+        assert granted == ["environments:admin", "environments:build-own"]
+        plain = (await authenticated_identity_client.get("/auth/me", headers=headers())).json()
+        assert plain["capabilities"] == []
+        anonymous = await authenticated_identity_client.get("/auth/me")
+        assert anonymous.status_code == 401 or "environments:build-own" not in anonymous.json()["capabilities"]

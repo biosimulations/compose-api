@@ -405,3 +405,36 @@ def test_a_private_builds_log_includes_its_clone() -> None:
         read.clear()
         text = builds.logs("build-abc-x")
         assert read == containers and all(f"{c} said so" in text for c in containers)
+
+
+@pytest.mark.asyncio
+async def test_a_builds_own_token_is_never_the_cache(fake_github: FakeGitHub) -> None:
+    """Falsified if a fresh token is served from, or left in, the cache other Jobs read: revoking it (once its clone
+    has run) would then take another Job's token away, or leave this one held by others."""
+    cached = await source_credentials.token_for([V2ECOLI])
+    fresh = await source_credentials.fresh_token_for([V2ECOLI])
+    assert len(fake_github.minted) == 2 and fresh == TOKEN
+    assert fake_github.minted[-1] == {"repositories": ["v2ecoli"], "permissions": {"contents": "read"}}
+    assert await source_credentials.token_for([V2ECOLI]) == cached and len(fake_github.minted) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("answer", "revoked"), [(204, True), (401, False), (None, False)])
+async def test_revoking_a_token_asks_github_with_that_token_and_never_raises(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, answer: int | None, revoked: bool
+) -> None:
+    asked: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        if answer is None:
+            raise httpx.ConnectError("down", request=request)
+        return httpx.Response(answer)
+
+    monkeypatch.setattr(source_credentials, "transport", httpx.MockTransport(handle))
+    assert await source_credentials.revoke("ghs_one") is revoked
+    [request] = asked
+    assert (request.method, request.url.path) == ("DELETE", "/installation/token")
+    assert request.headers["Authorization"] == "Bearer ghs_one"
+    assert ("not be revoked" in caplog.text or "not revoked" in caplog.text) is not revoked
+    assert "ghs_one" not in caplog.text

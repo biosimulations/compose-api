@@ -53,7 +53,7 @@ Every route that reads something a simulation owns asks the server's read policy
 - `GET /datasets`, `GET /datasets/<id>`, `GET /datasets/<id>/content` and `GET /datasets/<id>/files/<subpath>`
 - `GET /comparisons`, `GET /comparisons/<id>` and `GET /comparisons/<id>/series`, readable only when every run in the comparison is readable by the caller
 
-The policy first asks, of a run in a private repository's environment, whether the caller holds that repository's role ("Private repositories" below); without it the run is not readable, whoever they are. Then anyone may read a public simulation, and only its owner a private one. A deployment can also let one role read every private simulation by setting `ADMIN_ROLE` (`Settings.admin_role`); it is empty by default, so no role does. It refuses `user`, the role every signed-in caller holds, so a deployment configured with it fails to start. Whoever may read a simulation can read its status, events and datasets and, when the results file exists, download it. A simulation the caller may not read is 404, the same as a missing one or results that are not ready yet.
+The policy first asks, of a run in a private repository's environment, whether the caller holds that repository's role ("Private repositories" below); without it the run is not readable, whoever they are. Next, a run the service started (no owner) in an environment version restricted to its creator, that version's compliance cases, is readable only by those who may see the version, its creator and environment administrators, until an administrator makes the version the default ([plan-builder-versions](plan-builder-versions.md) B7). Then anyone may read a public simulation, and only its owner a private one. A deployment can also let one role read every private simulation by setting `ADMIN_ROLE` (`Settings.admin_role`); it is empty by default, so no role does. It refuses `user`, the role every signed-in caller holds, so a deployment configured with it fails to start. Whoever may read a simulation can read its status, events and datasets and, when the results file exists, download it. A simulation the caller may not read is 404, the same as a missing one or results that are not ready yet.
 
 ## Human callers
 
@@ -158,7 +158,7 @@ configuration.
 |---|---|
 | `environments:admin` | `ENVIRONMENT_ADMIN_ROLE` |
 | `suites:curate` | `SUITE_CURATOR_ROLE` |
-| `simulations:read-all` | `ADMIN_ROLE`; every simulation but a private repository's, which needs its role |
+| `simulations:read-all` | `ADMIN_ROLE`; every simulation but a private repository's, which needs its role, and a restricted version's compliance runs, which need sight of the version |
 | `simulations:long-runs` | `LONG_RUN_ROLE` (any signed-in caller while it is empty), once `MAX_LONG_RUN_INTERVAL_TIME` exceeds `MAX_INTERVAL_TIME` |
 
 `compose-api auth status --verify` prints them. The list is empty for a caller the deployment grants nothing beyond

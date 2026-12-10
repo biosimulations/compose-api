@@ -29,7 +29,7 @@ import logging
 import re
 import shlex
 import tarfile
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from textwrap import dedent
@@ -133,21 +133,28 @@ def inspect_script(inspection: Inspection) -> str:
     process interfaces. Best effort: a failure leaves that file out and never fails the build."""
     python = shlex.join(inspection.python)
     run = f"apptainer exec --bind {WORK_DIR} {WORK_DIR}/image.sif {python}"
+    return readings_script(inspection, run=run, scripts=WORK_DIR, out=f"{WORK_DIR}/image.")
+
+
+def readings_script(inspection: Inspection, *, run: str, scripts: str, out: str) -> str:
+    """The readings of an image just built (``inspect_script``'s, and a builder run's, environments/builder.py): each
+    of ``INSPECTIONS`` written to ``out`` + its name by a Python file written to ``scripts``, which ``run`` runs with
+    the image's own Python; the interfaces only when ``DESCRIBE_ENV`` holds the describe script (base64)."""
     describe = shlex.join([*inspection.roots, "--env-name", inspection.environment, "--image", inspection.label])
     return (
         dedent(f"""\
-        cat > {WORK_DIR}/installed.py <<'COMPOSE_API_INSTALLED'
+        cat > {scripts}/installed.py <<'COMPOSE_API_INSTALLED'
         {{installed}}COMPOSE_API_INSTALLED
-        {run} {WORK_DIR}/installed.py > {WORK_DIR}/image.installed.txt \\
-          || {{ echo "could not list the installed packages" >&2; rm -f {WORK_DIR}/image.installed.txt; }}
-        cat > {WORK_DIR}/type_tables.py <<'COMPOSE_API_TYPES'
+        {run} {scripts}/installed.py > {out}installed.txt \\
+          || {{ echo "could not list the installed packages" >&2; rm -f {out}installed.txt; }}
+        cat > {scripts}/type_tables.py <<'COMPOSE_API_TYPES'
         {{types}}COMPOSE_API_TYPES
-        {run} {WORK_DIR}/type_tables.py > {WORK_DIR}/image.types.json \\
-          || {{ echo "could not read the type tables" >&2; rm -f {WORK_DIR}/image.types.json; }}
+        {run} {scripts}/type_tables.py > {out}types.json \\
+          || {{ echo "could not read the type tables" >&2; rm -f {out}types.json; }}
         if [ -n "${{{DESCRIBE_ENV}:-}}" ]; then
-          echo "${DESCRIBE_ENV}" | base64 -d > {WORK_DIR}/describe_env.py
-          {run} {WORK_DIR}/describe_env.py {describe} > {WORK_DIR}/image.interfaces.json \\
-            || {{ echo "could not describe the interfaces" >&2; rm -f {WORK_DIR}/image.interfaces.json; }}
+          echo "${DESCRIBE_ENV}" | base64 -d > {scripts}/describe_env.py
+          {run} {scripts}/describe_env.py {describe} > {out}interfaces.json \\
+            || {{ echo "could not describe the interfaces" >&2; rm -f {out}interfaces.json; }}
         fi
         """)
         .replace("{installed}", _INSTALLED)
@@ -592,17 +599,24 @@ class PrivateBuild:
 
 
 def build_gitconfig(private: PrivateBuild) -> str:
-    """The build's gitconfig: each private repository, spelled with or without `.git`, fetched from its clone by a file
-    URL. git rewrites a URL by the longest prefix it matches, so any other git URL in the lock that one of those is a
-    prefix of maps to itself. The clones belong to the service user, not root, so they are trusted; and the locked
-    commit may be fetched by id."""
+    """The build's gitconfig (`gitconfig_for`), for every git URL its lock fetches."""
+    return gitconfig_for(private.sources, _LOCKED_GIT_URL.findall(private.lock))
+
+
+def gitconfig_for(sources: Sequence[PrivateSource], urls: Iterable[str]) -> str:
+    """A gitconfig that fetches each of ``sources``, spelled with or without `.git`, from its clone by a file URL,
+    the clone of the i-th at `BUILD_GIT_MOUNT`/i. git rewrites a URL by the longest prefix it matches, so any other of
+    ``urls`` (those fetched) that one of those is a prefix of maps to itself. The clones' owner may not be git's user,
+    so all are trusted; and a source's commit may be fetched by id. A URL fetched but not among ``urls`` that one of
+    the sources' is a prefix of (a dependency's, not known before its lock) is sent to a clone that is not there, so
+    its fetch fails: it never reaches another repository."""
     lines = []
     spellings: set[str] = set()
-    for index, source in enumerate(private.sources):
+    for index, source in enumerate(sources):
         bare = source.url.removesuffix(".git")
         lines += [f'[url "file://{BUILD_GIT_MOUNT}/{index}"]', f"\tinsteadOf = {bare}", f"\tinsteadOf = {bare}.git"]
         spellings |= {bare, f"{bare}.git"}
-    for url in sorted(set(_LOCKED_GIT_URL.findall(private.lock)) - spellings):
+    for url in sorted(set(urls) - spellings):
         if any(url.startswith(spelling) for spelling in spellings):
             lines += [f'[url "{url}"]', f"\tinsteadOf = {url}"]
     lines += ["[safe]", "\tdirectory = *", "[uploadpack]", "\tallowAnySHA1InWant = true"]

@@ -76,13 +76,18 @@ async def test_references_resolve_to_numbers_and_unusable_versions_are_refused(
     failed = await _another_version(database_service, VersionState.FAILED)
     used = {SHARED}
 
-    assert await resolve_versions(database_service, ["default"], used, require_all=True) == {SHARED: default.number}
-    assert await resolve_versions(database_service, [f"{SHARED}@default"], used, require_all=True) == {
+    assert await resolve_versions(database_service, ["default"], used, require_all=True, caller=None) == {
         SHARED: default.number
     }
-    chosen = await resolve_versions(database_service, [f"{SHARED}@{building.number}"], used, require_all=True)
+    assert await resolve_versions(database_service, [f"{SHARED}@default"], used, require_all=True, caller=None) == {
+        SHARED: default.number
+    }
+    chosen = await resolve_versions(
+        database_service, [f"{SHARED}@{building.number}"], used, require_all=True, caller=None
+    )
     assert chosen == {SHARED: building.number}  # a version still building is waited for, like any image
-    assert await resolve_versions(database_service, None, used, require_all=False) == {}  # default when recorded
+    # default when recorded
+    assert await resolve_versions(database_service, None, used, require_all=False, caller=None) == {}
 
     for refs, why in [
         (None, "name a version of registry_env"),
@@ -92,7 +97,7 @@ async def test_references_resolve_to_numbers_and_unusable_versions_are_refused(
         (["viva-pde-particle@1"], "do not use viva-pde-particle"),
     ]:
         with pytest.raises(VersionUnavailableError, match=why):
-            await resolve_versions(database_service, refs, used, require_all=True)
+            await resolve_versions(database_service, refs, used, require_all=True, caller=None)
 
 
 @pytest.mark.asyncio

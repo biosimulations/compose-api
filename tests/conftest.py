@@ -8,6 +8,15 @@ from tests.fixtures.api_fixtures import (  # noqa: F401
     local_base_url,
 )
 from tests.fixtures.auth_fixtures import auth0_verifier, authenticated_identity_client, fake_auth0  # noqa: F401
+from tests.fixtures.builder_fixtures import (  # noqa: F401
+    builder_github,
+    builder_repository,
+    builder_verifier,
+    github_actions,
+    pulls,
+    read,
+    role_builder_repository,
+)
 from tests.fixtures.cli_fixtures import (  # noqa: F401
     cli_config_path,
     cli_subprocess_env,

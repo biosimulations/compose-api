@@ -93,6 +93,13 @@ def sync_detailed(
 ) -> Response[EnvironmentVersion | ErrorDetail | HTTPValidationError]:
     """Make a ready version the one runs get when they name none
 
+     A builder version is never made the default (docs/plan-builder-versions.md, B6): its code is
+    unreviewed, and its
+    read-back and compliance verdicts are its own run's claims. To make the change everyone's, review
+    the commit, then
+    make a version at it here (POST .../versions, or POST /registry/mash-ups/versions as an
+    administrator).
+
     Args:
         name (str):
         body (DefaultVersion):
@@ -125,6 +132,13 @@ def sync(
 ) -> EnvironmentVersion | ErrorDetail | HTTPValidationError | None:
     """Make a ready version the one runs get when they name none
 
+     A builder version is never made the default (docs/plan-builder-versions.md, B6): its code is
+    unreviewed, and its
+    read-back and compliance verdicts are its own run's claims. To make the change everyone's, review
+    the commit, then
+    make a version at it here (POST .../versions, or POST /registry/mash-ups/versions as an
+    administrator).
+
     Args:
         name (str):
         body (DefaultVersion):
@@ -151,6 +165,13 @@ async def asyncio_detailed(
     body: DefaultVersion,
 ) -> Response[EnvironmentVersion | ErrorDetail | HTTPValidationError]:
     """Make a ready version the one runs get when they name none
+
+     A builder version is never made the default (docs/plan-builder-versions.md, B6): its code is
+    unreviewed, and its
+    read-back and compliance verdicts are its own run's claims. To make the change everyone's, review
+    the commit, then
+    make a version at it here (POST .../versions, or POST /registry/mash-ups/versions as an
+    administrator).
 
     Args:
         name (str):
@@ -181,6 +202,13 @@ async def asyncio(
     body: DefaultVersion,
 ) -> EnvironmentVersion | ErrorDetail | HTTPValidationError | None:
     """Make a ready version the one runs get when they name none
+
+     A builder version is never made the default (docs/plan-builder-versions.md, B6): its code is
+    unreviewed, and its
+    read-back and compliance verdicts are its own run's claims. To make the change everyone's, review
+    the commit, then
+    make a version at it here (POST .../versions, or POST /registry/mash-ups/versions as an
+    administrator).
 
     Args:
         name (str):

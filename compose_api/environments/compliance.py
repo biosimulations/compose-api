@@ -58,37 +58,75 @@ def _split(expression: str) -> tuple[str, list[str]]:
     return head.strip(), [a.strip() for a in args if a.strip()]
 
 
+#: what judging one read-back's ports may cost: one per type visited, plus what each visit reads and writes (the
+#: expression's characters, a dict's keys, the path it extends: the text of any leaf it finds). A builder's read-back is
+#: untrusted (docs/plan-builder-versions.md, B5), and a type table may name one type twice in an expression
+#: (``tuple[T, T]``), so the leaves a small table reaches can grow exponentially with its size
+MAX_TYPE_WORK = 1_000_000
+#: the deepest a type is followed: nested expressions (``list[list[...]]``) and names naming names
+MAX_TYPE_DEPTH = 64
+
+
+class TypesTooComplexError(ValueError):
+    """A read-back whose port types cannot be judged within ``MAX_TYPE_WORK`` and ``MAX_TYPE_DEPTH``."""
+
+
+def _size(schema: object) -> int:
+    """What visiting ``schema`` reads: an expression's characters, or a dict's keys (each walked, or passed over)."""
+    if isinstance(schema, str):
+        return len(schema)
+    if isinstance(schema, dict):
+        return sum(1 + len(str(key)) for key in schema)
+    return 0
+
+
+@dataclass
+class _Leaves:
+    """Finds where an update adds or appends instead of replacing, within one budget for every port it judges."""
+
+    named: dict[str, Any]  # the environment's type tables, by name
+    work_left: int = MAX_TYPE_WORK
+
+    def of(self, schema: object, path: str = "", seen: frozenset[str] = frozenset(), depth: int = 0) -> list[str]:
+        # a budget spent is said in the service's own words only: the read-back's names are untrusted, and may be long
+        self.work_left -= 1 + len(path) + _size(schema)
+        if self.work_left < 0:
+            raise TypesTooComplexError(f"its port types are too large to judge (over {MAX_TYPE_WORK} steps)")
+        if depth > MAX_TYPE_DEPTH:
+            raise TypesTooComplexError(f"its port types are nested too deep to judge (over {MAX_TYPE_DEPTH} levels)")
+        if isinstance(schema, dict):
+            return self._of_dict(schema, path, seen, depth)
+        if not isinstance(schema, str):
+            return []
+        head, args = _split(schema)
+        if head in _ADDS or head in _APPENDS:
+            return [f"{path or '(port)'}: {schema} ({'adds' if head in _ADDS else 'appends'})"]
+        if head in _CONTAINERS:
+            return [leaf for a in args[-1:] for leaf in self.of(a, f"{path}[*]", seen, depth + 1)]
+        if head == "tuple":
+            return [leaf for i, a in enumerate(args) for leaf in self.of(a, f"{path}[{i}]", seen, depth + 1)]
+        if head in self.named and head not in seen and head not in _REPLACES:
+            return self.of(self.named[head], path, seen | {head}, depth + 1)
+        return []  # replaces (overwrite, string, ...), or not judged (any, an unknown name)
+
+    def _of_dict(self, schema: dict[str, Any], path: str, seen: frozenset[str], depth: int) -> list[str]:
+        if "_type" in schema:
+            return self.of(schema["_type"], path, seen, depth + 1)
+        return [
+            leaf
+            for key, value in schema.items()
+            if not str(key).startswith("_")
+            for leaf in self.of(value, f"{path}.{key}" if path else str(key), seen, depth + 1)
+        ]
+
+
 def accumulating_leaves(
     schema: object, named: dict[str, Any], path: str = "", seen: frozenset[str] = frozenset()
 ) -> list[str]:
     """Where in ``schema`` (a type expression, or a dict of them) an update adds or appends instead of replacing:
     ``path: type`` for each such leaf. ``named`` resolves type names (the environment's type tables); an unknown name
-    or ``any`` is not judged."""
-    if isinstance(schema, dict):
-        return _dict_leaves(schema, named, path, seen)
-    if not isinstance(schema, str):
-        return []
-    head, args = _split(schema)
-    if head in _ADDS or head in _APPENDS:
-        return [f"{path or '(port)'}: {schema} ({'adds' if head in _ADDS else 'appends'})"]
-    if head in _CONTAINERS:
-        return [leaf for a in args[-1:] for leaf in accumulating_leaves(a, named, f"{path}[*]", seen)]
-    if head == "tuple":
-        return [leaf for i, a in enumerate(args) for leaf in accumulating_leaves(a, named, f"{path}[{i}]", seen)]
-    if head in named and head not in seen and head not in _REPLACES:
-        return accumulating_leaves(named[head], named, path, seen | {head})
-    return []  # replaces (overwrite, string, ...), or not judged (any, an unknown name)
-
-
-def _dict_leaves(schema: dict[str, Any], named: dict[str, Any], path: str, seen: frozenset[str]) -> list[str]:
-    if "_type" in schema:
-        return accumulating_leaves(schema["_type"], named, path, seen)
-    return [
-        leaf
-        for key, value in schema.items()
-        if not str(key).startswith("_")
-        for leaf in accumulating_leaves(value, named, f"{path}.{key}" if path else str(key), seen)
-    ]
+    or ``any`` is not judged. `TypesTooComplexError` past ``MAX_TYPE_WORK`` or ``MAX_TYPE_DEPTH``."""
+    return _Leaves(named).of(schema, path, seen)
 
 
 class Finding(BaseModel):
@@ -127,8 +165,12 @@ def refused(findings: Iterable[Mapping[str, Any]]) -> dict[str, str]:
 
 def port_findings(interfaces: dict[str, Any], named: dict[str, Any], module_roots: list[str]) -> list[Finding]:
     """The generic interface checks, over the components of an interface manifest (``pbg-interfaces/1``) under
-    ``module_roots``: a step whose output ports accumulate fails ``step-outputs-replace``."""
+    ``module_roots``: a step whose output ports accumulate fails ``step-outputs-replace``. Judging the whole read-back
+    costs at most ``MAX_TYPE_WORK`` and goes at most ``MAX_TYPE_DEPTH`` deep; past either, the step being judged and
+    every step after it fail too, unjudged (closed, never open)."""
     findings: list[Finding] = []
+    leaves_of = _Leaves(named)  # one budget for the whole read-back
+    unjudged: str | None = None  # why judging stopped
     for component in interfaces.get("components", []):
         if not isinstance(component, dict):
             continue  # a malformed read-back judges nothing
@@ -137,18 +179,41 @@ def port_findings(interfaces: dict[str, Any], named: dict[str, Any], module_root
             continue
         if component.get("kind") != "step":
             continue  # a process's update is a change over its interval: adding is how it is applied
-        for port, schema in (component.get("outputs") or {}).items():
-            leaves = accumulating_leaves(schema, named, str(port))
-            if leaves:
-                findings.append(
-                    Finding(
-                        component=f"{module}.{component.get('name')}",
-                        check="step-outputs-replace",
-                        severity="fail",
-                        detail=f"a step's results must replace, but these accumulate when it fires again: "
-                        f"{'; '.join(leaves)}. Declare them overwrite[...]",
-                    )
+        name = f"{module}.{component.get('name')}"
+        if unjudged is None:
+            try:
+                judged = _accumulating_outputs(name, component, leaves_of)
+            except TypesTooComplexError as e:
+                unjudged = str(e)
+            else:
+                findings += judged
+                continue
+        findings.append(
+            Finding(
+                component=name,
+                check="step-outputs-replace",
+                severity="fail",
+                detail=f"a step's results must replace, and its outputs could not be judged: {unjudged}",
+            )
+        )
+    return findings
+
+
+def _accumulating_outputs(name: str, component: dict[str, Any], leaves_of: _Leaves) -> list[Finding]:
+    """A step's output ports that accumulate, one failure each; `TypesTooComplexError` once the budget is spent."""
+    findings: list[Finding] = []
+    for port, schema in (component.get("outputs") or {}).items():
+        leaves = leaves_of.of(schema, str(port))
+        if leaves:
+            findings.append(
+                Finding(
+                    component=name,
+                    check="step-outputs-replace",
+                    severity="fail",
+                    detail=f"a step's results must replace, but these accumulate when it fires again: "
+                    f"{'; '.join(leaves)}. Declare them overwrite[...]",
                 )
+            )
     return findings
 
 

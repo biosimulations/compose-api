@@ -63,10 +63,25 @@ def _parse_response(
 
         return response_404
 
+    if response.status_code == 409:
+        response_409 = ErrorDetail.from_dict(response.json())
+
+        return response_409
+
     if response.status_code == 422:
         response_422 = UnprocessableError.from_dict(response.json())
 
         return response_422
+
+    if response.status_code == 429:
+        response_429 = ErrorDetail.from_dict(response.json())
+
+        return response_429
+
+    if response.status_code == 502:
+        response_502 = ErrorDetail.from_dict(response.json())
+
+        return response_502
 
     if response.status_code == 503:
         response_503 = ErrorDetail.from_dict(response.json())
@@ -106,6 +121,22 @@ def sync_detailed(
     does not
     resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md,
     step 4).
+    `entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default
+    branch's, or a tag's,
+    for `updates: main|tags`; `{branch, commit}`, a full commit on that branch of the entry's own
+    repository (its head
+    or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you
+    and the other
+    environment administrators** until one makes it the default.
+
+    An environment administrator makes any version. A builder (`environment_builder_role`) may make a
+    **user version**
+    of a prebuilt environment that declares `user_builds`: an image that
+    environment's repository's CI built, as its signed build provenance and its revision label both
+    prove. It is
+    runnable, and visible, by its creator alone (and administrators) until an administrator makes it the
+    default
+    (docs/plan-environment-versions.md, "User versions").
 
     Args:
         name (str):
@@ -152,6 +183,22 @@ def sync(
     does not
     resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md,
     step 4).
+    `entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default
+    branch's, or a tag's,
+    for `updates: main|tags`; `{branch, commit}`, a full commit on that branch of the entry's own
+    repository (its head
+    or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you
+    and the other
+    environment administrators** until one makes it the default.
+
+    An environment administrator makes any version. A builder (`environment_builder_role`) may make a
+    **user version**
+    of a prebuilt environment that declares `user_builds`: an image that
+    environment's repository's CI built, as its signed build provenance and its revision label both
+    prove. It is
+    runnable, and visible, by its creator alone (and administrators) until an administrator makes it the
+    default
+    (docs/plan-environment-versions.md, "User versions").
 
     Args:
         name (str):
@@ -193,6 +240,22 @@ async def asyncio_detailed(
     does not
     resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md,
     step 4).
+    `entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default
+    branch's, or a tag's,
+    for `updates: main|tags`; `{branch, commit}`, a full commit on that branch of the entry's own
+    repository (its head
+    or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you
+    and the other
+    environment administrators** until one makes it the default.
+
+    An environment administrator makes any version. A builder (`environment_builder_role`) may make a
+    **user version**
+    of a prebuilt environment that declares `user_builds`: an image that
+    environment's repository's CI built, as its signed build provenance and its revision label both
+    prove. It is
+    runnable, and visible, by its creator alone (and administrators) until an administrator makes it the
+    default
+    (docs/plan-environment-versions.md, "User versions").
 
     Args:
         name (str):
@@ -237,6 +300,22 @@ async def asyncio(
     does not
     resolve is `failed`, with pixi's explanation in `failure` (docs/plan-environment-composition.md,
     step 4).
+    `entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default
+    branch's, or a tag's,
+    for `updates: main|tags`; `{branch, commit}`, a full commit on that branch of the entry's own
+    repository (its head
+    or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you
+    and the other
+    environment administrators** until one makes it the default.
+
+    An environment administrator makes any version. A builder (`environment_builder_role`) may make a
+    **user version**
+    of a prebuilt environment that declares `user_builds`: an image that
+    environment's repository's CI built, as its signed build provenance and its revision label both
+    prove. It is
+    runnable, and visible, by its creator alone (and administrators) until an administrator makes it the
+    default
+    (docs/plan-environment-versions.md, "User versions").
 
     Args:
         name (str):

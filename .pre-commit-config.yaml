@@ -11,7 +11,9 @@ repos:
       - id: pretty-format-json
         args: [--autofix, --no-sort-keys]
         # npm writes its own lockfile; reformatting it makes every `npm install` a diff.
-        exclude: ^webapp/package-lock\.json$
+        # The provenance fixtures are a registry's and GitHub's answers, byte for byte: an image
+        # manifest or config is named by the sha256 of its exact bytes, which the code checks.
+        exclude: ^(webapp/package-lock\.json|tests/fixtures/resources/provenance/.*)$
       # Fixtures copied verbatim from a running system must not be reformatted. The
       # simulator definition is identified by an md5 over its exact bytes, so appending
       # the newline this hook likes changes the hash and the file stops being a copy of

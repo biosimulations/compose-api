@@ -10,10 +10,10 @@ app's editor and checker (`/registry/environments`).
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from compose_api.registry.manifest import CurationLevel, Manifest, RegistryEntry, load_manifest
 
@@ -35,6 +35,21 @@ class DescribeSource(BaseModel):
         return f"https://raw.githubusercontent.com/{repo}/{self.ref}/{self.path}"
 
 
+class UserBuilds(BaseModel):
+    """Where a prebuilt environment's user versions come from (docs/plan-environment-versions.md, "User versions"):
+    images that this repository's CI built, by this workflow, pushed to this image repository. Declaring it is the
+    reviewed opt-in: anyone who may use the environment may then register such an image as a version only they can
+    run, once its signed build provenance says so (compose_api/environments/provenance.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    repository: str = Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", description="owner/name, on github.com")
+    workflow: str = Field(
+        default=".github/workflows/compose-image.yml", pattern=r"^\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$"
+    )
+    image: str = Field(pattern=r"^ghcr\.io/[a-z0-9_.-]+(/[a-z0-9_.-]+)+$", description="without a tag or digest")
+
+
 class EnvironmentSpec(BaseModel):
     name: str
     # a mash-up's spec is made from its entries (environments/lifecycle.py), never declared here
@@ -44,9 +59,17 @@ class EnvironmentSpec(BaseModel):
     # A prebuilt image's contents are its owner's, so it lists none.
     entries: list[str] = Field(default_factory=list)
     python_version: str | None = None
+    # a prebuilt environment whose repository's CI may build versions for its users (UserBuilds); none: admins only
+    user_builds: UserBuilds | None = None
     # the commit an entry installs at in this environment, when it is not the entry's own install commit: {entry id:
     # full commit of that entry's git source}. The entry is unchanged; only this environment's composition uses it.
     pins: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _user_builds_are_images(self) -> Self:
+        if self.user_builds is not None and self.kind != "prebuilt":
+            raise ValueError(f"{self.name}: only a prebuilt environment's versions are images a user's CI can build")
+        return self
 
 
 class Composition(BaseModel):

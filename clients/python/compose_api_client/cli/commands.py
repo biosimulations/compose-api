@@ -870,13 +870,88 @@ def environments_create(
     ] = None,
     image: Annotated[str | None, typer.Option(help="A prebuilt environment: its image, by digest.")] = None,
     note: Annotated[str | None, typer.Option(help="Why this version exists.")] = None,
+    entry: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--entry",
+            help="Move a flagged entry to another commit, id=<commit>, or id=main for its default branch's head"
+            " (`updates: main`); an entry flagged `branches` takes id=<branch>:<commit>, a full commit on that branch"
+            " of its own repository, and its version runs for administrators only until one makes it the default."
+            " Repeatable; docs/plan-entry-updates.md.",
+        ),
+    ] = None,
 ) -> None:
     """Make a new version (or answer the existing one with the same definition). Its image builds in the background
     (`environments versions` shows it ready); it does not become the default. Needs the environment administrator
     role."""
     settings = _settings(ctx)
     with make_session(settings) as s:
-        emit(settings.output, s.create_environment_version(name, resolved_at=resolved_at, image=image, note=note))
+        emit(
+            settings.output,
+            s.create_environment_version(
+                name, resolved_at=resolved_at, image=image, note=note, entries=_entry_moves(entry or [])
+            ),
+        )
+
+
+@environments_app.command("mash-up")
+@claims("environments mash-up", "create-mash-up-version", "check-mash-up-version")
+@handled
+def environments_mash_up(
+    ctx: typer.Context,
+    entry: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--entry",
+            help="An entry at another commit, as its `updates` flag allows: id=<branch>:<commit> for `branches`, a"
+            " full commit on that branch of its own repository (repeatable, at least one).",
+        ),
+    ] = None,
+    with_entry: Annotated[
+        list[str] | None,
+        typer.Option("--with", help="Another entry of the mash-up, at the manifest's commit (repeatable)."),
+    ] = None,
+    note: Annotated[str | None, typer.Option(help="Why this version exists.")] = None,
+    check: Annotated[
+        bool,
+        typer.Option(
+            "--check",
+            help="Only ask whether the version would be made (and where it would be built), making nothing: before the"
+            " commits are pushed.",
+        ),
+    ] = False,
+) -> None:
+    """Make a version of the mash-up of exactly these entries (the mash-up is made if it does not exist): a branch's
+    commit built from source, runnable by you and the other environment administrators until an administrator makes it
+    the default (`environments default`), whatever the entries' flags; it never becomes the default itself. Needs the
+    environment administrator role (built from unreviewed code, as root, in the privileged build pod), or, on a service
+    with a builder repository, the builder role: then any entry moves to a commit on a branch of its own repository, and
+    the version is built on GitHub's runners and is never the default. With --check, nothing is made."""
+    moves = _entry_moves(entry or [])
+    if not moves:
+        raise UsageError("give at least one --entry id=<branch>:<commit>")
+    settings = _settings(ctx)
+    with make_session(settings) as s:
+        if check:
+            emit(settings.output, s.check_mash_up_version(moves, with_entries=with_entry or [], note=note))
+        else:
+            emit(settings.output, s.create_mash_up_version(moves, with_entries=with_entry or [], note=note))
+
+
+def _entry_moves(given: list[str]) -> dict[str, str | dict[str, str]]:
+    """`--entry id=ref`, or `--entry id=branch:commit` (git allows no `:` in a branch's name), each once."""
+    moves: dict[str, str | dict[str, str]] = {}
+    for item in given:
+        entry_id, eq, ref = item.partition("=")
+        if not eq or not entry_id.strip() or not ref.strip():
+            raise UsageError(f"--entry {item!r}: give id=<commit>, id=main, or id=<branch>:<commit>")
+        if entry_id.strip() in moves:
+            raise UsageError(f"--entry names {entry_id.strip()!r} twice")
+        branch, colon, commit = (part.strip() for part in ref.strip().rpartition(":"))
+        if colon and not (branch and commit):
+            raise UsageError(f"--entry {item!r}: give id=<branch>:<commit>")
+        moves[entry_id.strip()] = {"branch": branch, "commit": commit} if colon else ref.strip()
+    return moves
 
 
 @environments_app.command("default")

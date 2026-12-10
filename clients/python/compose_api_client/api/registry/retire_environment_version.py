@@ -86,6 +86,10 @@ def sync_detailed(
 ) -> Response[EnvironmentVersion | ErrorDetail | HTTPValidationError]:
     """Retire a version: it refuses new runs, and its images are kept for the runs that used it
 
+     An environment administrator retires any version but the default; the creator of a user version
+    retires their
+    own, once it is no longer building (docs/plan-environment-versions.md, "User versions").
+
     Args:
         name (str):
         number (int):
@@ -118,6 +122,10 @@ def sync(
 ) -> EnvironmentVersion | ErrorDetail | HTTPValidationError | None:
     """Retire a version: it refuses new runs, and its images are kept for the runs that used it
 
+     An environment administrator retires any version but the default; the creator of a user version
+    retires their
+    own, once it is no longer building (docs/plan-environment-versions.md, "User versions").
+
     Args:
         name (str):
         number (int):
@@ -144,6 +152,10 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
 ) -> Response[EnvironmentVersion | ErrorDetail | HTTPValidationError]:
     """Retire a version: it refuses new runs, and its images are kept for the runs that used it
+
+     An environment administrator retires any version but the default; the creator of a user version
+    retires their
+    own, once it is no longer building (docs/plan-environment-versions.md, "User versions").
 
     Args:
         name (str):
@@ -174,6 +186,10 @@ async def asyncio(
     client: AuthenticatedClient | Client,
 ) -> EnvironmentVersion | ErrorDetail | HTTPValidationError | None:
     """Retire a version: it refuses new runs, and its images are kept for the runs that used it
+
+     An environment administrator retires any version but the default; the creator of a user version
+    retires their
+    own, once it is no longer building (docs/plan-environment-versions.md, "User versions").
 
     Args:
         name (str):

@@ -11,6 +11,7 @@ from .body_run_copasi import BodyRunCopasi
 from .body_run_sedml import BodyRunSedml
 from .body_run_simulation import BodyRunSimulation
 from .body_run_tellurium import BodyRunTellurium
+from .branch_commit import BranchCommit
 from .catalog_entry import CatalogEntry
 from .check_health_health_get_response_check_health_health_get import CheckHealthHealthGetResponseCheckHealthHealthGet
 from .comparison import Comparison
@@ -83,7 +84,12 @@ from .known_problem_clear import KnownProblemClear
 from .known_problem_edit import KnownProblemEdit
 from .known_problem_mark import KnownProblemMark
 from .list_simulations_status_type_0 import ListSimulationsStatusType0
+from .mash_up_version_check import MashUpVersionCheck
+from .mash_up_version_check_built_on import MashUpVersionCheckBuiltOn
 from .new_environment_version import NewEnvironmentVersion
+from .new_environment_version_entries import NewEnvironmentVersionEntries
+from .new_mash_up_version import NewMashUpVersion
+from .new_mash_up_version_entries import NewMashUpVersionEntries
 from .no_task_accepted import NoTaskAccepted
 from .package_change import PackageChange
 from .package_type import PackageType
@@ -166,6 +172,7 @@ __all__ = (
     "BodyRunSedml",
     "BodyRunSimulation",
     "BodyRunTellurium",
+    "BranchCommit",
     "CatalogEntry",
     "CheckHealthHealthGetResponseCheckHealthHealthGet",
     "Comparison",
@@ -234,7 +241,12 @@ __all__ = (
     "KnownProblemEdit",
     "KnownProblemMark",
     "ListSimulationsStatusType0",
+    "MashUpVersionCheck",
+    "MashUpVersionCheckBuiltOn",
     "NewEnvironmentVersion",
+    "NewEnvironmentVersionEntries",
+    "NewMashUpVersion",
+    "NewMashUpVersionEntries",
     "NoTaskAccepted",
     "PackageChange",
     "PackageType",

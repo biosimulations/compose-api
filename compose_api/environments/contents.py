@@ -9,9 +9,11 @@ A prebuilt version's image is pulled, not built, so it is read by a Job of its o
 and prints the same two files (``build_k8s.inspection_job``).
 """
 
+import asyncio
 import json
 import logging
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from compose_api.db.database_service import DatabaseService
@@ -78,23 +80,45 @@ def version_roots(version: EnvironmentVersion) -> list[str]:
     return sorted({root for e in provided for root in e.module_roots})
 
 
+@dataclass(frozen=True)
+class Readings:
+    """What a version's image read back, and the generic compliance checks' findings over it (none to judge without
+    its interfaces)."""
+
+    installed: str | None
+    interfaces: dict[str, Any] | None
+    findings: list[dict[str, Any]] | None
+
+
+def _findings(version: EnvironmentVersion, files: dict[str, str], interfaces: dict[str, Any]) -> list[dict[str, Any]]:
+    """The generic compliance checks over what the version's image provides (environments/compliance.py, step 5)."""
+    from compose_api.environments.compliance import accept, import_findings, port_findings
+
+    roots = version_roots(version)
+    findings = port_findings(interfaces, _types(version, files), roots) + import_findings(
+        interfaces, roots, version.environment
+    )
+    # a failure the version accepts stays on the record, marked, and refuses nothing (admission.standing_of)
+    return [f.model_dump() for f in accept(findings, recorded_acceptances(version))]
+
+
+def readings(version: EnvironmentVersion, files: dict[str, str]) -> Readings:
+    """What ``files`` (an inspection's, step 4b) say the version's image installed and provides, and the generic
+    compliance checks over them."""
+    installed, interfaces = _parse(version, files)
+    return Readings(installed, interfaces, None if interfaces is None else _findings(version, files, interfaces))
+
+
 async def _store(
     database_service: DatabaseService, version: EnvironmentVersion, files: dict[str, str]
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Store what was read back, and the generic compliance checks over it (environments/compliance.py, step 5)."""
-    from compose_api.environments.compliance import accept, import_findings, port_findings
-
     installed, interfaces = _parse(version, files)
     environments_db = database_service.get_environments_db()
     await environments_db.set_contents(version.database_id, installed, interfaces)
     if interfaces is not None:
-        roots = version_roots(version)
-        findings = port_findings(interfaces, _types(version, files), roots) + import_findings(
-            interfaces, roots, version.environment
-        )
-        # a failure the version accepts stays on the record, marked, and refuses nothing (admission.standing_of)
-        findings = accept(findings, recorded_acceptances(version))
-        await environments_db.set_findings(version.database_id, [f.model_dump() for f in findings])
+        findings = await asyncio.to_thread(_findings, version, files, interfaces)  # bounded, but CPU: off the loop
+        await environments_db.set_findings(version.database_id, findings)
     return installed, interfaces
 
 
