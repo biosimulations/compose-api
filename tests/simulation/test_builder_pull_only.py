@@ -177,7 +177,10 @@ async def test_a_builder_version_whose_image_cannot_be_pulled_fails_saying_why(
     await lifecycle.build_version(version, simulator)
     failed = await database_service.get_environments_db().get_version(version.database_id)
     assert failed is not None and failed.state == VersionState.FAILED
-    assert failed.failure == "its image could not be pulled, and a builder version's image is never built here"
+    assert failed.failure == (
+        "its image could not be pulled, and a builder version's image is never built here (a builder repository's "
+        "package must be public: an administrator makes it public once, after its first run)"
+    )
 
 
 class _Pulled:

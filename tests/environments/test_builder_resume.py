@@ -122,7 +122,10 @@ async def test_a_version_retired_when_its_image_comes_is_left_as_it_is(
         (
             True,
             handlers.PullOnlyError("the pull failed"),
-            "its image could not be pulled, and a builder version's image is never built here",
+            (
+                "its image could not be pulled, and a builder version's image is never built here (a builder "
+                "repository's package must be public: an administrator makes it public once, after its first run)"
+            ),
         ),
         (False, RuntimeError("the build failed"), None),
     ],

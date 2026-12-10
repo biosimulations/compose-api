@@ -65,7 +65,10 @@ async def build_version(version: EnvironmentVersion, simulator: SimulatorVersion
         return
     except handlers.PullOnlyError:
         logger.exception(f"The image of {version.label} (simulator {simulator.database_id}) could not be pulled")
-        why = "its image could not be pulled, and a builder version's image is never built here"
+        why = (
+            "its image could not be pulled, and a builder version's image is never built here (a builder repository's "
+            "package must be public: an administrator makes it public once, after its first run)"
+        )
         await environments_db.finish_build(version.database_id, VersionState.FAILED, why)
         return
     except Exception:

@@ -115,6 +115,24 @@ input: its size is capped and its files checked against their schemas before the
 builder's claims as text. `simulation/prebuilt.py`'s rule "Only images an administrator registered run" becomes "only images an
 administrator registered, or a builder version's verified report named".
 
+**Turning it on, and back off.**
+- The first run: an administrator who holds the builder role makes the first builder version once the release is
+  deployed. GitHub makes the run's new package private, so its pull fails, saying so. The administrator then makes the
+  package (`ghcr.io/<builder repository>`) public in its settings and asks for the version again; only then is the role
+  given to anyone else.
+- The role: give it to a few people until the caps of B8 exist. Each builder version's image is pulled onto HPC
+  storage and its compliance cases run there.
+- `BUILDER_ROLE_REPOSITORIES` stays empty until a private build's image can come back to the cluster (step 3's last
+  part): a role's run pushes to its private repository's package, which the cluster cannot pull, so each run would spend
+  its private minutes and then fail.
+- Off again: blank `ENVIRONMENT_BUILDER_ROLE` and the `BUILDER_*` settings and deploy, keeping the release. New
+  requests are refused and runs' reports are not taken; builds already started fail at their deadline; an environment
+  administrator retires the builder versions that are ready. Do not put the image back to the release before: its
+  startup migration does not know this one's (`1b7e4c9a2d58`), so it stops. An older image needs
+  `alembic downgrade 83ef5772d093` first, and only while no version is restricted or a builder's
+  (`restricted_to IS NULL AND NOT spec ? 'builder'` for every row): an older release shows a restricted version to
+  everyone and may take a builder's claimed lock as a build's.
+
 **Moving the builder repositories to another organization** (for example from vivarium-collective to biosimulations).
 compose-api knows each builder repository only by its settings (name, repository id, owner id), and ties none to an
 organization, so a move is a change of settings, with no code change:
