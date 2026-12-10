@@ -1,5 +1,6 @@
-"""Fetching a private build's image (compose_api/environments/builder_artifacts.py): the run's ``image`` artifact is
-kept only when it is exactly the size and hash the build reported, as a 0600 file, with no other file left behind."""
+"""The download inside the conversion Job (compose_api/environments/builder_artifacts.py): the reported artifact is
+checked against its run, its one member is a regular file named image.tar within the reported size, nothing larger is
+written, and the image is kept at 0600 only when its size and sha256 match the build's report."""
 
 import hashlib
 import io
@@ -15,23 +16,32 @@ from compose_api.environments.builder_artifacts import ArtifactError, delete_art
 
 REPO = "vivarium-collective/repo-v2ecoli-builder"
 RUN = 987
+ARTIFACT = 55
 TAR = b"docker archive bytes for the test"
 SHA = hashlib.sha256(TAR).hexdigest()
 
 
-def _zip(members: dict[str, bytes]) -> bytes:
+def _zip(members: dict[str, bytes], symlink: str | None = None) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         for name, data in members.items():
-            archive.writestr(name, data)
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | 0o644) << 16  # a regular file, as a real archiver writes it
+            archive.writestr(info, data)
+        if symlink is not None:
+            info = zipfile.ZipInfo(symlink)
+            info.create_system = 3
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            archive.writestr(info, b"image.tar")
     return buffer.getvalue()
 
 
-def _transport(artifacts: list[dict[str, object]], zipped: bytes, seen: list[httpx.Request]) -> httpx.MockTransport:
+def _transport(meta: dict[str, object], zipped: bytes, seen: list[httpx.Request]) -> httpx.MockTransport:
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        if request.url.path == f"/repos/{REPO}/actions/runs/{RUN}/artifacts":
-            return httpx.Response(200, json={"artifacts": artifacts})
+        if request.url.path == f"/repos/{REPO}/actions/artifacts/{ARTIFACT}":
+            return httpx.Response(200, json=meta)
         if request.url.path.endswith("/zip"):
             return httpx.Response(200, content=zipped)
         return httpx.Response(404)
@@ -39,9 +49,9 @@ def _transport(artifacts: list[dict[str, object]], zipped: bytes, seen: list[htt
     return httpx.MockTransport(handler)
 
 
-def _artifact(zipped: bytes, **overrides: object) -> dict[str, object]:
+def _meta(zipped: bytes, **overrides: object) -> dict[str, object]:
     base: dict[str, object] = {
-        "id": 55,
+        "id": ARTIFACT,
         "name": "image",
         "expired": False,
         "size_in_bytes": len(zipped),
@@ -50,78 +60,43 @@ def _artifact(zipped: bytes, **overrides: object) -> dict[str, object]:
     return {**base, **overrides}
 
 
+async def _fetch(
+    tmp_path: Path, zipped: bytes, meta: dict[str, object], nbytes: int = len(TAR), sha: str = SHA
+) -> None:
+    await fetch_image(
+        REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", sha, nbytes,
+        transport=_transport(meta, zipped, []),
+    )  # fmt: skip
+
+
 @pytest.mark.asyncio
 async def test_the_image_is_kept_at_0600_when_size_and_sha256_match(tmp_path: Path) -> None:
     zipped = _zip({"image.tar": TAR})
     seen: list[httpx.Request] = []
     dest = tmp_path / "image.tar"
-    await fetch_image(REPO, RUN, "tok", dest, SHA, len(TAR), transport=_transport([_artifact(zipped)], zipped, seen))
+    await fetch_image(
+        REPO, RUN, ARTIFACT, "tok", dest, SHA, len(TAR), transport=_transport(_meta(zipped), zipped, seen)
+    )
     assert dest.read_bytes() == TAR
     assert stat.S_IMODE(dest.stat().st_mode) == 0o600
     assert sorted(p.name for p in tmp_path.iterdir()) == ["image.tar"]
     assert all(r.headers["Authorization"] == "Bearer tok" for r in seen)
-    assert seen[0].url.params.get("name") == "image"
+    assert seen[0].url.path == f"/repos/{REPO}/actions/artifacts/{ARTIFACT}"  # looked up by its id, not by name
 
 
 @pytest.mark.asyncio
 async def test_a_sha256_that_does_not_match_the_report_keeps_nothing(tmp_path: Path) -> None:
     zipped = _zip({"image.tar": TAR})
-    dest = tmp_path / "image.tar"
     with pytest.raises(ArtifactError, match="does not match the build report"):
-        await fetch_image(
-            REPO, RUN, "tok", dest, "0" * 64, len(TAR), transport=_transport([_artifact(zipped)], zipped, [])
-        )
+        await _fetch(tmp_path, zipped, _meta(zipped), sha="0" * 64)
     assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.asyncio
 async def test_a_size_that_does_not_match_the_report_keeps_nothing(tmp_path: Path) -> None:
     zipped = _zip({"image.tar": TAR})
-    dest = tmp_path / "image.tar"
     with pytest.raises(ArtifactError, match="does not match the build report"):
-        await fetch_image(
-            REPO, RUN, "tok", dest, SHA, len(TAR) + 1, transport=_transport([_artifact(zipped)], zipped, [])
-        )
-    assert list(tmp_path.iterdir()) == []
-
-
-@pytest.mark.asyncio
-async def test_an_expired_artifact_is_refused_before_any_download(tmp_path: Path) -> None:
-    zipped = _zip({"image.tar": TAR})
-    seen: list[httpx.Request] = []
-    with pytest.raises(ArtifactError, match="expired"):
-        await fetch_image(
-            REPO, RUN, "tok", tmp_path / "image.tar", SHA, len(TAR),
-            transport=_transport([_artifact(zipped, expired=True)], zipped, seen),
-        )  # fmt: skip
-    assert not any(r.url.path.endswith("/zip") for r in seen)
-
-
-@pytest.mark.asyncio
-async def test_a_run_without_exactly_one_image_artifact_is_refused(tmp_path: Path) -> None:
-    zipped = _zip({"image.tar": TAR})
-    with pytest.raises(ArtifactError, match="expected one"):
-        await fetch_image(REPO, RUN, "tok", tmp_path / "image.tar", SHA, len(TAR), transport=_transport([], zipped, []))
-
-
-@pytest.mark.asyncio
-async def test_an_archive_holding_anything_but_the_image_is_refused(tmp_path: Path) -> None:
-    zipped = _zip({"image.tar": TAR, "extra.txt": b"x"})
-    with pytest.raises(ArtifactError, match=re.escape("must hold only image.tar")):
-        await fetch_image(
-            REPO, RUN, "tok", tmp_path / "image.tar", SHA, len(TAR),
-            transport=_transport([_artifact(zipped)], zipped, []),
-        )  # fmt: skip
-
-
-@pytest.mark.asyncio
-async def test_a_zip_path_traversal_member_is_refused(tmp_path: Path) -> None:
-    zipped = _zip({"../image.tar": TAR})
-    with pytest.raises(ArtifactError, match=re.escape("must hold only image.tar")):
-        await fetch_image(
-            REPO, RUN, "tok", tmp_path / "image.tar", SHA, len(TAR),
-            transport=_transport([_artifact(zipped)], zipped, []),
-        )  # fmt: skip
+        await _fetch(tmp_path, zipped, _meta(zipped), nbytes=len(TAR) + 1)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -129,22 +104,67 @@ async def test_a_zip_path_traversal_member_is_refused(tmp_path: Path) -> None:
 async def test_an_artifact_of_another_run_is_refused_before_any_download(tmp_path: Path) -> None:
     zipped = _zip({"image.tar": TAR})
     seen: list[httpx.Request] = []
-    other = _artifact(zipped, workflow_run={"id": RUN + 1})
     with pytest.raises(ArtifactError, match="is not run"):
         await fetch_image(
-            REPO, RUN, "tok", tmp_path / "image.tar", SHA, len(TAR), transport=_transport([other], zipped, seen)
-        )
+            REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", SHA, len(TAR),
+            transport=_transport(_meta(zipped, workflow_run={"id": RUN + 1}), zipped, seen),
+        )  # fmt: skip
     assert not any(r.url.path.endswith("/zip") for r in seen)
 
 
 @pytest.mark.asyncio
-async def test_an_image_larger_than_the_declared_size_is_stopped_while_streaming(tmp_path: Path) -> None:
+async def test_an_artifact_not_named_image_is_refused(tmp_path: Path) -> None:
     zipped = _zip({"image.tar": TAR})
-    dest = tmp_path / "image.tar"
-    with pytest.raises(ArtifactError, match="larger than"):
+    with pytest.raises(ArtifactError, match="is not named 'image'"):
+        await _fetch(tmp_path, zipped, _meta(zipped, name="logs"))
+
+
+@pytest.mark.asyncio
+async def test_an_expired_artifact_is_refused_before_any_download(tmp_path: Path) -> None:
+    zipped = _zip({"image.tar": TAR})
+    seen: list[httpx.Request] = []
+    with pytest.raises(ArtifactError, match="has expired"):
         await fetch_image(
-            REPO, RUN, "tok", dest, SHA, len(TAR) - 5, transport=_transport([_artifact(zipped)], zipped, [])
-        )
+            REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", SHA, len(TAR),
+            transport=_transport(_meta(zipped, expired=True), zipped, seen),
+        )  # fmt: skip
+    assert not any(r.url.path.endswith("/zip") for r in seen)
+
+
+@pytest.mark.asyncio
+async def test_an_archive_holding_anything_but_the_image_is_refused(tmp_path: Path) -> None:
+    zipped = _zip({"image.tar": TAR, "extra.txt": b"x"})
+    with pytest.raises(ArtifactError, match="exactly one file"):
+        await _fetch(tmp_path, zipped, _meta(zipped))
+
+
+@pytest.mark.asyncio
+async def test_a_member_with_another_name_is_refused(tmp_path: Path) -> None:
+    zipped = _zip({"other.tar": TAR})
+    with pytest.raises(ArtifactError, match=re.escape("only image.tar")):
+        await _fetch(tmp_path, zipped, _meta(zipped))
+
+
+@pytest.mark.asyncio
+async def test_a_path_traversal_member_is_refused(tmp_path: Path) -> None:
+    zipped = _zip({"../image.tar": TAR})
+    with pytest.raises(ArtifactError, match=re.escape("only image.tar")):
+        await _fetch(tmp_path, zipped, _meta(zipped))
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_symlink_named_image_tar_is_refused(tmp_path: Path) -> None:
+    zipped = _zip({}, symlink="image.tar")
+    with pytest.raises(ArtifactError, match="symbolic link"):
+        await _fetch(tmp_path, zipped, _meta(zipped))
+
+
+@pytest.mark.asyncio
+async def test_a_member_declaring_more_than_the_reported_size_is_refused_before_extracting(tmp_path: Path) -> None:
+    zipped = _zip({"image.tar": TAR})
+    with pytest.raises(ArtifactError, match="more than the"):
+        await _fetch(tmp_path, zipped, _meta(zipped), nbytes=len(TAR) - 5)
     assert list(tmp_path.iterdir()) == []
 
 
@@ -156,5 +176,5 @@ async def test_delete_artifact_asks_github_to_delete_that_artifact() -> None:
         seen.append(request)
         return httpx.Response(204)
 
-    await delete_artifact(REPO, 55, "tok", transport=httpx.MockTransport(handler))
-    assert [(r.method, r.url.path) for r in seen] == [("DELETE", f"/repos/{REPO}/actions/artifacts/55")]
+    await delete_artifact(REPO, ARTIFACT, "tok", transport=httpx.MockTransport(handler))
+    assert [(r.method, r.url.path) for r in seen] == [("DELETE", f"/repos/{REPO}/actions/artifacts/{ARTIFACT}")]
