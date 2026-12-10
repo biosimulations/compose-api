@@ -645,7 +645,7 @@ wheels = [
 
 [[package]]
 name = "compose-api"
-version = "0.7.128"
+version = "0.7.129"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
@@ -768,7 +768,7 @@ docs = [
 
 [[package]]
 name = "compose-api-client"
-version = "0.7.128"
+version = "0.7.129"
 source = { editable = "clients/python" }
 dependencies = [
     { name = "attrs" },

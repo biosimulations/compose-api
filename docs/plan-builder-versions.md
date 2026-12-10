@@ -1,13 +1,16 @@
 # Builder versions: a vetted user's own commit, built on GitHub's runners, run on HPC
 
-**Status (2026-12-07): steps 0 to 2 implemented, in review together in #622** (which includes #611, #612 and this
-document's #614); not deployed, and not proven against a real builder repository yet (open question 1). Asked for by
+**Status (2026-12-10): steps 0 to 4 implemented in #622** (which includes #611, #612 and this document's #614; step 3
+without the private image's return); the production config names the builder repository for public entries, deployed
+with the release that ships #622; not yet proven by a real builder run (open question 1). Asked for by
 Alex on 2026-12-03 so that vivarium-workbench's "Commit and build" then "Run remotely" works for every workspace this
 service lists, not only the ones that ship their own image. It amends [strategy.md](strategy.md) decision 3 and
 [goals.md](goals.md) G6. Deploying is a release, as usual. Nothing is on until a deployment names the builder role and
-its builder repository: the production config lists the settings a deployment sets, empty, and says how to turn them on
-(`kustomize/config/compose-api-rke/api.env`), and the API mounts the builder App's key from an optional `builder-app`
-Secret (`kustomize/scripts/sealed_secret_github_app.sh --name builder-app` seals it).
+its builder repository. The production config (`kustomize/config/compose-api-rke/api.env`) names them for public
+entries: the role `builder`, vivarium-collective/compose-builder and the builder App compose-api-builder, whose key the
+API mounts from the `builder-app` Secret (`kustomize/scripts/sealed_secret_github_app.sh --name builder-app` seals it,
+into the overlay). It names no access role's repository yet (`BUILDER_ROLE_REPOSITORIES`), so private entries are
+refused until their image can come back to the cluster. The local overlay turns builder versions off.
 
 | Step | What | State |
 |---|---|---|
