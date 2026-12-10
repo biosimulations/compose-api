@@ -42,7 +42,9 @@ _CLAIMS = (
     "event_name",
     "run_id",
     "run_attempt",
+    "runner_environment",
 )
+GITHUB_HOSTED = "github-hosted"
 
 
 def private_minutes_since(now: datetime.datetime) -> datetime.datetime:
@@ -149,6 +151,11 @@ class BuilderTokenVerifier:
             raise AuthenticationError("unapproved_workflow")
         if claims["event_name"] != DISPATCH:
             raise AuthenticationError("not_dispatched")
+        # A self-hosted runner can be a machine that outlives the job: the untrusted build job and a trusted job on
+        # the same one would let the builder's code read the trusted job's tokens. GitHub's own runners are each
+        # job's alone.
+        if claims["runner_environment"] != GITHUB_HOSTED:
+            raise AuthenticationError("self_hosted_runner")
         # A job of a reusable workflow the approved one calls carries the caller's claims, the ones checked above;
         # only job_workflow_ref and job_workflow_sha name the workflow its steps come from (docs.github.com,
         # oidc-with-reusable-workflows). Whatever GitHub gives an ordinary job, absent or the same, it is this one.

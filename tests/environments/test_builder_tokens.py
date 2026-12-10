@@ -105,6 +105,12 @@ async def test_a_trusted_jobs_token_names_its_run(
         ({"workflow_sha": OTHER_COMMIT}, "fetch", "unapproved_workflow"),  # main moved past what was approved
         ({"event_name": "push"}, "fetch", "not_dispatched"),
         ({"event_name": "workflow_run"}, "fetch", "not_dispatched"),
+        ({"runner_environment": "self-hosted"}, "fetch", "self_hosted_runner"),  # a machine that may outlive the job
+        (
+            {"runner_environment": "self-hosted", "aud": REPOSITORY.audience_of("report")},
+            "report",
+            "self_hosted_runner",
+        ),
         (  # a job of a reusable workflow the approved one calls: the caller's claims, another workflow's steps
             {"job_workflow_ref": "biosimulations/compose-builder/.github/workflows/steps.yml@refs/heads/main"},
             "fetch",
@@ -157,6 +163,7 @@ async def test_any_other_token_is_refused(
         "event_name",
         "run_id",
         "run_attempt",
+        "runner_environment",
     ],
 )
 async def test_a_token_without_a_claim_the_word_rests_on_is_refused(
