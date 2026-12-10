@@ -535,7 +535,8 @@ ARTIFACT_CREDENTIALS_DIR = (
     "/run/artifact-token"  # the Job's installation token, a Secret mounted for the fetch step alone
 )
 ARTIFACT_CREDENTIALS_VOLUME = "artifact-credentials"
-#: scratch holds the zip, the archive, apptainer's cache and the SIF: this many times the size cap, as a hard limit
+#: scratch holds the zip, the archive, apptainer's temporary and cache files and the SIF: this many times the size cap;
+#: kubelet evicts a pod past it (an emptyDir size limit is not a quota)
 SCRATCH_CAP_FACTOR = 4
 
 
@@ -579,7 +580,8 @@ def artifact_job(
     3. ``copy`` (container): the only one mounting the shared store; it copies the SIF to ``final`` through a partial
        file and a rename.
 
-    Scratch is an emptyDir with a hard size limit of ``SCRATCH_CAP_FACTOR`` times ``max_bytes``. Nothing runs as root
+    Scratch is an emptyDir with a size limit of ``SCRATCH_CAP_FACTOR`` times ``max_bytes``, enforced by eviction, and
+    it holds apptainer's temporary and cache files too. Nothing runs as root
     or without a uid: a site with no service uid is refused (fail closed), because apptainer then runs as the image's
     default user."""
     from kubernetes import client as k8s

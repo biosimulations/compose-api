@@ -159,8 +159,10 @@ async def test_a_version_with_an_artifact_record_is_converted_and_never_pulled(m
         converted.append((version_id, record["image_sha256"]))
         return SimpleNamespace(database_id=11)
 
-    async def release(*_args: Any, **_kwargs: Any) -> None:
-        return None
+    released: list[tuple[Any, ...]] = []
+
+    async def release(*args: Any, **_kwargs: Any) -> None:
+        released.append(args)
 
     monkeypatch.setattr(conversion, "convert", convert)
     monkeypatch.setattr(conversion, "release", release)
@@ -169,6 +171,7 @@ async def test_a_version_with_an_artifact_record_is_converted_and_never_pulled(m
         await _dispatch(_version(artifact_definition(SHA)), _Environments(RECORD), slurm)
     assert converted == [(3, SHA)]
     assert slurm.downloads == []
+    assert [args[:3] for args in released] == [(RECORD["repository"], 55, 3)], "released once its SIF is recorded"
 
 
 @pytest.mark.asyncio
@@ -396,6 +399,7 @@ def test_a_role_build_without_its_artifact_settings_fails_at_startup() -> None:
     with pytest.raises(ValidationError, match="BUILD_K8S_FETCH_IMAGE"):
         Settings(
             **{k: v for k, v in WHOLE.items() if not k.startswith("build_k8s")},
+            build_backend="k8s",
             builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)],
         )
 
@@ -418,3 +422,28 @@ async def test_a_missing_accounts_configmap_fails_the_version_before_any_token_o
     monkeypatch.setattr(conversion, "mint", no_token)
     with override_settings(**SETTINGS), pytest.raises(conversion.ImageUnavailable, match="passwd ConfigMap"):
         await _convert(RECORD)
+
+
+def test_role_builds_need_the_k8s_backend_at_startup() -> None:
+    """Falsified if a role's builds could be converted under the SLURM backend, which has no conversion Job."""
+    with pytest.raises(ValidationError, match="BUILD_BACKEND=k8s"):
+        Settings(**WHOLE, build_backend="slurm", builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)])
+
+
+@pytest.mark.asyncio
+async def test_a_failed_mark_after_the_delete_keeps_the_run_and_logs_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Falsified if a database error marking the artifact consumed failed the run whose image is already recorded: the
+    error is logged, the run goes on, and the version stays unmarked."""
+    order: list[str] = []
+    _order_of(monkeypatch, order)
+
+    class Environments(_Environments):
+        async def consume_artifact(self, version_id: int) -> None:
+            raise RuntimeError("database went away")
+
+    with override_settings(**SETTINGS):
+        await conversion.release(RECORD["repository"], 55, 3, cast(Any, Environments(RECORD)))
+    assert order == ["mint-actions", "delete-actions", "revoke-actions"]
+    assert "could not be marked consumed" in caplog.text

@@ -15,7 +15,13 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from compose_api.config import get_settings
-from compose_api.environments.builder_artifacts import EXPIRED_REASON, ArtifactError, artifact_metadata, delete_artifact
+from compose_api.environments.builder_artifacts import (
+    EXPIRED_REASON,
+    ArtifactError,
+    artifact_metadata,
+    delete_artifact,
+    describe,
+)
 from compose_api.environments.github_app import GitHubApp, GitHubAppError
 from compose_api.environments.source_credentials import revoke
 from compose_api.simulation import builds
@@ -128,14 +134,17 @@ async def _awaited(run: HpcRun, hpc_db: HPCDatabaseService) -> HpcRun:
 
 
 async def _fetch_reason(name: str) -> str | None:
-    """The fetch step's own line for its failure (expired, size, sha256, ...), read from its container's log."""
-    try:
-        text = await asyncio.to_thread(k8s_builds().container_log, name, "fetch")
-    except Exception:  # the Job's failure is reported either way
-        logger.exception("The fetch step's log of %s could not be read", name)
-        return None
-    lines = [line.removeprefix(FETCH_PREFIX) for line in text.splitlines() if line.startswith(FETCH_PREFIX)]
-    return f"the run's image artifact could not be taken: {lines[-1][:300]}" if lines else None
+    """The line a failed step wrote for its failure (the fetch's: expired, size, sha256; the copy's: no SIF made), read
+    from its container's log. The last one found wins: the copy runs after the fetch, so its line is the later one."""
+    found: list[str] = []
+    for container in ("fetch", "copy"):
+        try:
+            text = await asyncio.to_thread(k8s_builds().container_log, name, container)
+        except Exception:  # the Job's failure is reported either way
+            logger.exception("The %s step's log of %s could not be read", container, name)
+            continue
+        found += [line.removeprefix(FETCH_PREFIX) for line in text.splitlines() if line.startswith(FETCH_PREFIX)]
+    return f"the run's image artifact could not be taken: {found[-1][:300]}" if found else None
 
 
 async def release(
@@ -156,8 +165,12 @@ async def release(
     try:
         await delete_artifact(repository, artifact_id, write_token, transport=transport)
     except (httpx.HTTPError, ArtifactError) as e:
-        logger.warning("Artifact %s of version %s left to its retention: %s", artifact_id, version_id, e)
+        logger.warning("Artifact %s of version %s left to its retention: %s", artifact_id, version_id, describe(e))
         return
     finally:
         await revoke(write_token)
-    await environments_db.consume_artifact(version_id)
+    try:
+        await environments_db.consume_artifact(version_id)
+    except Exception:  # the image is recorded, so the run goes on. The artifact is already gone and the version
+        # unmarked: a later conversion of it would fail as gone, a visible reason, not a silent one
+        logger.exception("Artifact %s of version %s could not be marked consumed", artifact_id, version_id)

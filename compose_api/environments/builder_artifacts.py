@@ -178,6 +178,19 @@ async def delete_artifact(
         answer.raise_for_status()
 
 
+def describe(error: Exception) -> str:
+    """A failure as a line that is safe to keep: a GitHub or blob response names its status and its URL without the
+    query (the blob URL's query is a signature, and httpx's own message would carry it); any other transport error
+    names only its type."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return (
+            f"{error.response.status_code} {error.response.reason_phrase} for {error.request.url.copy_with(query=None)}"
+        )
+    if isinstance(error, httpx.HTTPError):
+        return f"{type(error).__name__} while downloading the artifact"
+    return str(error)
+
+
 def main() -> int:
     """The Job's entry point. Reads its settings from the environment and its token from the file ``TOKEN_FILE``:
     REPOSITORY, RUN_ID, ARTIFACT_ID, DEST, SHA256, IMAGE_BYTES, MAX_BYTES, TOKEN_FILE. Prints one line on success;
@@ -198,7 +211,7 @@ def main() -> int:
             )
         )
     except (ArtifactError, httpx.HTTPError, KeyError, ValueError, OSError) as e:
-        print(f"builder artifact: {e}", file=sys.stderr)
+        print(f"builder artifact: {describe(e)}", file=sys.stderr)
         return 1
     print(f"builder artifact: kept {env['DEST']}")
     return 0

@@ -12,7 +12,14 @@ from pathlib import Path
 import httpx
 import pytest
 
-from compose_api.environments.builder_artifacts import ArtifactError, _copy, delete_artifact, fetch_image
+from compose_api.environments.builder_artifacts import (
+    ZIP_OVERHEAD_BYTES,
+    ArtifactError,
+    _copy,
+    delete_artifact,
+    describe,
+    fetch_image,
+)
 
 REPO = "vivarium-collective/repo-v2ecoli-builder"
 RUN = 987
@@ -217,3 +224,76 @@ def test_a_member_that_decompresses_past_its_size_is_stopped_at_the_size(tmp_pat
     with pytest.raises(ArtifactError, match="larger than"):
         _copy(_io.BytesIO(b"x" * 100), out, 10, lambda chunk: None)
     assert len(out.getvalue()) <= 10  # nothing past the declared size was written
+
+
+@pytest.mark.asyncio
+async def test_a_refused_redirect_target_keeps_its_signature_out_of_the_line_and_the_reason(tmp_path: Path) -> None:
+    """Falsified if the signed blob URL's query (its signature) reached the fetch step's line: that line becomes the
+    version's reason and shows in the build log."""
+    zipped = _zip({"image.tar": TAR})
+    signed = "https://blob.example.net/a.zip?sv=2023&sig=SECRETSIG&se=x"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/repos/{REPO}/actions/artifacts/{ARTIFACT}":
+            return httpx.Response(200, json=_meta(zipped))
+        if request.url.host == "blob.example.net":
+            return httpx.Response(403, request=request)
+        return httpx.Response(302, headers={"Location": signed}, request=request)
+
+    with pytest.raises(httpx.HTTPStatusError) as failure:
+        await fetch_image(
+            REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", SHA, len(TAR), MAX,
+            transport=httpx.MockTransport(handler),
+        )  # fmt: skip
+    line = describe(failure.value)
+    assert "SECRETSIG" not in line and "sig=" not in line
+    assert "403" in line and "blob.example.net/a.zip" in line
+
+
+def test_any_other_transport_error_names_only_its_type() -> None:
+    """Falsified if a transport error's message (which can carry a URL with its query) reached the line."""
+    error = httpx.ConnectError("connect failed for https://blob.example.net/a.zip?sig=SECRETSIG")
+    assert describe(error) == "ConnectError while downloading the artifact"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("extra", "accepted"), [(ZIP_OVERHEAD_BYTES // 2, True), (2 * ZIP_OVERHEAD_BYTES, False)])
+async def test_the_zip_may_exceed_the_cap_by_its_overhead_and_no_more(
+    tmp_path: Path, extra: int, accepted: bool
+) -> None:
+    """Falsified if the zip allowance were zero (a zip half a MiB over the cap, around an image within it, is
+    refused) or unbounded (two MiB over is accepted). The image itself is held to the cap."""
+    zipped = _zip({"image.tar": TAR})
+    cap = len(TAR)
+    dest = tmp_path / "image.tar"
+    # the zip's bytes really are that big: leading bytes are read as the archive's own offset (zipfile allows them)
+    padded = b"\0" * extra + zipped if accepted else zipped
+    meta = _meta(padded, size_in_bytes=len(padded))
+    if accepted:
+        await fetch_image(REPO, RUN, ARTIFACT, "tok", dest, SHA, len(TAR), cap, transport=_transport(meta, padded, []))
+        assert dest.read_bytes() == TAR
+    else:
+        with pytest.raises(ArtifactError, match="cap"):
+            await fetch_image(
+                REPO,
+                RUN,
+                ARTIFACT,
+                "tok",
+                dest,
+                SHA,
+                len(TAR),
+                cap,
+                transport=_transport(_meta(zipped, size_in_bytes=cap + extra), zipped, []),
+            )
+        assert not dest.exists()
+
+
+@pytest.mark.asyncio
+async def test_an_image_over_the_cap_is_refused_even_when_its_zip_is_within_the_overhead(tmp_path: Path) -> None:
+    """Falsified if the overhead allowance applied to the image itself (the cap is on image.tar)."""
+    zipped = _zip({"image.tar": TAR})
+    with pytest.raises(ArtifactError, match="cap"):
+        await fetch_image(
+            REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", SHA, len(TAR), len(TAR) - 1,
+            transport=_transport(_meta(zipped), zipped, []),
+        )  # fmt: skip

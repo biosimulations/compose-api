@@ -4,11 +4,11 @@ service uid is refused (fail closed)."""
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
-from compose_api.simulation.build_k8s import SCRATCH_CAP_FACTOR, SCRATCH_DIR, BuildSite, artifact_job
+from compose_api.simulation.build_k8s import SCRATCH_CAP_FACTOR, SCRATCH_DIR, BuildSite, K8sBuilds, artifact_job
 
 SITE = BuildSite(
     namespace="ns", image="ghcr.io/apptainer/apptainer:1.3.6", pvc_claim="home", pvc_mount_path="/projects/CRBM",
@@ -149,3 +149,30 @@ def test_the_copy_refuses_a_symlink_and_writes_a_partial_file_per_pod() -> None:
 def test_the_partial_file_name_is_unique_to_the_pod_in_the_copy_command() -> None:
     script = _steps(_job())["copy"].command[2]
     assert "/projects/CRBM/images/abc.sif.part-" in script
+
+
+def test_the_logs_read_every_step_of_an_artifact_job_in_the_order_they_run() -> None:
+    """Falsified if the log route read only a build's clone, build and copy: an artifact Job's fetch line, its reason
+    for a failure, would be lost."""
+    from types import SimpleNamespace as NS
+
+    read: list[str] = []
+
+    class Core:
+        def list_namespaced_pod(self, **_kwargs: Any) -> Any:
+            pod = NS(
+                metadata=NS(name="p1"),
+                spec=NS(init_containers=[NS(name="fetch"), NS(name="convert")], containers=[NS(name="copy")]),
+            )
+            return NS(items=[pod])
+
+        def read_namespaced_pod_log(self, *, name: str, namespace: str, container: str, tail_lines: int) -> str:
+            read.append(container)
+            return f"log of {container}"
+
+    builds = K8sBuilds.__new__(K8sBuilds)
+    builds.core = cast(Any, Core())
+    builds.namespace = "ns"
+    text = builds.logs("job")
+    assert read == ["fetch", "convert", "copy"]
+    assert "== p1 / fetch ==\nlog of fetch" in text
