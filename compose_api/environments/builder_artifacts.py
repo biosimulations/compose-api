@@ -22,7 +22,7 @@ import sys
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 import httpx
 
@@ -33,6 +33,10 @@ IMAGE_ARTIFACT = "image"
 IMAGE_MEMBER = "image.tar"
 _CHUNK = 1024 * 1024
 _ZIP_UNIX = 3  # the zip's create_system for a Unix archiver: its external attributes carry the file type
+
+
+#: the plain reason a build records when its run's artifact is gone: the artifact keeps only a day
+EXPIRED_REASON = "the run's image artifact expired before it was taken; ask for the version again"
 
 
 class ArtifactError(Exception):
@@ -73,7 +77,7 @@ async def fetch_image(
         if (artifact.get("workflow_run") or {}).get("id") != run_id:
             raise ArtifactError(f"artifact {artifact_id} is not run {run_id}'s")
         if artifact.get("expired"):
-            raise ArtifactError(f"artifact {artifact_id} has expired")
+            raise ArtifactError(EXPIRED_REASON)
         zip_size = int(artifact.get("size_in_bytes", -1))
         if zip_size < 0 or zip_size > max_bytes or expected_bytes > max_bytes:
             raise ArtifactError(f"the image is larger than the {max_bytes}-byte cap")
@@ -147,6 +151,18 @@ def _extract_checked(zip_path: Path, dest: Path, sha256: str, size: int, zip_siz
         partial.unlink(missing_ok=True)
         raise ArtifactError(f"the image does not match the build report: {written} bytes, sha256 {digest.hexdigest()}")
     os.replace(partial, dest)
+
+
+async def artifact_metadata(
+    repository: str, artifact_id: int, token: str, transport: httpx.AsyncBaseTransport | None = None
+) -> dict[str, Any]:
+    """The artifact's metadata (GitHub's record: name, size, expiry, the run that made it). Raises for a missing one."""
+    async with httpx.AsyncClient(
+        base_url=GITHUB_API, headers=_headers(token), timeout=60, transport=transport
+    ) as client:
+        answer = await client.get(f"/repos/{repository}/actions/artifacts/{artifact_id}")
+        answer.raise_for_status()
+        return dict(answer.json())
 
 
 async def delete_artifact(

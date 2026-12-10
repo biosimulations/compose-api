@@ -47,6 +47,16 @@ def test_the_shared_definition_names_no_prebuilt_image() -> None:
     assert prebuilt_image_of(shared) is None
 
 
+class _NoArtifacts:
+    """The environments database of a pull with no builder record holding an artifact (asked first, before any pull)."""
+
+    async def builder_artifact_of(self, _container_def_hash: str) -> None:
+        return None
+
+    async def held_by_builder_version(self, _container_def_hash: str) -> bool:
+        return False
+
+
 @pytest.mark.asyncio
 async def test_only_a_declared_prebuilt_environment_with_a_default_is_offered(
     database_service: DatabaseServiceSQL,
@@ -121,7 +131,7 @@ async def test_a_prebuilt_simulator_is_pulled_from_its_own_image() -> None:
         job_monitor=cast(Any, None),
         random_string="abc1234",
         simulator_db=cast(Any, _NoImages()),
-        environments_db=cast(Any, None),  # asked only after a failed pull
+        environments_db=cast(Any, _NoArtifacts()),
     )
     assert [p.source_url for p in service.pulled] == [f"docker://{IMAGE}"]
 
@@ -139,7 +149,7 @@ async def test_the_shared_simulator_is_still_pulled_by_hash() -> None:
             job_monitor=cast(Any, None),
             random_string="abc1234",
             simulator_db=cast(Any, _NoImages()),
-            environments_db=cast(Any, None),  # asked only after a failed pull
+            environments_db=cast(Any, _NoArtifacts()),
         )
     assert [p.source_url for p in service.pulled] == [
         f"docker://ghcr.io/example/registry_env:{version.container_def_hash}"

@@ -33,7 +33,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from textwrap import dedent
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from compose_api.common.hpc.models import SlurmJob
 from compose_api.config import Settings, get_settings
@@ -42,6 +42,7 @@ from compose_api.environments.source_credentials import PrivateSource, private_s
 from compose_api.simulation.builds import BuildFailedError, wait_for_run
 from compose_api.simulation.hpc_utils import get_image_inspection_file, get_slurm_singularity_container_file
 from compose_api.simulation.models import EnvironmentVersion, HpcRun, JobType, SimulatorVersion
+from compose_api.simulation.prebuilt import is_archive_definition
 
 if TYPE_CHECKING:
     from kubernetes.client import V1Container, V1EnvVar, V1Job, V1Secret, V1Volume, V1VolumeMount
@@ -1270,6 +1271,9 @@ async def submit_build(simulator_version: SimulatorVersion, hpc_db: HPCDatabaseS
     """Create the build Job, carrying the definition, and record it as the simulator's build run: backend ``k8s``,
     external id the Job's name; the monitor polls it. An environment version's image is read back once built; a
     private repository's version is given a token for its repositories, in the Job's Secret, when its build starts."""
+    if is_archive_definition(simulator_version.container_def):
+        # a private build's docker-archive is converted from its artifact, never built from its text (step 6)
+        raise RuntimeError("a docker-archive definition is converted from its artifact: it is never built")
     site = BuildSite.from_settings(get_settings())
     container = get_slurm_singularity_container_file(singularity_hash=simulator_version.container_def_hash)
     name = job_name(simulator_version, suffix)
@@ -1280,6 +1284,44 @@ async def submit_build(simulator_version: SimulatorVersion, hpc_db: HPCDatabaseS
     job = build_job(name, site, simulator_version.container_def.representation, container, inspection, files, private)
     await _create(k8s_builds(), name, job, token)
     logger.info("Submitted container build %s as a Kubernetes Job (-> %s)", name, container)
+    return await hpc_db.insert_hpcrun(
+        slurmjobid=None, job_type=JobType.BUILD_CONTAINER, ref_id=simulator_version.database_id,
+        correlation_id=f"build_container-{name}", backend="k8s", external_id=name,
+    )  # fmt: skip
+
+
+async def submit_artifact(
+    simulator_version: SimulatorVersion, record: dict[str, Any], token: str, hpc_db: HPCDatabaseService, suffix: str
+) -> HpcRun:
+    """Create the artifact Job for a private build's image (`artifact_job`) and its token's Secret, and record it as the
+    simulator's build run, so the monitor polls it like a build. The token is read-only, for the fetch step alone."""
+    settings = get_settings()
+    site = BuildSite.from_settings(settings)
+    name = f"convert-{simulator_version.container_def_hash[:12]}-{suffix.lower()[:5]}"
+    job = artifact_job(
+        name,
+        site,
+        repository=record["repository"],
+        run_id=int(record["run_id"]),
+        artifact_id=int(record["image_artifact_id"]),
+        sha256=str(record["image_sha256"]),
+        image_bytes=int(record["image_bytes"]),
+        max_bytes=settings.builder_artifact_max_bytes,
+        final=Path(get_slurm_singularity_container_file(singularity_hash=simulator_version.container_def_hash)),
+        fetch_image=settings.build_k8s_fetch_image,
+        accounts_configmap=settings.build_k8s_accounts_configmap,
+    )
+    builds = k8s_builds()
+    created = await asyncio.to_thread(builds.create, job)
+    try:
+        await asyncio.to_thread(builds.create_secret, artifact_token_secret(name, _uid(name, created), token))
+    except BaseException:  # cancelled as well: the Job must not wait for a Secret that was not made
+        try:
+            await asyncio.to_thread(builds.delete, name)
+        except Exception:  # the Secret's failure is the one to report
+            logger.exception(f"The Job {name} could not be deleted after its Secret was not made")
+        raise
+    logger.info("Submitted artifact conversion %s as a Kubernetes Job", name)
     return await hpc_db.insert_hpcrun(
         slurmjobid=None, job_type=JobType.BUILD_CONTAINER, ref_id=simulator_version.database_id,
         correlation_id=f"build_container-{name}", backend="k8s", external_id=name,

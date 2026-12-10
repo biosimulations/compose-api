@@ -17,6 +17,7 @@ from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
 from compose_api.environments import builder, compliance_runs
 from compose_api.environments import service as environment_service
+from compose_api.environments.artifact_conversion import ImageUnavailable
 from compose_api.environments.contents import inspect_prebuilt_version, inspect_shared_version, record_contents
 from compose_api.environments.source_credentials import SourceCredentialsError
 from compose_api.registry.access import usable
@@ -62,6 +63,10 @@ async def build_version(version: EnvironmentVersion, simulator: SimulatorVersion
         logger.exception(f"The build of {version.label} could not read its private repositories")
         why = f"its build could not read its repositories: {e}"
         await environments_db.finish_build(version.database_id, VersionState.FAILED, why)
+        return
+    except ImageUnavailable as e:
+        logger.exception(f"The image of {version.label} (simulator {simulator.database_id}) cannot be made")
+        await environments_db.finish_build(version.database_id, VersionState.FAILED, str(e))
         return
     except handlers.PullOnlyError:
         logger.exception(f"The image of {version.label} (simulator {simulator.database_id}) could not be pulled")

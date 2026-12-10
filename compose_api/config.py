@@ -273,6 +273,8 @@ class Settings(BaseSettings):
     # The compose-api image, at the tag the API runs, that the artifact download (`python -m
     # compose_api.environments.builder_artifacts`) runs in: already trusted and pulled in the namespace.
     build_k8s_fetch_image: str = ""
+    # the ConfigMap whose ``passwd`` key names the service uid for the artifact Jobs (apptainer needs that entry)
+    build_k8s_accounts_configmap: str = ""
     # The minutes a calendar month's builds in the access roles' private builder repositories may spend together, on
     # the minutes their organization's plan gives private repositories (GitHub Free: 2,000 a month, shared with every
     # other private repository there; past them a run is billed or refused). Each run counts at its longest (the sum of

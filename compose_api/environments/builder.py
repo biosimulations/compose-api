@@ -929,6 +929,7 @@ async def _take_artifact_report(
     read = await asyncio.to_thread(judged, version, report)  # bounded, but CPU: off the event loop
     image = f"{package_of(word.repository)}@sha256:{sha256}"
     artifact = {
+        "run_id": word.run_id,
         "repository": word.repository.name,
         "repository_id": word.repository.repository_id,
         "image_artifact_id": artifact_id,

@@ -316,6 +316,16 @@ class EnvironmentsDatabaseService(ABC):
         simulator of the same definition."""
 
     @abstractmethod
+    async def builder_artifact_of(self, container_def_hash: str) -> tuple[int, dict[str, Any]] | None:
+        """The builder version holding an artifact-built image of this definition, with its artifact record (the
+        version's id and ``spec["builder"]["artifact"]``), or None: the record decides the conversion path, never the
+        definition's text (docs/plan-builder-versions.md, step 6)."""
+
+    @abstractmethod
+    async def consume_artifact(self, version_id: int) -> None:
+        """Record that the version's artifact was converted and deleted: its image cannot be made again."""
+
+    @abstractmethod
     async def set_state(self, version_id: int, state: VersionState) -> None: ...
 
     @abstractmethod
@@ -789,6 +799,32 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                 )
             )
             return (await session.execute(query.limit(1))).first() is not None
+
+    @override
+    async def builder_artifact_of(self, container_def_hash: str) -> tuple[int, dict[str, Any]] | None:
+        async with self.async_session_maker() as session:
+            query = (
+                select(ORMEnvironmentVersion.id, ORMEnvironmentVersion.spec)
+                .join(ORMSimulator, ORMSimulator.id == ORMEnvironmentVersion.simulator_id)
+                .where(
+                    ORMSimulator.container_def_hash == container_def_hash,
+                    ORMEnvironmentVersion.spec.has_key("builder"),
+                )
+            )
+            for version_id, spec in (await session.execute(query)).all():
+                artifact = (spec or {}).get("builder", {}).get("artifact")
+                if artifact is not None:
+                    return version_id, artifact
+            return None
+
+    @override
+    async def consume_artifact(self, version_id: int) -> None:
+        async with self.async_session_maker() as session, session.begin():
+            version = await session.get(ORMEnvironmentVersion, version_id, with_for_update=True)
+            if version is None or version.spec is None or "artifact" not in version.spec.get("builder", {}):
+                raise RuntimeError(f"version {version_id} has no artifact to consume")
+            artifact = {**version.spec["builder"]["artifact"], "consumed": True}
+            version.spec = {**version.spec, "builder": {**version.spec["builder"], "artifact": artifact}}
 
     @override
     async def set_state(self, version_id: int, state: VersionState) -> None:

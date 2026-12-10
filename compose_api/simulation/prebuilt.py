@@ -47,6 +47,12 @@ def artifact_definition(image_sha256: str) -> ContainerizationFileRepr:
     )
 
 
+def is_archive_definition(definition: ContainerizationFileRepr) -> bool:
+    """Whether ``definition`` is a private build's docker-archive (:func:`artifact_definition`): never pulled and never
+    built from its text, only converted from its artifact (`builder_artifact_of`)."""
+    return definition.representation.startswith(_ARCHIVE_HEADER)
+
+
 def prebuilt_image_of(definition: ContainerizationFileRepr) -> str | None:
     """The image a :func:`prebuilt_definition` names, or None for any other definition."""
     text = definition.representation

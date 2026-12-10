@@ -124,7 +124,7 @@ async def test_an_artifact_not_named_image_is_refused(tmp_path: Path) -> None:
 async def test_an_expired_artifact_is_refused_before_any_download(tmp_path: Path) -> None:
     zipped = _zip({"image.tar": TAR})
     seen: list[httpx.Request] = []
-    with pytest.raises(ArtifactError, match="has expired"):
+    with pytest.raises(ArtifactError, match="expired before it was taken"):
         await fetch_image(
             REPO, RUN, ARTIFACT, "tok", tmp_path / "image.tar", SHA, len(TAR), MAX,
             transport=_transport(_meta(zipped, expired=True), zipped, seen),

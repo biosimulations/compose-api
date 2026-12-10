@@ -671,6 +671,7 @@ async def test_a_private_build_is_taken_as_its_artifact_and_never_pulled(
     assert stored.state == VersionState.BUILDING
     assert stored.image == f"ghcr.io/vivarium-collective/compose-builder-v2ecoli@sha256:{ARTIFACT['image_sha256']}"
     assert stored.spec["builder"]["artifact"] == {
+        "run_id": RUN,
         "repository": ROLE_REPOSITORY.name,
         "repository_id": ROLE_REPOSITORY.repository_id,
         "image_artifact_id": ARTIFACT["image_artifact_id"],
