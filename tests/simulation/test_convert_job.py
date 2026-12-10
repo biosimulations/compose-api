@@ -48,7 +48,7 @@ def test_only_the_fetch_step_holds_the_token() -> None:
     assert holds == {"fetch": True, "convert": False, "copy": False}
     secret = next(v for v in _job().spec.template.spec.volumes if v.name == "artifact-credentials")
     assert secret.secret.secret_name.startswith("artifact-abc-x")
-    assert secret.secret.items[0].mode == 0o400
+    assert secret.secret.items[0].mode == 0o440
 
 
 def test_the_fetch_step_runs_the_download_entry_point_in_the_compose_image() -> None:
@@ -100,3 +100,13 @@ def test_a_site_without_a_service_uid_and_gid_is_refused(uid: int, gid: int) -> 
     )  # fmt: skip
     with pytest.raises(ValueError, match="non-root"):
         _job(site)
+
+
+def test_the_token_is_group_readable_by_the_service_gid_not_0400() -> None:
+    """A Secret's files are root-owned: 0400 would leave the token unreadable to the service uid. The pod's fs_group
+    (the service gid) gives the group read, the way the API pod's own builder key is mounted."""
+    job = _job()
+    assert job.spec.template.spec.security_context.fs_group == SITE.run_as_gid
+    secret = next(v for v in job.spec.template.spec.volumes if v.name == "artifact-credentials")
+    assert secret.secret.default_mode == 0o440
+    assert secret.secret.items[0].mode == 0o440

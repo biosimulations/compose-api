@@ -651,10 +651,12 @@ def artifact_job(
         ),
         k8s.V1Volume(
             name=ARTIFACT_CREDENTIALS_VOLUME,
+            # Secret files are owned by root: mode 0400 would leave the token unreadable to the service uid. The pod's
+            # fs_group (the service gid) gives group read instead, as the API pod's own builder key is mounted.
             secret=k8s.V1SecretVolumeSource(
                 secret_name=f"{name}-token",
-                default_mode=0o400,
-                items=[k8s.V1KeyToPath(key="token", path="token", mode=0o400)],
+                default_mode=0o440,
+                items=[k8s.V1KeyToPath(key="token", path="token", mode=0o440)],
             ),
         ),
         k8s.V1Volume(
@@ -674,6 +676,7 @@ def artifact_job(
                     restart_policy="Never",
                     node_selector={"vlan": "internal"},
                     automount_service_account_token=False,
+                    security_context=k8s.V1PodSecurityContext(fs_group=site.run_as_gid),
                     init_containers=[fetch, convert],
                     containers=[copy],
                     volumes=volumes,
