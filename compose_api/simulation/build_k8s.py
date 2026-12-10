@@ -529,6 +529,73 @@ async def inspect_prebuilt(
     return read_inspection_log(log)
 
 
+ACCOUNTS_FILE = "/etc/passwd"
+
+
+def convert_job(name: str, site: BuildSite, archive: Path, sif: Path, passwd_configmap: str) -> V1Job:
+    """A Job that converts a ``docker save`` archive (on the shared store, at ``archive``) to a SIF at ``sif``, as the
+    service user: unprivileged, no ``--fakeroot``, all capabilities dropped. Apptainer refuses a uid that has no passwd
+    entry ("Couldn't determine user account information"), so the Job mounts ``passwd_configmap``'s ``passwd`` key
+    over ``/etc/passwd``. The archive is a stand-in for an artifact's image (docs/plan-builder-versions.md)."""
+    from kubernetes import client as k8s
+
+    script = dedent(f"""\
+        set -eu
+        apptainer build {shlex.quote(str(sif))} docker-archive:{shlex.quote(str(archive))}
+        echo "{INSPECT_MARKER} rc 0"
+        """)
+    shared = k8s.V1VolumeMount(name="shared", mount_path=site.pvc_mount_path, sub_path=site.pvc_sub_path or None)
+    passwd = k8s.V1VolumeMount(name="passwd", mount_path=ACCOUNTS_FILE, sub_path="passwd", read_only=True)
+    volumes = [
+        k8s.V1Volume(
+            name="shared",
+            persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(claim_name=site.pvc_claim),
+        ),
+        k8s.V1Volume(
+            name="passwd",
+            config_map=k8s.V1ConfigMapVolumeSource(
+                name=passwd_configmap, items=[k8s.V1KeyToPath(key="passwd", path="passwd")]
+            ),
+        ),
+        k8s.V1Volume(name="scratch", empty_dir=k8s.V1EmptyDirVolumeSource()),
+    ]
+    labels = {"app": LABEL, "compose-api-build": name}
+    return k8s.V1Job(
+        metadata=k8s.V1ObjectMeta(name=name, labels=labels),
+        spec=k8s.V1JobSpec(
+            backoff_limit=0,
+            ttl_seconds_after_finished=3600,
+            active_deadline_seconds=site.timeout_seconds,
+            template=k8s.V1PodTemplateSpec(
+                metadata=k8s.V1ObjectMeta(labels=labels),
+                spec=k8s.V1PodSpec(
+                    restart_policy="Never",
+                    node_selector={"vlan": "internal"},
+                    automount_service_account_token=False,
+                    containers=[
+                        k8s.V1Container(
+                            name=INSPECT_CONTAINER,
+                            image=site.image,
+                            command=["/bin/bash", "-c", script],
+                            env=[k8s.V1EnvVar(name="APPTAINER_CACHEDIR", value=SCRATCH_DIR)],
+                            security_context=k8s.V1SecurityContext(
+                                privileged=False,
+                                run_as_user=site.run_as_uid or None,
+                                run_as_group=site.run_as_gid or None,
+                                run_as_non_root=bool(site.run_as_uid),
+                                allow_privilege_escalation=False,
+                                capabilities=k8s.V1Capabilities(drop=["ALL"]),
+                            ),
+                            volume_mounts=[shared, passwd, k8s.V1VolumeMount(name="scratch", mount_path=SCRATCH_DIR)],
+                        )
+                    ],
+                    volumes=volumes,
+                ),
+            ),
+        ),
+    )
+
+
 FILES_ENV = "COMPOSE_FILES_GZ_B64_"  # + the chunk's index
 _CHUNK = 96 * 1024  # each environment string stays under Linux's 128 KiB
 
