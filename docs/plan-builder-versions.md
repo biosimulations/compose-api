@@ -100,8 +100,9 @@ to the repository.
    service with its OIDC token. It needs nothing from fetch. A private repository's publish pushes nothing: it finds
    the run's artifact `image` (the build's image.tar, zipped) through the API and reports its id with the size and
    sha256 it measured of the image.tar it downloaded, `{image_artifact_id, image_sha256, image_bytes, lock,
-   read_back}`; the service refuses such a report until it can bring the artifact to the cluster and check it against
-   them, and a public repository's report must name a digest.
+   read_back}`; the service takes such a report by converting the artifact in the cluster (`environments/artifact_conversion.py`):
+   the fetch step checks it against them, and a public repository's report must name a digest. A report over
+   `BUILDER_ARTIFACT_MAX_BYTES` fails the version before anything starts.
 4. **failure** (trusted, runs no user code): when publish did not succeed (a job failed, timed out or was cancelled),
    tells this service with its OIDC token, so the version fails now rather than at its deadline.
 

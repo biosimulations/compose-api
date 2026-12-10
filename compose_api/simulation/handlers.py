@@ -228,7 +228,12 @@ async def _converted_from_artifact(
 ) -> bool:
     """Whether the image is a private build's, made from its run's artifact (True), which the version's builder record
     alone says (never the definition's text). A docker-archive without that record is never pulled nor built."""
-    from compose_api.environments.artifact_conversion import ARCHIVE_WITHOUT_ARTIFACT_REASON, ImageUnavailable, convert
+    from compose_api.environments.artifact_conversion import (
+        ARCHIVE_WITHOUT_ARTIFACT_REASON,
+        ImageUnavailable,
+        convert,
+        release,
+    )
 
     recorded = await environments_db.builder_artifact_of(simulator_version.container_def_hash)
     if recorded is None:
@@ -236,8 +241,12 @@ async def _converted_from_artifact(
             raise ImageUnavailable(ARCHIVE_WITHOUT_ARTIFACT_REASON)
         return False
     version_id, record = recorded
-    run = await convert(simulator_version, version_id, record, hpc_db, environments_db, random_string)
+    run = await convert(simulator_version, version_id, record, hpc_db, random_string)
     await _record_sif(simulator_db, simulator_version, run.database_id, "conversion")
+    # the artifact goes only once its SIF is on the store. Without the store's records (a Docker engine) nothing is
+    # verified, so the artifact is kept to its retention and not marked consumed.
+    if images.tracked():
+        await release(record["repository"], record["image_artifact_id"], version_id, environments_db)
     return True
 
 

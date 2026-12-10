@@ -1,10 +1,9 @@
 """A private build's image, made in the cluster from its run's artifact (docs/plan-builder-versions.md, step 6).
 
 The API process mints the tokens and reads the result; the download, check and conversion run in the artifact Job
-(`simulation/build_k8s.artifact_job`). The Job's read token is revoked whatever happens. The artifact is deleted only
-after its conversion succeeds, with a write token minted for that alone. If that delete fails, the artifact is left to
-its retention and the image is kept, so the version is still made; the version is marked consumed only once the
-artifact is gone.
+(`simulation/build_k8s.artifact_job`). Tokens come from the builder GitHub App, the one the builder repositories grant
+`actions` to, never the private-source App. `convert` makes the SIF and revokes the Job's read token whatever happens.
+`release` deletes the artifact and marks it consumed, and the caller runs it only once the SIF is on the store.
 """
 
 from __future__ import annotations
@@ -19,8 +18,10 @@ from compose_api.config import get_settings
 from compose_api.environments.builder_artifacts import EXPIRED_REASON, ArtifactError, artifact_metadata, delete_artifact
 from compose_api.environments.github_app import GitHubApp, GitHubAppError
 from compose_api.environments.source_credentials import revoke
+from compose_api.simulation import builds
 from compose_api.simulation.build_k8s import k8s_builds, submit_artifact, wait_for_build
 from compose_api.simulation.builds import BuildFailedError
+from compose_api.simulation.models import JobType
 
 if TYPE_CHECKING:
     from compose_api.db.services.environments_db import EnvironmentsDatabaseService
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 READ = {"actions": "read"}
 WRITE = {"actions": "write"}
 GONE_REASON = "the run's image artifact is no longer there (it was deleted, or never made): ask for the version again"
+GITHUB_REASON = "GitHub did not answer for the run's image artifact: ask for the version again"
 CONSUMED_REASON = (
     "this image was converted from its run's artifact, which was then deleted: it cannot be made again; "
     "ask for the version again"
@@ -45,6 +47,9 @@ ACCOUNTS_MISSING_REASON = (
     "an administrator deploys it with the API (kustomize/overlays/compose-api-rke/accounts-configmap.yaml)"
 )
 UNCONFIGURED_REASON = "this deployment has no fetch image or accounts ConfigMap for artifact builds"
+NO_APP_REASON = "this deployment has no builder GitHub App (BUILDER_APP_ID) to read a run's artifact"
+#: the prefix of the fetch step's own line for its failure (`builder_artifacts.main`)
+FETCH_PREFIX = "builder artifact: "
 
 
 class ImageUnavailable(Exception):
@@ -52,12 +57,14 @@ class ImageUnavailable(Exception):
 
 
 async def mint(repository: str, permissions: dict[str, str]) -> str:
-    """An installation token for ``repository`` (owner/name) with ``permissions`` and nothing else. Never cached."""
+    """An installation token of the builder App for ``repository`` (owner/name) with ``permissions`` and nothing else.
+    Never cached. The builder App is the one the builder repositories grant `actions` to; the private-source App is
+    never given it (`config.py`, builder.py)."""
     settings = get_settings()
-    if not settings.github_app_id:
-        raise ImageUnavailable("this deployment has no GitHub App (GITHUB_APP_ID) to read the run's artifact")
+    if not settings.builder_app_id:
+        raise ImageUnavailable(NO_APP_REASON)
     owner, name = repository.split("/", 1)
-    app = GitHubApp(settings.github_app_id, settings.github_app_key_file)
+    app = GitHubApp(settings.builder_app_id, settings.builder_app_key_file)
     (access,) = permissions
     try:
         token, _expires_at = await app.installation_token(owner, [name], permissions, access=f"{access} access")
@@ -71,13 +78,15 @@ async def convert(
     version_id: int,
     record: dict[str, Any],
     hpc_db: HPCDatabaseService,
-    environments_db: EnvironmentsDatabaseService,
     suffix: str,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> HpcRun:
-    """Convert the version's artifact into its SIF, returning the Job's run. Raises `ImageUnavailable` with the reason
-    when it cannot be made. The artifact is deleted, and marked consumed, only after a conversion succeeds."""
+    """Convert the version's artifact into its SIF, returning the conversion's run. Raises `ImageUnavailable` with the
+    reason when it cannot be made. Nothing is deleted here: the caller releases the artifact once the SIF is recorded.
+
+    An unfinished conversion of this simulator (started before a restart, or by another process) is joined, not started
+    again: two Jobs would copy into the same SIF. A joined run takes no token of its own."""
     settings = get_settings()
     if not settings.build_k8s_fetch_image or not settings.build_k8s_accounts_configmap:
         raise ImageUnavailable(UNCONFIGURED_REASON)
@@ -85,38 +94,60 @@ async def convert(
         raise ImageUnavailable(CONSUMED_REASON)
     if not await asyncio.to_thread(k8s_builds().accounts_present, settings.build_k8s_accounts_configmap):
         raise ImageUnavailable(ACCOUNTS_MISSING_REASON)
+    in_flight = await hpc_db.get_hpcrun_by_ref(ref_id=simulator_version.database_id, job_type=JobType.BUILD_CONTAINER)
+    if in_flight is not None and in_flight.status not in builds.FINISHED:
+        logger.info("Joining conversion run %s of simulator %s", in_flight.database_id, simulator_version.database_id)
+        return await _awaited(in_flight, hpc_db)
     repository: str = record["repository"]
     artifact_id: int = record["image_artifact_id"]
     read_token = await mint(repository, READ)
-    converted = False
     try:
         try:
             metadata = await artifact_metadata(repository, artifact_id, read_token, transport=transport)
         except httpx.HTTPStatusError as e:
-            raise ImageUnavailable(GONE_REASON) from e
+            if e.response.status_code in (404, 410):
+                raise ImageUnavailable(GONE_REASON) from e
+            raise ImageUnavailable(GITHUB_REASON) from e
+        except httpx.HTTPError as e:
+            raise ImageUnavailable(GITHUB_REASON) from e
         if metadata.get("expired"):
             raise ImageUnavailable(EXPIRED_REASON)
         run = await submit_artifact(simulator_version, record, read_token, hpc_db, suffix)
-        try:
-            done = await wait_for_build(run, hpc_db)
-        except BuildFailedError as e:
-            logger.exception("The artifact conversion of simulator %s failed", simulator_version.database_id)
-            raise ImageUnavailable(CONVERSION_REASON) from e
-        converted = True
-        return done
+        return await _awaited(run, hpc_db)
     finally:
-        if converted:
-            await _delete_then_mark(repository, artifact_id, version_id, environments_db, transport)
         await revoke(read_token)
 
 
-async def _delete_then_mark(
+async def _awaited(run: HpcRun, hpc_db: HPCDatabaseService) -> HpcRun:
+    try:
+        return await wait_for_build(run, hpc_db)
+    except BuildFailedError as e:
+        logger.exception("The artifact conversion run %s failed", run.database_id)
+        detail = await _fetch_reason(run.external_id or "")
+        raise ImageUnavailable(detail or CONVERSION_REASON) from e
+
+
+async def _fetch_reason(name: str) -> str | None:
+    """The fetch step's own line for its failure (expired, size, sha256, ...), read from its container's log."""
+    try:
+        text = await asyncio.to_thread(k8s_builds().container_log, name, "fetch")
+    except Exception:  # the Job's failure is reported either way
+        logger.exception("The fetch step's log of %s could not be read", name)
+        return None
+    lines = [line.removeprefix(FETCH_PREFIX) for line in text.splitlines() if line.startswith(FETCH_PREFIX)]
+    return f"the run's image artifact could not be taken: {lines[-1][:300]}" if lines else None
+
+
+async def release(
     repository: str,
     artifact_id: int,
     version_id: int,
     environments_db: EnvironmentsDatabaseService,
-    transport: httpx.AsyncBaseTransport | None,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> None:
+    """Delete the converted artifact, then mark it consumed. Called only once the SIF is recorded on the store. A
+    failure to delete leaves the artifact to its retention and the version unmarked; the image is kept either way."""
     try:
         write_token = await mint(repository, WRITE)
     except ImageUnavailable as e:

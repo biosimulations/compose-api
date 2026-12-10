@@ -532,7 +532,7 @@ async def inspect_prebuilt(
 
 ACCOUNTS_FILE = "/etc/passwd"
 ARTIFACT_CREDENTIALS_DIR = (
-    "/run/artifact-token"  # the Job's installation token, a 0400 Secret mounted for the fetch only
+    "/run/artifact-token"  # the Job's installation token, a Secret mounted for the fetch step alone
 )
 ARTIFACT_CREDENTIALS_VOLUME = "artifact-credentials"
 #: scratch holds the zip, the archive, apptainer's cache and the SIF: this many times the size cap, as a hard limit
@@ -573,7 +573,7 @@ def artifact_job(
     shared store:
 
     1. ``fetch`` (init): compose-api's own image, ``python -m compose_api.environments.builder_artifacts``, which
-       downloads the artifact into scratch and checks it. It alone holds the token (a 0400 Secret).
+       downloads the artifact into scratch and checks it. It alone holds the token (a Secret, group-readable).
     2. ``convert`` (init): apptainer, unprivileged and as the service user, builds the SIF from the archive in scratch.
        No shared mount, no token.
     3. ``copy`` (container): the only one mounting the shared store; it copies the SIF to ``final`` through a partial
@@ -601,6 +601,15 @@ def artifact_job(
     shared = k8s.V1VolumeMount(name="shared", mount_path=site.pvc_mount_path, sub_path=site.pvc_sub_path or None)
     sif = f"{SCRATCH_DIR}/image.sif"
     tar = f"{SCRATCH_DIR}/image.tar"
+    # the scratch volume's limit bounds the node's disk; the ephemeral request places the pod on a node with room
+    ephemeral = (
+        k8s.V1ResourceRequirements(
+            requests={"ephemeral-storage": site.ephemeral_storage},
+            limits={"ephemeral-storage": site.ephemeral_storage},
+        )
+        if site.ephemeral_storage
+        else None
+    )
     fetch = k8s.V1Container(
         name="fetch",
         image=fetch_image,
@@ -616,26 +625,44 @@ def artifact_job(
             k8s.V1EnvVar(name="TOKEN_FILE", value=f"{ARTIFACT_CREDENTIALS_DIR}/token"),
         ],
         security_context=security,
+        resources=ephemeral,
         volume_mounts=[scratch, token],
     )
     convert = k8s.V1Container(
         name="convert",
         image=site.image,
-        command=["/bin/bash", "-c", f"set -eu\napptainer build {sif} docker-archive:{tar}\n"],
-        env=[k8s.V1EnvVar(name="APPTAINER_CACHEDIR", value=f"{SCRATCH_DIR}/cache")],
-        security_context=security,
-        volume_mounts=[scratch, passwd],
-    )
-    dest = shlex.quote(str(final))
-    copy = k8s.V1Container(
-        name="copy",
-        image=site.image,
+        # apptainer unpacks the image's root filesystem into APPTAINER_TMPDIR: it must be scratch, never the node's /tmp
         command=[
             "/bin/bash",
             "-c",
-            f"set -eu\ncp {sif} {dest}.part\nmv {dest}.part {dest}\n",
+            f"set -eu\nmkdir -p {SCRATCH_DIR}/apptainer-tmp {SCRATCH_DIR}/cache\n"
+            f"apptainer build {sif} docker-archive:{tar}\n",
+        ],
+        env=[
+            k8s.V1EnvVar(name="APPTAINER_CACHEDIR", value=f"{SCRATCH_DIR}/cache"),
+            k8s.V1EnvVar(name="APPTAINER_TMPDIR", value=f"{SCRATCH_DIR}/apptainer-tmp"),
         ],
         security_context=security,
+        resources=ephemeral,
+        volume_mounts=[scratch, passwd],
+    )
+    dest = shlex.quote(str(final))
+    # a partial file per pod: a restarted conversion must not share one with the Job it replaces. The image must be a
+    # regular file: a symlink would copy whatever it points at.
+    partial = shlex.quote(f"{final}.part-") + '"$HOSTNAME"'
+    copy_script = (
+        "set -eu\n"
+        f"if [ ! -f {sif} ] || [ -L {sif} ]; then\n"
+        "  echo 'builder artifact: no regular image.sif was made' >&2; exit 1\n"
+        "fi\n"
+        f"cp {sif} {partial}\nmv {partial} {dest}\n"
+    )
+    copy = k8s.V1Container(
+        name="copy",
+        image=site.image,
+        command=["/bin/bash", "-c", copy_script],
+        security_context=security,
+        resources=ephemeral,
         volume_mounts=[scratch, shared],
     )
     volumes = [
@@ -677,7 +704,9 @@ def artifact_job(
                     restart_policy="Never",
                     node_selector={"vlan": "internal"},
                     automount_service_account_token=False,
-                    security_context=k8s.V1PodSecurityContext(fs_group=site.run_as_gid),
+                    security_context=k8s.V1PodSecurityContext(
+                        fs_group=site.run_as_gid, supplemental_groups=list(site.supplemental_groups) or None
+                    ),
                     init_containers=[fetch, convert],
                     containers=[copy],
                     volumes=volumes,
@@ -1124,8 +1153,7 @@ class K8sBuilds:
         return "running", ""
 
     def logs(self, name: str) -> str:
-        """The build's pods' logs, every container (a private repository's clone, then build and copy), for the build
-        log route and failures."""
+        """The build's pods' logs, every container in the order they run, for the build log route and failures."""
         pods = self.core.list_namespaced_pod(namespace=self.namespace, label_selector=f"compose-api-build={name}")
         out: list[str] = []
         for pod in pods.items:
@@ -1133,8 +1161,10 @@ class K8sBuilds:
             if not pod_name:
                 continue
             spec = pod.spec
-            names = {c.name for c in [*(spec.init_containers or []), *(spec.containers or [])]} if spec else set()
-            for container in [*([CLONE_CONTAINER] if CLONE_CONTAINER in names else []), "build", "copy"]:
+            # every container, in the order they run: a build's clone, build and copy, or an artifact Job's fetch,
+            # convert and copy (its fetch step's own line is the reason a conversion failed)
+            ordered = [c.name for c in [*(spec.init_containers or []), *(spec.containers or [])]] if spec else []
+            for container in ordered:
                 try:
                     text = self.core.read_namespaced_pod_log(
                         name=pod_name, namespace=self.namespace, container=container, tail_lines=400

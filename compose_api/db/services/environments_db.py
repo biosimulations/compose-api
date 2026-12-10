@@ -804,18 +804,28 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
     async def builder_artifact_of(self, container_def_hash: str) -> tuple[int, dict[str, Any]] | None:
         async with self.async_session_maker() as session:
             query = (
-                select(ORMEnvironmentVersion.id, ORMEnvironmentVersion.spec)
+                select(ORMEnvironmentVersion.id, ORMEnvironmentVersion.state, ORMEnvironmentVersion.spec)
                 .join(ORMSimulator, ORMSimulator.id == ORMEnvironmentVersion.simulator_id)
                 .where(
                     ORMSimulator.container_def_hash == container_def_hash,
                     ORMEnvironmentVersion.spec.has_key("builder"),
                 )
+                .order_by(ORMEnvironmentVersion.id.desc())
             )
-            for version_id, spec in (await session.execute(query)).all():
-                artifact = (spec or {}).get("builder", {}).get("artifact")
-                if artifact is not None:
-                    return version_id, artifact
-            return None
+            rows = [
+                (version_id, state, (spec or {}).get("builder", {}).get("artifact"))
+                for version_id, state, spec in (await session.execute(query)).all()
+            ]
+        held = [(version_id, artifact) for version_id, _state, artifact in rows if artifact is not None]
+        # the newest version that is not failed or retired first: a retired version's image is kept, but it is not the
+        # one a new run should be made from
+        live = [
+            (version_id, artifact)
+            for version_id, state, artifact in rows
+            if artifact is not None and state not in (VersionState.FAILED.value, VersionState.RETIRED.value)
+        ]
+        chosen = live or held
+        return chosen[0] if chosen else None
 
     @override
     async def consume_artifact(self, version_id: int) -> None:

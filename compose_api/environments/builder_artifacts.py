@@ -6,7 +6,7 @@ so the Job downloads it, checks it, and keeps ``image.tar``; the API only mints 
 and reads the Job's result.
 
 Entry point: ``python -m compose_api.environments.builder_artifacts``, configured by environment variables
-(see `main`). Its token is read from a file (a 0400 Secret mounted for that Job alone), not the environment.
+(see `main`). Its token is read from a file (a Secret mounted for that Job alone, group-readable), not the environment.
 
 Redirects: GitHub answers the zip download with a redirect to signed blob storage. httpx drops the Authorization header
 on a cross-origin redirect, so the token never reaches the storage host.
@@ -35,6 +35,8 @@ _CHUNK = 1024 * 1024
 _ZIP_UNIX = 3  # the zip's create_system for a Unix archiver: its external attributes carry the file type
 
 
+#: what a zip adds around the image.tar it holds (headers, directory); the cap itself is on the image.tar
+ZIP_OVERHEAD_BYTES = 1024 * 1024
 #: the plain reason a build records when its run's artifact is gone: the artifact keeps only a day
 EXPIRED_REASON = "the run's image artifact expired before it was taken; ask for the version again"
 
@@ -79,7 +81,7 @@ async def fetch_image(
         if artifact.get("expired"):
             raise ArtifactError(EXPIRED_REASON)
         zip_size = int(artifact.get("size_in_bytes", -1))
-        if zip_size < 0 or zip_size > max_bytes or expected_bytes > max_bytes:
+        if zip_size < 0 or zip_size > max_bytes + ZIP_OVERHEAD_BYTES or expected_bytes > max_bytes:
             raise ArtifactError(f"the image is larger than the {max_bytes}-byte cap")
         zip_path = dest.parent / (dest.name + ".zip.part")
         async with client.stream(

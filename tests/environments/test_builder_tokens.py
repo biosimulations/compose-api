@@ -262,7 +262,11 @@ def test_a_partial_builder_repository_fails_at_startup(change: dict[str, Any], m
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        *((name, value) for name, value in WHOLE.items() if name != "builder_repository"),
+        *(
+            (name, value)
+            for name, value in WHOLE.items()
+            if name != "builder_repository" and not name.startswith("build_k8s")
+        ),
         ("builder_workflow", "b.yml"),
         ("builder_app_key_file", "/run/secrets/other/private-key.pem"),
         ("builder_role_repositories", [ROLE_ENTRY]),  # a role's repository runs the public one's workflow

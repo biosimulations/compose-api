@@ -2,12 +2,13 @@
 alone holds the token; scratch is size-limited; every step is unprivileged and as the service user; a site without a
 service uid is refused (fail closed)."""
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from compose_api.simulation.build_k8s import SCRATCH_CAP_FACTOR, BuildSite, artifact_job
+from compose_api.simulation.build_k8s import SCRATCH_CAP_FACTOR, SCRATCH_DIR, BuildSite, artifact_job
 
 SITE = BuildSite(
     namespace="ns", image="ghcr.io/apptainer/apptainer:1.3.6", pvc_claim="home", pvc_mount_path="/projects/CRBM",
@@ -110,3 +111,41 @@ def test_the_token_is_group_readable_by_the_service_gid_not_0400() -> None:
     secret = next(v for v in job.spec.template.spec.volumes if v.name == "artifact-credentials")
     assert secret.secret.default_mode == 0o440
     assert secret.secret.items[0].mode == 0o440
+
+
+def test_apptainer_unpacks_into_scratch_not_the_node_temp_directory() -> None:
+    """Falsified if apptainer could unpack the untrusted root filesystem onto the node's /tmp, outside the scratch
+    volume's limit (a 2 GiB archive of layers can fill a node)."""
+    env = {e.name: e.value for e in _steps(_job())["convert"].env}
+    assert env["APPTAINER_TMPDIR"].startswith(SCRATCH_DIR + "/")
+    assert env["APPTAINER_CACHEDIR"].startswith(SCRATCH_DIR + "/")
+    assert "mkdir -p" in " ".join(_steps(_job())["convert"].command)
+
+
+def test_each_step_has_an_ephemeral_storage_request_and_limit_when_the_site_sets_one() -> None:
+    """Falsified if a step could use node disk without a request (no place for the pod) or a limit (no bound)."""
+    job = _job(replace(SITE, ephemeral_storage="8Gi"))
+    for name, container in _steps(job).items():
+        assert container.resources.requests == {"ephemeral-storage": "8Gi"}, name
+        assert container.resources.limits == {"ephemeral-storage": "8Gi"}, name
+
+
+def test_the_pod_keeps_the_sites_supplemental_groups() -> None:
+    """Falsified if the artifact Job dropped the groups the site gives the service user (the build Jobs keep them)."""
+    job = _job(replace(SITE, supplemental_groups=(20, 21)))
+    assert job.spec.template.spec.security_context.supplemental_groups == [20, 21]
+
+
+def test_the_copy_refuses_a_symlink_and_writes_a_partial_file_per_pod() -> None:
+    """Falsified if a symlink were copied (its target's bytes would land in the store), or two conversions' partial
+    files shared one name (a restarted Job could corrupt the SIF another is writing)."""
+    script = _steps(_job())["copy"].command[2]
+    assert f"[ -L {SCRATCH_DIR}/image.sif ]" in script
+    assert "[ ! -f" in script
+    assert '"$HOSTNAME"' in script
+    assert "exit 1" in script
+
+
+def test_the_partial_file_name_is_unique_to_the_pod_in_the_copy_command() -> None:
+    script = _steps(_job())["copy"].command[2]
+    assert "/projects/CRBM/images/abc.sif.part-" in script
