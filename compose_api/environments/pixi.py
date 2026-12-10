@@ -46,6 +46,15 @@ def _toml(value: object) -> str:
     return json.dumps(value)
 
 
+def _pinned(entry: RegistryEntry, pins: dict[str, str]) -> RegistryEntry:
+    """The entry as its environment installs it: at the environment's pinned commit, when it pins one (the entry in the
+    manifest is unchanged; registry_env's pins are a declaration, not an edit of the entry)."""
+    commit = pins.get(entry.id)
+    if commit is None or entry.install is None or entry.install.commit == commit:
+        return entry
+    return entry.model_copy(update={"install": entry.install.model_copy(update={"commit": commit})})
+
+
 @dataclass(frozen=True)
 class ComposedSpec:
     """What a composed version is made from: its entries' installs, the core, Python, and the resolution date."""
@@ -70,10 +79,11 @@ class ComposedSpec:
         `KeyError` for an entry the manifest does not have."""
         by_id = {e.id: e for e in manifest.entries}
         chosen = entries if entries is not None else spec.entries
+        pins = spec.pins if entries is None else {}  # a mash-up's entries are not the environment's to pin
         utc = resolved_at.astimezone(datetime.UTC) if resolved_at.tzinfo else resolved_at.replace(tzinfo=datetime.UTC)
         return cls(
             environment=spec.name,
-            entries=tuple(by_id[entry_id] for entry_id in chosen),
+            entries=tuple(_pinned(by_id[entry_id], pins) for entry_id in chosen),
             core=tuple(sorted(composition.core.items())),
             platform=composition.platform,
             python_version=spec.python_version or DEFAULT_PYTHON_VERSION,

@@ -11,20 +11,38 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from compose_api.registry.environments import EntryRef, InterfaceManifest
+from compose_api.registry.environments import EntryRef, InterfaceManifest, load_environments
 from compose_api.registry.manifest import Manifest, load_manifest
 
 if TYPE_CHECKING:
     from compose_api.db.database_service import DatabaseService
 
 
-def annotated(interfaces: Mapping[str, Any], registry: Manifest | None = None) -> InterfaceManifest:
-    """A read-back manifest with each component's registry entry (by its module's root)."""
+def environment_pins(name: str) -> dict[str, str]:
+    """The commits an environment pins its entries to (environments.yaml, `pins`); none for an unknown name."""
+    spec = next((e for e in load_environments().environments if e.name == name), None)
+    return dict(spec.pins) if spec is not None else {}
+
+
+def annotated(
+    interfaces: Mapping[str, Any], registry: Manifest | None = None, pins: Mapping[str, str] | None = None
+) -> InterfaceManifest:
+    """A read-back manifest with each component's registry entry (by its module's root), and the commit that entry
+    installs at here: the environment's pin, else the entry's own."""
     manifest = InterfaceManifest.model_validate(dict(interfaces))
     registry = registry or load_manifest()
+    pins = pins or {}
     for component in manifest.components:
         entry = registry.entry_for_module(component.module or component.address.split("!", 1)[-1])
-        component.registry_entry = None if entry is None else EntryRef(id=entry.id, level=entry.level)
+        component.registry_entry = (
+            None
+            if entry is None
+            else EntryRef(
+                id=entry.id,
+                level=entry.level,
+                commit=pins.get(entry.id) or (entry.install.commit if entry.install else None),
+            )
+        )
     return manifest
 
 
@@ -50,7 +68,7 @@ async def manifest_of(
 ) -> InterfaceManifest | None:
     """The environment's manifest: its default version's read-back, annotated."""
     interfaces = await interfaces_of(database_service, environment)
-    return annotated(interfaces, registry) if interfaces is not None else None
+    return annotated(interfaces, registry, environment_pins(environment)) if interfaces is not None else None
 
 
 async def manifests_of(

@@ -1708,12 +1708,15 @@ export interface components {
         };
         /**
          * EntryRef
-         * @description The registry entry a component belongs to (by module root), and its curation level.
+         * @description The registry entry a component belongs to (by module root), its curation level, and the commit its git install
+         *     is at in the environment: the environment's pin, else the entry's own (None when it installs otherwise).
          */
         EntryRef: {
             /** Id */
             id: string;
             level: components["schemas"]["CurationLevel"];
+            /** Commit */
+            commit?: string | null;
         };
         /**
          * EnvironmentExport
