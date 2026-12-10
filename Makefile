@@ -20,11 +20,11 @@ check: ## Run code quality tools.
 	@echo "🚀 Linting code: Running pre-commit"
 	@uv run pre-commit run -a
 	@echo "🚀 Static type checking: Running mypy"
-	@uv run mypy
+	@uv run --group viva-mcp mypy  # tests/viva_mcp imports fastmcp, from the optional viva-mcp group
 	@echo "🚀 Static type checking: the hand-written client against its oldest Python (requires-python >=3.11)"
 	@uv run mypy --python-version 3.11 $(CLIENT_TYPED)
 	@echo "🚀 Checking for obsolete dependencies: Running deptry"
-	@uv run deptry .
+	@uv run --group viva-mcp deptry .
 	@$(MAKE) --no-print-directory check-clients
 
 .PHONY: clients

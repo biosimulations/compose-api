@@ -17,6 +17,7 @@ from tests.fixtures.cli_fixtures import (  # noqa: F401
     no_os_keyring,
     windows_credential_manager,
 )
+from tests.fixtures.dataset_fixtures import ingested  # noqa: F401
 from tests.fixtures.mash_up_fixtures import builds, locks  # noqa: F401
 from tests.fixtures.mongodb_fixtures import (  # noqa: F401
     mongo_test_client,
@@ -50,6 +51,8 @@ from tests.fixtures.slurm_fixtures_backend import (  # noqa: F401
     selected_slurm_backend,
     slurm_backend,
 )
+from tests.fixtures.sources_fixtures import recorded_sources, submitted  # noqa: F401
+from tests.fixtures.viva_mcp_fixtures import compose_api_server, viva_mcp, viva_mcp_on_production  # noqa: F401
 
 
 def pytest_addoption(parser: "pytest.Parser") -> None:
