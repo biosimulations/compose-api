@@ -22,6 +22,7 @@ resources:
   - compose-api-home-pv.yaml
   - compose-api-home-pvc.yaml
 #  - mongodb-pvc.yaml
+  - secret-builder-app.yaml
   - secret-ghcr.yaml
   - secret-github-app.yaml
   - secret-shared.yaml
