@@ -708,7 +708,7 @@ wheels = [
 
 [[package]]
 name = "compose-api"
-version = "0.7.129"
+version = "0.7.130"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
@@ -835,7 +835,7 @@ viva-mcp = [{ name = "viva-mcp", specifier = ">=0.3.0,<0.4" }]
 
 [[package]]
 name = "compose-api-client"
-version = "0.7.129"
+version = "0.7.130"
 source = { editable = "clients/python" }
 dependencies = [
     { name = "attrs" },
