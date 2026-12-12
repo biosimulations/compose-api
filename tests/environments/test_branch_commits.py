@@ -27,7 +27,13 @@ from compose_api.environments import lifecycle, source_credentials
 from compose_api.environments import service as environment_service
 from compose_api.registry import upstream
 from compose_api.registry.manifest import Manifest, RegistryEntry, load_manifest
-from compose_api.simulation.models import BranchCommit, NewEnvironmentVersion, SimulationFileType, VersionState
+from compose_api.simulation.models import (
+    BranchCommit,
+    NewEnvironmentVersion,
+    NewMashUpVersion,
+    SimulationFileType,
+    VersionState,
+)
 from tests.environments.test_mash_up_creation import COPASI, DOSE, NEEDED, USER, fresh  # noqa: F401
 from tests.fixtures.mash_up_fixtures import Locks
 
@@ -838,3 +844,20 @@ async def test_every_entrys_request_is_checked_before_github_is_asked_for_any(
     assert refused.status_code == 422 and f"{second}: name the branch" in refused.json()["detail"], refused.text
     assert github == []
     await _nothing_was_made(database_service)
+
+
+def test_the_shipped_manifests_branch_flags_take_an_administrators_branch_commit_and_no_other_entry_does() -> None:
+    """Each entry the shipped manifest flags `updates: branches` (docs/plan-builder-versions.md, "Interim") takes an
+    administrator's mash-up version at a commit of a branch, checked on its face; an entry without the flag is still
+    refused the same request."""
+    flagged = [e.id for e in load_manifest().entries if e.updates == "branches"]
+    unflagged = "viva-maboss"  # composes alone, and has no flag
+    assert unflagged not in flagged
+    with override_settings(github_app_id="12345"):  # a deployment that reads private entries has its App
+        for entry_id in flagged:
+            request = NewMashUpVersion(entries={entry_id: BranchCommit(branch="feature", commit=ON_A_BRANCH)})
+            roles = frozenset(e.access_role for e in load_manifest().entries if e.id == entry_id and e.access_role)
+            assert lifecycle.check_mash_up_version(request, roles) == lifecycle.mash_up_name({entry_id})
+        refused = NewMashUpVersion(entries={unflagged: BranchCommit(branch="feature", commit=ON_A_BRANCH)})
+        with pytest.raises(environment_service.VersionRequestError, match="has no `updates` in the manifest"):
+            lifecycle.check_mash_up_version(refused, frozenset())

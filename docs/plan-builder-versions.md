@@ -234,6 +234,40 @@ which runs their code, is given the clones and never a credential.
 entry's own repository, built in-cluster as any administrator's version is, for an entry the manifest flags `updates:
 branches`. It is manual (an administrator, each commit) and goes away once step 3 ships.
 
+## Interim: administrator builds of a private entry's branch
+
+Until builder versions build private entries, v2ecoli's manifest entry carries `updates: branches`, so an environment
+administrator can make a mash-up version at a commit on a branch of v2ecoli's own repository
+([plan-entry-updates](plan-entry-updates.md), 1b) for the few people trying the workbench's remote runs on their own
+commits. A version made that way is restricted to administrators; making it the default and putting the default back
+(`PUT …/default` twice) leaves it visible to every holder of `repo-v2ecoli`, and the workbench runs a checkout in the
+version that records its commit. Between the two calls, a run that names no version (an older workbench, the CLI, an
+inferred run) gets the new version, so the administrator shares one only after gate 2, when no such run is expected.
+Removed when private builder versions ship: the manifest line and this section.
+
+What it runs, and where:
+
+| Step | Runs the commit's code? | Where |
+|---|---|---|
+| Lock | yes: locking a git source runs its build backend (Context, above) | an unprivileged Job (`build_k8s._scratch_job`), as the service user, scratch only, network open, with the installation token mounted for the git fetch: `contents: read`, only the request's private repositories (here v2ecoli), short-lived; the commit's code can read it |
+| Build | yes, the image's `%post` (installing the locked packages) | the clone runs unprivileged with the token; the build itself runs as root in a privileged init container (root on its node), with scratch and the definition only and no token; an unprivileged container copies the image into place (`simulation/build_k8s.py`) |
+| A run | yes | HPC: `singularity run --compat` as the service account, binding the run's `/experiment` and its work directory (`simulation/job_script.py`); the network is not cut |
+
+The same holds for every administrator's version today (versions made by moving a pin); the flag makes it per commit.
+Its gates, kept by the administrator:
+
+1. Before the build: read the commit's compare against the default's commit; any change to `pyproject.toml`,
+   `setup.py`/`setup.cfg`, build or install scripts, or declared dependencies is read line by line, or the build is
+   declined.
+2. Before sharing: `compose-api environments version <mash-up> <number> --against <default>` lists every package the
+   image installed differently, and its `installed` list is audited against the advisory database
+   (`pip-audit -r <installed> --no-deps --disable-pip`); it is shared only if it brings no known vulnerability the
+   default does not already have (the default's own findings are fixed by their own pin moves).
+3. Scope: v2ecoli only; a full commit on a branch of its own repository, that branch's head or behind it (a fork's is
+   refused); its private repository is read with the service's read-only App credential; a shared version reaches only
+   holders of `repo-v2ecoli`; every version records its creator, note, lock and installed packages, and every run its
+   version.
+
 ## Relation to other plans
 
 - **Draft #611 (user versions)** supplies `restricted_to` and the per-user cap. Step 1 replaces its "anyone signed in"

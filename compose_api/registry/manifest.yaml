@@ -628,6 +628,10 @@ entries:
       git: https://github.com/vivarium-collective/v2ecoli
       commit: b6e5b884ec1e902624bc20b7f54799e1fdd7ba3c
     access_role: repo-v2ecoli
+    # Interim, until builder versions build this private entry (docs/plan-builder-versions.md): an environment
+    # administrator may make a mash-up version at a commit on a branch of v2ecoli's own repository, after reviewing it
+    # and its dependencies (docs/plan-entry-updates.md, "A commit on any branch"). Removed when those builds ship.
+    updates: branches
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
     conda:
