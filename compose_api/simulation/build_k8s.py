@@ -566,12 +566,13 @@ def artifact_job(
     sha256: str,
     image_bytes: int,
     max_bytes: int,
-    final: Path,
+    final: Path | None,
     fetch_image: str,
     accounts_configmap: str,
 ) -> V1Job:
     """A Job that makes a private build's SIF from its run's artifact, in three steps. Only the last step touches the
-    shared store:
+    shared store. With ``final=None`` (the dry run) the third step is ``inspect`` instead: it checks the SIF and copies
+    nothing, and the Job mounts no shared store at all:
 
     1. ``fetch`` (init): compose-api's own image, ``python -m compose_api.environments.builder_artifacts``, which
        downloads the artifact into scratch and checks it. It alone holds the token (a Secret, group-readable).
@@ -648,25 +649,35 @@ def artifact_job(
         resources=ephemeral,
         volume_mounts=[scratch, passwd],
     )
-    dest = shlex.quote(str(final))
-    # a partial file per pod: a restarted conversion must not share one with the Job it replaces. The image must be a
-    # regular file: a symlink would copy whatever it points at.
-    partial = shlex.quote(f"{final}.part-") + '"$HOSTNAME"'
-    copy_script = (
+    check = (
         "set -eu\n"
         f"if [ ! -f {sif} ] || [ -L {sif} ]; then\n"
         "  echo 'builder artifact: no regular image.sif was made' >&2; exit 1\n"
         "fi\n"
-        f"cp {sif} {partial}\nmv {partial} {dest}\n"
     )
-    copy = k8s.V1Container(
-        name="copy",
-        image=site.image,
-        command=["/bin/bash", "-c", copy_script],
-        security_context=security,
-        resources=ephemeral,
-        volume_mounts=[scratch, shared],
-    )
+    if final is None:
+        final_step = k8s.V1Container(
+            name="inspect",
+            image=site.image,
+            command=["/bin/bash", "-c", check + f"apptainer inspect {sif} >/dev/null\n"],
+            env=[k8s.V1EnvVar(name="APPTAINER_CACHEDIR", value=f"{SCRATCH_DIR}/cache")],
+            security_context=security,
+            resources=ephemeral,
+            volume_mounts=[scratch],
+        )
+    else:
+        dest = shlex.quote(str(final))
+        # a partial file per pod: a restarted conversion must not share one with the Job it replaces. The image must be
+        # a regular file: a symlink would copy whatever it points at.
+        partial = shlex.quote(f"{final}.part-") + '"$HOSTNAME"'
+        final_step = k8s.V1Container(
+            name="copy",
+            image=site.image,
+            command=["/bin/bash", "-c", check + f"cp {sif} {partial}\nmv {partial} {dest}\n"],
+            security_context=security,
+            resources=ephemeral,
+            volume_mounts=[scratch, shared],
+        )
     volumes = [
         k8s.V1Volume(
             name="scratch",
@@ -689,11 +700,14 @@ def artifact_job(
                 items=[k8s.V1KeyToPath(key="token", path="token", mode=0o440)],
             ),
         ),
-        k8s.V1Volume(
-            name="shared",
-            persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(claim_name=site.pvc_claim),
-        ),
     ]
+    if final is not None:
+        volumes.append(
+            k8s.V1Volume(
+                name="shared",
+                persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(claim_name=site.pvc_claim),
+            )
+        )
     return k8s.V1Job(
         metadata=k8s.V1ObjectMeta(name=name, labels=labels),
         spec=k8s.V1JobSpec(
@@ -710,7 +724,7 @@ def artifact_job(
                         fs_group=site.run_as_gid, supplemental_groups=list(site.supplemental_groups) or None
                     ),
                     init_containers=[fetch, convert],
-                    containers=[copy],
+                    containers=[final_step],
                     volumes=volumes,
                 ),
             ),

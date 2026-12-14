@@ -204,3 +204,27 @@ def test_a_container_that_never_started_has_no_log_read() -> None:
     assert builds.container_log("job", "convert") == ""
     assert builds.container_log("job", "fetch") == "log of fetch"
     assert read == ["fetch"]
+
+
+def _dry_run_job(site: BuildSite = SITE) -> Any:
+    return artifact_job(
+        "artifact-abc-dry", site, repository="vivarium-collective/repo-v2ecoli-builder", run_id=987, artifact_id=55,
+        sha256="a" * 64, image_bytes=1000, max_bytes=CAP, final=None,
+        fetch_image="ghcr.io/biosimulations/compose-api:0.7.129", accounts_configmap="accounts-16997",
+    )  # fmt: skip
+
+
+def test_a_dry_run_job_has_no_copy_step_and_no_shared_store() -> None:
+    job = _dry_run_job()
+    spec = job.spec.template.spec
+    assert [c.name for c in spec.init_containers] == ["fetch", "convert"]
+    assert [c.name for c in spec.containers] == ["inspect"]
+    assert all(v.name != "shared" for v in spec.volumes)
+    assert all("shared" not in {m.name for m in c.volume_mounts} for c in [*spec.init_containers, *spec.containers])
+
+
+def test_a_dry_run_job_inspects_the_converted_sif_and_writes_nothing_shared() -> None:
+    inspect = _steps(_dry_run_job())["inspect"]
+    assert inspect.command[-1].startswith("set -eu")
+    assert f"apptainer inspect {SCRATCH_DIR}/image.sif" in inspect.command[-1]
+    assert "cp " not in inspect.command[-1] and "/projects" not in inspect.command[-1]
