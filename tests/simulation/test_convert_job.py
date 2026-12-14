@@ -19,7 +19,7 @@ CAP = 2 * 1024**3
 
 def _job(site: BuildSite = SITE) -> Any:
     return artifact_job(
-        "artifact-abc-x", site, repository="vivarium-collective/repo-v2ecoli-builder", run_id=987, artifact_id=55,
+        "artifact-abc-x", site, repository="vivarium-collective/compose-builder-private", run_id=987, artifact_id=55,
         sha256="a" * 64, image_bytes=1000, max_bytes=CAP, final=Path("/projects/CRBM/images/abc.sif"),
         fetch_image="ghcr.io/biosimulations/compose-api:0.7.129", accounts_configmap="accounts-16997",
     )  # fmt: skip
@@ -208,7 +208,7 @@ def test_a_container_that_never_started_has_no_log_read() -> None:
 
 def _dry_run_job(site: BuildSite = SITE) -> Any:
     return artifact_job(
-        "artifact-abc-dry", site, repository="vivarium-collective/repo-v2ecoli-builder", run_id=987, artifact_id=55,
+        "artifact-abc-dry", site, repository="vivarium-collective/compose-builder-private", run_id=987, artifact_id=55,
         sha256="a" * 64, image_bytes=1000, max_bytes=CAP, final=None,
         fetch_image="ghcr.io/biosimulations/compose-api:0.7.129", accounts_configmap="accounts-16997",
     )  # fmt: skip

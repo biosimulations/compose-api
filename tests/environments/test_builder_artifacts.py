@@ -21,7 +21,7 @@ from compose_api.environments.builder_artifacts import (
     fetch_image,
 )
 
-REPO = "vivarium-collective/repo-v2ecoli-builder"
+REPO = "vivarium-collective/compose-builder-private"
 RUN = 987
 ARTIFACT = 55
 TAR = b"docker archive bytes for the test"
