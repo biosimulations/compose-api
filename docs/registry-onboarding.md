@@ -43,17 +43,17 @@ Opened any other way, paste the template's text into the description.
   under it there (`module-imports`).
 - Moving the pin is another manifest pull request and release; a pin that moves never starts a build by itself (D7.7).
 - Every composed version installs the core that `environments.yaml` names under `composition.core` when the version is made:
-  process-bigraph 1.11.1 and bigraph-schema 1.8.3 (1.9.1 and 1.8.1 before). A version keeps the `pixi.toml` and the lock it
+  process-bigraph 1.11.2 and bigraph-schema 1.8.4 (1.11.1 and 1.8.3 before, and 1.9.1 and 1.8.1 before those). A version keeps the `pixi.toml` and the lock it
   was made with, and its image installs that lock unchanged (`environments/service.py`, `environments/pixi.py`), so a new
   core reaches only versions made after the release that carries it. Existing versions, mash-ups included, keep theirs, and
-  later runs of the same set still use them. process-bigraph 1.11.1 no longer requires scipy, sympy or matplotlib, as 1.9.1
+  later runs of the same set still use them. process-bigraph 1.11.1 and 1.11.2 no longer require scipy, sympy or matplotlib, as 1.9.1
   did, so an entry that imports one must declare it.
-- vivarium-tyssue's mash-up keeps its version on 1.9.1, which runs as before. On the current core its `sheet-relaxation` case
-  fails while the composite is built: bigraph-schema 1.8.3 cannot merge a table (a `Frame`) with no update, which
-  bigraph-schema 1.8.4 fixes (bigraph-schema #209), and process-bigraph 1.11.1 requires bigraph-schema below 1.8.4. A
-  version made on this core that includes vivarium-tyssue therefore records it `failed` and refuses its classes. That
-  version stays so: once process-bigraph allows 1.8.4 and the core moves to it, an administrator makes a new version of that
-  environment, since a run makes only a mash-up's first version (D7.7).
+- vivarium-tyssue's mash-up keeps its version on 1.9.1, which runs as before. On the 1.11.1 core its `sheet-relaxation` case
+  failed while the composite was built: bigraph-schema 1.8.3 cannot merge a table (a `Frame`) with no update, which
+  bigraph-schema 1.8.4 fixes (bigraph-schema #209). The core is now process-bigraph 1.11.2 and bigraph-schema 1.8.4, and at
+  the entry's pin (tag 0.1.1) the case passes on it through the runner, twice with byte-identical results. A mash-up keeps
+  the version it was made with, and a run makes only a mash-up's first version (D7.7), so an administrator makes a new version
+  of that environment for it to take the new pin and the new core.
 - A package that publishes its own image is registered by an administrator as a version of a named environment (D8.3), which
   needs its own line in `environments.yaml`. If that line declares `user_builds` (the repository, workflow and image its CI
   builds), a builder (`environment_builder_role`) may register an image of any commit of it that the workflow built and attested, as a version they
@@ -163,7 +163,8 @@ Docker), and `make check` for the lint and type checks (`CLAUDE.md`).
   that imports or runs what its config names escapes it: `EnsembleRunner` imported a `module:function` from its config, and
   viva-pde-particle#67 replaced it (composition plan, 7c-4). The `types` items are imported by the runner before every run
   (`environments/runner.py`), so each should be in the entry's own package. Code the config or a submitted file supplies is
-  the same hole: vivarium-tyssue's `SBMLCellCycle` evaluates expressions from its config, so its module is not a root.
+  the same hole: vivarium-tyssue's `SBMLCellCycle` once evaluated expressions from its config, so its module was no root until
+  it parsed its phase rules and compiled SBML math without evaluating anything (vivarium-tyssue#35).
 - **Submitted files a class deserializes.** A file in the upload that a class unpickles runs code too. pandas unpickles HDF5 object
   columns and some attributes, and submission refuses an HDF5 file that holds them (`registry/uploads.py`). No other format is
   checked, so a class that loads a submitted pickle, `joblib` file or `numpy` array with `allow_pickle` must not reach `tested`.
