@@ -182,6 +182,13 @@ def test_v2ecoli_declares_the_dnaa_settings_a_run_may_set_and_not_the_trust_swit
         assert not name.startswith(tuple(entry.run_environment)), name
 
 
+def test_v2ecoli_lets_a_run_set_its_adder_division_switches_and_nothing_else_new() -> None:
+    entry = next(e for e in load_manifest().entries if e.id == "v2ecoli")
+    assert "V2ECOLI_DIVISION_" in entry.run_environment  # steps/division.py: ADDER, MASS_CV, ADDED_FG, MASS_BASIS
+    for name in ("V2ECOLI_UNTRUSTED_DOCUMENTS", "V2ECOLI_DIVISION", "PATH"):
+        assert not name.startswith(tuple(entry.run_environment)), name
+
+
 def test_the_definition_copies_its_files_in_records_their_hashes_and_installs_the_lock_frozen() -> None:
     """The lock and the runner are files beside the definition, not in it: Apptainer reads a definition one section
     at a time and refuses a section past 64 KiB (registry_env@3's %post, holding a 124 KB lock, failed so). The

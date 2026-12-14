@@ -682,6 +682,7 @@ entries:
       - DDAH_
       - DARS1_
       - DARS2_
+      - V2ECOLI_DIVISION_
     level: tested
     evidence:
       - >-
@@ -852,6 +853,13 @@ entries:
         commit is not refused, process-bigraph drops the unknown config key and the run is the wild type, so a strain
         arm must name a version made at this commit. Nothing here says a version at this commit has passed its
         compliance case on the cluster or run a strain arm through the batch there.
+      - >-
+        Added V2ECOLI_DIVISION_ to run_environment, on 2026-12-14 (release 0.7.132), so a document's environment mapping
+        may set the four adder-division switches that steps/division.py reads (V2ECOLI_DIVISION_ADDER, _MASS_CV,
+        _ADDED_FG, _MASS_BASIS). The entry's run_environment is otherwise unchanged; a version made before this release
+        keeps its stored list. tests/environments/test_pixi.py::test_v2ecoli_lets_a_run_set_its_adder_division_switches_and_nothing_else_new
+        fails on the release before this change and passes on this one; the untrusted-documents switch and the other
+        prefixes stay out of the allowed set. No v2ecoli code changes.
 
   - id: viva-biogears
     package: viva-biogears
