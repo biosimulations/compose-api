@@ -49,9 +49,8 @@ class Operation:
 
 
 CURRENT_PRINCIPAL: Final = Operation("GET", "/auth/me", replayable=True)
-_UNKNOWN_OUTCOME = (
-    "The simulation may or may not have been created: do not submit again blindly; check the server's simulations first"
-)
+# Every non-replayable operation: a submission, a build, a new version, a verification, a cancellation.
+_UNKNOWN_OUTCOME = "The request may or may not have taken effect: do not send it again blindly; check the server first"
 
 
 class UnsafeRequestError(Exception):
@@ -192,8 +191,10 @@ def classify_failure(
         hint = f"retry after {wait} s" if wait is not None else "wait a little and try again"
         return RateLimitedError(f"the API is rate limiting requests (HTTP 429 from {operation}); {hint}")
     if status in (502, 503, 504):
+        # "Try again later" only for a request that is safe to send again.
+        advice = "; try again later." if operation.replayable else f".{unknown}"
         return ServiceUnavailableError(
-            f"the API is unavailable (HTTP {status} from {operation}); try again later.{unknown}", status_code=status
+            f"the API is unavailable (HTTP {status} from {operation}){advice}", status_code=status
         )
     if status >= 500:
         return ServerError(f"the API failed while handling {operation} (HTTP {status}).{unknown}", status_code=status)

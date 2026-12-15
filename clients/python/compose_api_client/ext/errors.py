@@ -101,6 +101,7 @@ class ForbiddenError(CliError):
 
     exit_code = ExitCode.FORBIDDEN
     category = "forbidden"
+    api_message: str | None = None  # compose-api's reason (`api_message_of`), e.g. who may cancel a run
 
 
 Forbidden = ForbiddenError
@@ -181,7 +182,7 @@ class ServiceUnavailableError(ServerError, NetworkError):
 
 
 class UncertainOutcomeError(CliError):
-    """A non-replayable submission failed after it may have reached the server."""
+    """A non-replayable request (a submission, a build, a cancellation) failed after it may have reached the server."""
 
     exit_code = ExitCode.FAILURE
     category = "uncertain"
