@@ -5,8 +5,10 @@ and bash. GitHub and Kubernetes are stand-ins (tests/fixtures/private_source_fix
 what is asked of them is proven live, in the plan's P5."""
 
 import datetime
+import hashlib
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
@@ -381,6 +383,63 @@ def test_the_clone_fetches_each_locked_commit_and_writes_the_builds_gitconfig(tm
     )
     assert fetched.returncode == 0, fetched.stderr
     assert _git(plain, "cat-file", "-t", commit, cwd=uv).stdout.strip() == "commit"
+
+
+@pytest.mark.skipif(shutil.which("git-lfs") is None, reason="needs Git LFS, as the build's image and clone have it")
+def test_the_clone_keeps_a_private_sources_lfs_files_where_the_installs_checkout_finds_them(tmp_path: Path) -> None:
+    """A source with a Git LFS file (v2ecoli's ParCa state, since v2ecoli #1023): the clone puts the file in the shared
+    store, and the install's checkout, made as uv makes it (a local clone of a copy without LFS objects, then a hard
+    reset to the commit), gets the file, not its pointer, through the build's `lfs.storage`. Without that setting the
+    same checkout fails: no remote can serve the object."""
+    lfs_config = tmp_path / "lfs.gitconfig"
+    env = _git_env(tmp_path, lfs_config, GIT_AUTHOR_NAME="a", GIT_AUTHOR_EMAIL="a@a", GIT_COMMITTER_NAME="a",
+                   GIT_COMMITTER_EMAIL="a@a")  # fmt: skip
+    assert _git(env, "lfs", "install", "--skip-repo").returncode == 0  # the filter, as `git lfs install --system`
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    for args in (["init", "-q", "-b", "main"], ["lfs", "track", "*.pkl.gz"]):
+        assert _git(env, *args, cwd=origin).returncode == 0
+    content = os.urandom(4096)
+    (origin / "state.pkl.gz").write_bytes(content)
+    for args in (["add", "."], ["commit", "-qm", "c"]):
+        assert _git(env, *args, cwd=origin).returncode == 0
+    commit = _git(env, "rev-parse", "HEAD", cwd=origin).stdout.strip()
+    # Git LFS reaches a local repository only by a literal file URL, so the source is named by one here
+    private = PrivateBuild(sources=(PrivateSource(f"file://{origin}", commit),), pixi_image=PIXI_IMAGE, lock="")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "pixi").write_text('#!/bin/bash\n[ "$1" = exec ] || exit 2\nwhile [ "$1" != -- ]; do shift; done\n'
+                                  'shift; exec "$@"\n')  # fmt: skip
+    (bin_dir / "pixi").chmod(0o755)
+    work = tmp_path / "work"
+    ran = subprocess.run(  # noqa: S603 the clone container's script, rendered from test constants
+        ["/bin/bash", "-c", clone_script(private, str(work))],
+        env={**env, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    oid = hashlib.sha256(content).hexdigest()
+    assert (work / "git" / build_k8s.LFS_STORE / "objects" / oid[:2] / oid[2:4] / oid).read_bytes() == content
+    assert f"[lfs]\n\tstorage = {build_k8s.BUILD_GIT_MOUNT}/{build_k8s.LFS_STORE}\n" in build_gitconfig(private)
+
+    def checkout(name: str, *config: str) -> subprocess.CompletedProcess[str]:
+        cache = tmp_path / f"{name}-db"  # uv's copy of the source: the commit by its id, no LFS objects
+        assert _git(env, "init", "-q", "--bare", str(cache)).returncode == 0
+        ref = f"+{commit}:refs/commit/{commit}"
+        assert _git(env, "fetch", "-q", f"file://{work}/git/0", ref, cwd=cache).returncode == 0
+        target = tmp_path / name
+        assert _git(env, "clone", "-q", "--local", "--no-checkout", str(cache), str(target)).returncode == 0
+        return _git(env, *config, "reset", "--hard", commit, cwd=target)
+
+    # the install reads the gitconfig the clone wrote, with the clones' folder where the build mounts it
+    mounted = (work / "git" / "gitconfig").read_text().replace(build_k8s.BUILD_GIT_MOUNT, str(work / "git"))
+    lfs_config.write_text(lfs_config.read_text() + mounted)
+    assert checkout("with-store").returncode == 0
+    assert (tmp_path / "with-store" / "state.pkl.gz").read_bytes() == content
+    lfs_config.write_text(lfs_config.read_text().replace("[lfs]", "[not-lfs]"))  # the same, without lfs.storage
+    assert checkout("without-store").returncode != 0  # no remote serves it: the pointer is never installed silently
 
 
 def test_a_private_builds_log_includes_its_clone() -> None:

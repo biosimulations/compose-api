@@ -348,6 +348,7 @@ async def test_a_role_run_is_given_a_token_of_its_own_that_reads_its_private_sou
             f'[url "file://{BUILD_GIT_MOUNT}/0"]\n\tinsteadOf = {V2ECOLI.url}\n\tinsteadOf = {V2ECOLI.url}.git\n'
             f'[url "{NEIGHBOUR_URL}"]\n\tinsteadOf = {NEIGHBOUR_URL}\n'
             "[safe]\n\tdirectory = *\n[uploadpack]\n\tallowAnySHA1InWant = true\n"
+            "[lfs]\n\tstorage = /mnt/lfs\n"
         ),
     }
     assert f"insteadOf = {NEIGHBOUR['install']['git']}" in private["gitconfig"]  # the neighbour fetched as itself

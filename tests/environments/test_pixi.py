@@ -200,7 +200,8 @@ def test_the_definition_copies_its_files_in_records_their_hashes_and_installs_th
     lock_hash = hashlib.sha256(files["pixi.lock"].encode()).hexdigest()
     assert f"org.biosimulations.compose.pixi-lock.sha256 {lock_hash}" in definition
     assert 'export COMPOSE_RUNNER_TYPES="pbsim_common:standard_types"' in definition
-    assert "apt-get install -y --no-install-recommends git" in definition  # git sources need the executable
+    assert "apt-get install -y --no-install-recommends git git-lfs ca-certificates" in definition  # git sources need it
+    assert "\ngit lfs install --system\n" in definition  # a source's Git LFS files replace their pointers
     assert f"LD_LIBRARY_PATH={pixi.WORKSPACE}/.pixi/envs/default/lib" in definition  # libroadrunner finds libpython
     # the runscript is run by /bin/sh, which has no `source`: it hands pixi's activation to bash
     assert f'exec /bin/bash -c \'source {pixi.SHELL_HOOK} && exec python {pixi.RUNNER} "$@"\' runner "$@"' in definition
