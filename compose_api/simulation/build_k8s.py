@@ -311,6 +311,9 @@ PIXI_TOML_ENV = "PIXI_TOML_B64"
 LOCKED = "pixi.lock"
 LOCK_ERROR = "lock.err"
 GIT_SPEC = "git"  # from conda-forge, for the git sources a lock resolves (viva-pde-particle's, first: 7c-5)
+GIT_LFS_SPEC = (
+    "git-lfs"  # from conda-forge, for a private source's Git LFS files (v2ecoli's ParCa state, since v2ecoli #1023)
+)
 
 
 EVIDENCE_ERROR = "evidence.err"
@@ -584,6 +587,11 @@ GIT_DIR = f"{WORK_DIR}/git"
 # with nearly all of its hour left. A pod that waits longer fails to clone, and its build with it.
 BUILD_TOKEN_LIFETIME_SECONDS = 55 * 60
 BUILD_GIT_MOUNT = "/mnt"  # a bind needs a destination the base image has; the pixi image has /mnt
+# The private sources' Git LFS objects, in one store beside their clones (objects are named by their content's hash,
+# so the sources share it). The install's git reads them through `lfs.storage` (`gitconfig_for`): it checks a source
+# out from a copy of the clone that has no LFS objects of its own (uv's cache), and Git LFS reaches a file URL only
+# through a literal `file://` remote, never through `insteadOf`, so no remote can serve them.
+LFS_STORE = "lfs"
 CLONE_CONTAINER = "clone"
 _LOCKED_GIT_URL = re.compile(r"git\+(https://[^\s?#]+)")
 
@@ -620,16 +628,24 @@ def gitconfig_for(sources: Sequence[PrivateSource], urls: Iterable[str]) -> str:
         if any(url.startswith(spelling) for spelling in spellings):
             lines += [f'[url "{url}"]', f"\tinsteadOf = {url}"]
     lines += ["[safe]", "\tdirectory = *", "[uploadpack]", "\tallowAnySHA1InWant = true"]
+    lines += ["[lfs]", f"\tstorage = {BUILD_GIT_MOUNT}/{LFS_STORE}"]
     return "\n".join(lines) + "\n"
 
 
 def clone_script(private: PrivateBuild, work: str = WORK_DIR) -> str:
     """UNPRIVILEGED, before the build, with the token: each private repository's locked commit fetched into the work
-    volume ``work`` (git from conda-forge, as in a lock Job), then the gitconfig the build reads them through."""
-    git, git_dir, home = f"pixi exec --spec {GIT_SPEC} -- git", f"{work}/git", f"{work}/clone"
+    volume ``work`` (git and Git LFS from conda-forge, as in a lock Job), with its Git LFS files in the shared store
+    (`LFS_STORE`), then the gitconfig the build reads them through."""
+    git, git_dir, home = f"pixi exec --spec {GIT_SPEC} --spec {GIT_LFS_SPEC} -- git", f"{work}/git", f"{work}/clone"
+    store = shlex.quote(f"{git_dir}/{LFS_STORE}")
     fetches = "".join(
         f"{git} init -q {git_dir}/{i}\n"
         f"{git} -C {git_dir}/{i} fetch -q --depth 1 {shlex.quote(s.url)} {shlex.quote(s.commit)}\n"
+        # the commit's Git LFS files (none for a source without LFS rules), then into the shared store: lfs.storage
+        # would also send the fetch to look for them there at the source
+        f"{git} -C {git_dir}/{i} lfs fetch {shlex.quote(s.url)} {shlex.quote(s.commit)}\n"
+        f"if [ -d {git_dir}/{i}/.git/lfs/objects ]; then mkdir -p {store}/objects && "
+        f"cp -R {git_dir}/{i}/.git/lfs/objects/. {store}/objects/; fi\n"
         for i, s in enumerate(private.sources)
     )
     return (
