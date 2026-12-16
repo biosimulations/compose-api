@@ -3,7 +3,8 @@
 The API process takes the artifact: it mints a read token from the builder GitHub App (the one the builder repositories
 grant `actions` to, never the private-source App), streams the zip to a staging folder on the shared store, and revokes
 the token, all before the conversion Job exists. The Job (`simulation/build_k8s.artifact_job`) opens the archive and
-makes the SIF with no token and no network. `convert` removes the staging folder whatever happens. `release` deletes the
+makes the SIF with no token and no network. `convert` removes the staging folder when its Job has ended or could not be
+made; a cancelled conversion leaves it to `sweep_staging`, since its Job may still be reading it. `release` deletes the
 artifact and marks it consumed, and the caller runs it only once the SIF is on the store.
 """
 
@@ -122,9 +123,16 @@ async def convert(
     staging = await stage(record, conversion_name(simulator_version, suffix), transport=transport)
     try:
         run = await submit_artifact(simulator_version, record, staging, hpc_db, suffix)
-        return await _awaited(run, hpc_db)
-    finally:
+        converted = await _awaited(run, hpc_db)
+    except asyncio.CancelledError:
+        # a restart or a cancelled request does not end the Job, which may not have opened the zip yet, and whoever asks
+        # next joins its run: the folder is left to `sweep_staging`, which removes it once no Job can be reading it
+        raise
+    except BaseException:
         await asyncio.to_thread(_remove, staging)
+        raise
+    await asyncio.to_thread(_remove, staging)
+    return converted
 
 
 async def stage(record: dict[str, Any], job_name: str, *, transport: httpx.AsyncBaseTransport | None = None) -> Path:

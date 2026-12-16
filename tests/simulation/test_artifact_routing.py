@@ -1,9 +1,10 @@
 """Where a private build's image comes from (docs/plan-builder-versions.md, step 6). The builder record's artifact
 decides the conversion path; a docker-archive without one is never pulled or built; a consumed artifact cannot be made
 again; an expired one says so. The API stages the artifact's zip and revokes its read token BEFORE the conversion Job
-exists, the staged folder never outlives the conversion, and the artifact is released only once its SIF is on the store.
-Tokens are the builder App's, revoked in order."""
+exists, the staged folder never outlives the conversion's Job, and the artifact is released only once its SIF is on the
+store. Tokens are the builder App's, revoked in order."""
 
+import asyncio
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -264,6 +265,27 @@ async def test_the_staged_zip_is_removed_whether_the_conversion_succeeds_or_fail
 
 
 @pytest.mark.asyncio
+async def test_a_cancelled_conversion_leaves_the_staged_zip_to_the_sweep_for_its_job_may_still_read_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Falsified if the staged zip were removed while the Job that reads it may still be running (a restart or a
+    cancelled request does not end the Job, and whoever asks next joins its run): it stays, and `sweep_staging` removes
+    it once no Job can be reading it."""
+    order: list[str] = []
+    _order_of(monkeypatch, order)
+
+    async def cancelled(*_args: Any) -> Any:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(conversion, "wait_for_build", cancelled)
+    with override_settings(**SETTINGS), pytest.raises(asyncio.CancelledError):
+        await _convert(RECORD)
+    assert (_staging_of() / STAGED_ZIP).read_bytes() == b"zip"
+    _age(_staging_of(), 7200 + 3600 + 60)
+    assert conversion.sweep_staging(7200 + 3600) == [_staging_of().name]
+
+
+@pytest.mark.asyncio
 async def test_a_job_that_cannot_be_made_still_removes_the_staged_zip(monkeypatch: pytest.MonkeyPatch) -> None:
     order: list[str] = []
     _order_of(monkeypatch, order)
@@ -280,8 +302,9 @@ async def test_a_job_that_cannot_be_made_still_removes_the_staged_zip(monkeypatc
 
 @pytest.mark.asyncio
 async def test_the_staged_folder_is_owner_only_and_named_for_its_job(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Falsified if another user of the shared store could read the staged archive, or if the Job could not be told its
-    folder by its own name (the Job mounts that folder alone)."""
+    """Falsified if another user of the shared store could read the staged folder (the zip's own mode is the download's:
+    tests/environments/test_builder_artifacts.py), or if the Job could not be told its folder by its own name (the Job
+    mounts that folder alone)."""
     order: list[str] = []
     _order_of(monkeypatch, order)
     seen: list[Path] = []
@@ -289,7 +312,6 @@ async def test_the_staged_folder_is_owner_only_and_named_for_its_job(monkeypatch
     async def submit(_version: Any, _record: Any, staging: Path, *_args: Any) -> Any:
         seen.append(staging)
         assert oct(staging.stat().st_mode & 0o777) == "0o700"
-        assert oct((staging / STAGED_ZIP).stat().st_mode & 0o777) in ("0o644", "0o600")
         return SimpleNamespace(database_id=11, external_id="convert-x")
 
     monkeypatch.setattr(conversion, "submit_artifact", submit)
