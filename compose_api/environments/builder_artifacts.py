@@ -89,7 +89,11 @@ async def download_zip(
             async with client.stream(
                 "GET", f"/repos/{repository}/actions/artifacts/{artifact_id}/zip", follow_redirects=True
             ) as answer:
-                answer.raise_for_status()
+                try:
+                    answer.raise_for_status()
+                except httpx.HTTPStatusError as e:
+                    # the blob's URL, which httpx's own message carries whole, ends in a signature: no traceback may
+                    raise httpx.HTTPStatusError(describe(e), request=e.request, response=e.response) from None
                 written = 0
                 fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(fd, "wb") as out:

@@ -2,6 +2,21 @@ import logging
 import os
 import sys
 
+import httpx
+
+
+class QueryFreeURLs(logging.Filter):
+    """Keeps the query out of the URLs a record carries: httpx logs every request it makes, each hop of a redirect
+    included, and the last hop of an artifact download is a blob URL whose query is a signature."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(a.copy_with(query=None) if isinstance(a, httpx.URL) else a for a in record.args)
+        return True
+
+
+QUERY_FREE_URLS = QueryFreeURLs()
+
 
 def setup_logging(logger: logging.Logger) -> None:
     # Create a root logger
@@ -22,3 +37,5 @@ def setup_logging(logger: logging.Logger) -> None:
     # Add the console handler to the root logger and uvicorn logger
     root_logger.addHandler(console_handler)
     logger.addHandler(console_handler)
+
+    logging.getLogger("httpx").addFilter(QUERY_FREE_URLS)

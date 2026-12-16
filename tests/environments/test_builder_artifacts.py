@@ -5,6 +5,7 @@ check (tests/environments/test_artifact_extract.py)."""
 
 import io
 import stat
+import traceback
 import zipfile
 from pathlib import Path
 
@@ -234,6 +235,30 @@ async def test_a_refused_redirect_target_keeps_its_signature_out_of_the_line_and
     assert "SECRETSIG" not in line and "sig=" not in line
     assert "403" in line and "blob.example.net/a.zip" in line
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_redirect_target_raises_an_error_with_no_signature_in_it_or_its_traceback(
+    tmp_path: Path,
+) -> None:
+    """Falsified if the error a refused download raises carried the signed blob URL whole: httpx's own message for a
+    failed response names its URL with the query, and the service logs the traceback of what it raises, causes
+    included."""
+    with pytest.raises(httpx.HTTPStatusError) as failure:
+        await download_zip(
+            REPO,
+            RUN,
+            ARTIFACT,
+            "tok",
+            tmp_path / "image.zip",
+            len(TAR),
+            MAX,
+            transport=_redirect_to_a_signed_blob(_zip({"image.tar": TAR})),
+        )
+    shown = "".join(traceback.format_exception(failure.value))
+    assert "SECRETSIG" not in shown and "sig=" not in shown
+    assert "403" in shown and "blob.example.net/a.zip" in shown
+    assert failure.value.response.status_code == 403  # still the error callers read the status of
 
 
 @pytest.mark.asyncio
