@@ -8,15 +8,12 @@ that changes one and not the other fails this test. The policy selects the label
 only those pods carry it.
 """
 
-import shutil
-import subprocess
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-import pytest
 import yaml
 
-from compose_api.config import REPO_ROOT
 from compose_api.simulation.build_k8s import (
     ARTIFACT_NETWORK_LABEL,
     ARTIFACT_NETWORK_NONE,
@@ -28,43 +25,24 @@ from compose_api.simulation.build_k8s import (
     lock_job,
     uv_lock_job,
 )
+from tests.common.test_deployment_auth0_config import (
+    KUSTOMIZE,
+    LOCAL_OVERLAY,
+    PRODUCTION_ENV,
+    _read_env,
+    _render_overlay,
+    _rendered_api_config,
+)
 
-KUSTOMIZE = Path(REPO_ROOT) / "kustomize"
 RKE = KUSTOMIZE / "overlays" / "compose-api-rke"
-LOCAL = KUSTOMIZE / "overlays" / "compose-api-local"
-PRODUCTION_ENV = KUSTOMIZE / "config" / "compose-api-rke" / "api.env"
 ACCOUNTS = "compose-api-accounts"
 IMAGE = "ghcr.io/biosimulations/compose-api"
 
 
-def _env(path: Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    for line in path.read_text().splitlines():
-        if line.strip() and not line.lstrip().startswith("#"):
-            key, _, value = line.partition("=")
-            values[key.strip()] = value
-    return values
-
-
-def _render(overlay: Path) -> list[dict[str, Any]]:
-    kubectl = shutil.which("kubectl")
-    if kubectl is None:
-        pytest.fail("kubectl (kubectl kustomize) is required to render the overlays")
-    result = subprocess.run(  # noqa: S603
-        [kubectl, "kustomize", str(overlay)], check=True, capture_output=True, text=True
-    )
-    return [d for d in yaml.safe_load_all(result.stdout) if isinstance(d, dict)]
-
-
-def _named(documents: list[dict[str, Any]], kind: str, prefix: str) -> list[dict[str, Any]]:
+def _named(documents: Sequence[Mapping[str, Any]], kind: str, prefix: str) -> list[Mapping[str, Any]]:
     return [
         d for d in documents if d.get("kind") == kind and str(d.get("metadata", {}).get("name", "")).startswith(prefix)
     ]
-
-
-def _api_config(documents: list[dict[str, Any]]) -> dict[str, str]:
-    [config] = _named(documents, "ConfigMap", "api-config")
-    return {str(k): str(v) for k, v in config["data"].items()}
 
 
 def _image_tag(overlay: Path) -> str:
@@ -74,8 +52,8 @@ def _image_tag(overlay: Path) -> str:
 
 
 def test_the_rke_overlay_renders_the_passwd_entry_for_the_configured_service_user() -> None:
-    env = _env(PRODUCTION_ENV)
-    [accounts] = _named(_render(RKE), "ConfigMap", ACCOUNTS)
+    env = _read_env(PRODUCTION_ENV)
+    [accounts] = _named(_render_overlay(RKE), "ConfigMap", ACCOUNTS)
     assert accounts["metadata"]["name"] == ACCOUNTS
     line = accounts["data"]["passwd"].rstrip("\n")
     fields = line.split(":")
@@ -85,8 +63,8 @@ def test_the_rke_overlay_renders_the_passwd_entry_for_the_configured_service_use
 
 
 def test_the_rke_overlay_names_the_accounts_configmap_and_the_release_artifact_image() -> None:
-    documents = _render(RKE)
-    config = _api_config(documents)
+    documents = _render_overlay(RKE)
+    config = _rendered_api_config(documents)
     assert config["BUILD_K8S_ACCOUNTS_CONFIGMAP"] == ACCOUNTS
     assert len(_named(documents, "ConfigMap", ACCOUNTS)) == 1
     assert config["BUILD_K8S_ARTIFACT_IMAGE"] == f"{IMAGE}:{_image_tag(RKE)}", (
@@ -95,9 +73,9 @@ def test_the_rke_overlay_names_the_accounts_configmap_and_the_release_artifact_i
 
 
 def test_the_local_overlay_renders_neither_the_configmap_nor_the_artifact_settings() -> None:
-    documents = _render(LOCAL)
+    documents = _render_overlay(LOCAL_OVERLAY)
     assert _named(documents, "ConfigMap", ACCOUNTS) == []
-    config = _api_config(documents)
+    config = _rendered_api_config(documents)
     assert config.get("BUILD_K8S_ARTIFACT_IMAGE", "") == ""
     assert config.get("BUILD_K8S_ACCOUNTS_CONFIGMAP", "") == ""
     assert _named(documents, "NetworkPolicy", "") == []
@@ -122,7 +100,7 @@ def _artifact_pod_labels() -> dict[str, str]:
 def test_the_rke_overlay_renders_a_policy_that_selects_the_artifact_pods_and_allows_nothing() -> None:
     """Falsified if the rendered policy did not select the label the artifact Job's pod carries (the pod would have a
     network), or allowed anything in either direction (a rule would be listed, or a direction left ungoverned)."""
-    [policy] = _named(_render(RKE), "NetworkPolicy", POLICY)
+    [policy] = _named(_render_overlay(RKE), "NetworkPolicy", POLICY)
     spec = policy["spec"]
     selector = spec["podSelector"]["matchLabels"]
     assert selector == {ARTIFACT_NETWORK_LABEL: ARTIFACT_NETWORK_NONE}
@@ -144,8 +122,20 @@ def test_only_the_artifact_jobs_pods_carry_the_label_the_policy_selects() -> Non
     ]
     for job in others:
         assert ARTIFACT_NETWORK_LABEL not in (job.spec.template.metadata.labels or {}), job.metadata.name
-    for document in _render(RKE):
+    rendered: list[Any] = _render_overlay(RKE)
+    for document in rendered:
         if document.get("kind") == "NetworkPolicy":
             continue
         labels = document.get("spec", {}).get("template", {}).get("metadata", {}).get("labels", {})
         assert ARTIFACT_NETWORK_LABEL not in labels, document["metadata"]["name"]
+
+
+def test_the_api_may_read_only_the_accounts_configmap_its_settings_name() -> None:
+    """Falsified if the API's service account could read any ConfigMap of its namespace (it reads one: whether the
+    passwd ConfigMap the artifact Jobs mount is deployed), or if the one it may read were not the one its settings name
+    (every artifact build would then stop at a refusal that is not a missing ConfigMap)."""
+    documents = _render_overlay(RKE)
+    [role] = _named(documents, "Role", "compose-api-builds")
+    [rule] = [r for r in role["rules"] if "configmaps" in r["resources"]]
+    assert rule["verbs"] == ["get"]
+    assert rule["resourceNames"] == [_rendered_api_config(documents)["BUILD_K8S_ACCOUNTS_CONFIGMAP"]]

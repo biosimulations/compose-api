@@ -26,6 +26,7 @@ rules:
     verbs: ["create"]
   - apiGroups: [""]
     resources: ["configmaps"]
+    resourceNames: ["compose-api-accounts"]  # BUILD_K8S_ACCOUNTS_CONFIGMAP (tests/common/test_artifact_deployment.py)
     verbs: ["get"]  # whether an artifact Job's passwd ConfigMap is deployed, before its Job is made
 
 ---
