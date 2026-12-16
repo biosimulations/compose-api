@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import pytest
 
+from compose_api.config import override_settings
 from compose_api.db.database_service import DatabaseServiceSQL
 from compose_api.db.services.environments_db import (
     BuilderBuild,
@@ -634,28 +635,71 @@ async def test_a_report_is_taken_only_from_the_repository_its_run_was_dispatched
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("role_builder_repository")
-@pytest.mark.parametrize(
-    ("image", "why"),
-    [
-        (ARTIFACT, "a private build's image artifact cannot be taken yet"),
-        ({"digest": DIGEST}, "a role's private repository's image cannot be pulled: its run reports its artifact"),
-    ],
-)
-async def test_a_private_repositorys_report_is_refused_until_its_artifact_can_be_made_an_image(
+async def test_a_private_repositorys_report_naming_a_digest_is_refused(
     database_service: DatabaseServiceSQL,
     http_api_client: httpx.AsyncClient,
     github_actions: FakeGitHubActions,
     pulls: list[tuple[EnvironmentVersion, SimulatorVersion]],
-    image: dict[str, Any],
-    why: str,
 ) -> None:
-    """Falsified if a role's run's report is taken as a public one's: its image would be named in its private package,
-    which the cluster cannot pull, or its artifact taken before anything brings it to the cluster. The version fails
-    saying why, and nothing is pulled."""
+    """Falsified if a role's run's digest were taken as a pullable image: a role package cannot be pulled, so the
+    version fails saying why, and nothing is pulled."""
+    why = "a role's private repository's image cannot be pulled: its run reports its artifact"
     version = await _dispatched(database_service, repository=ROLE_REPOSITORY)
-    body = {**_report(digest=None), **image}
+    body = {**_report(digest=None), "digest": DIGEST}
     answer = await http_api_client.post("/builder/report", headers=_token(github_actions, **role_claims()), json=body)
     assert answer.status_code == 422, answer.text
+    assert answer.json()["detail"] == TAKE + why
+    stored = await _stored(database_service, version)
+    assert (stored.state, stored.failure, stored.image, pulls) == (VersionState.FAILED, TAKE + why, None, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("role_builder_repository")
+async def test_a_private_build_is_taken_as_its_artifact_and_never_pulled(
+    database_service: DatabaseServiceSQL,
+    http_api_client: httpx.AsyncClient,
+    github_actions: FakeGitHubActions,
+    pulls: list[tuple[EnvironmentVersion, SimulatorVersion]],
+) -> None:
+    """Falsified if a private build's artifact were pulled, or its image named anywhere but the builder package by its
+    sha256: the image is the docker-archive's hash in the role's package, recorded with the artifact's facts."""
+    version = await _dispatched(database_service, repository=ROLE_REPOSITORY)
+    body = {**_report(digest=None), **ARTIFACT}
+    answer = await http_api_client.post("/builder/report", headers=_token(github_actions, **role_claims()), json=body)
+    assert answer.status_code == 202, answer.text
+    stored = await _stored(database_service, version)
+    assert stored.state == VersionState.BUILDING
+    assert stored.image == f"ghcr.io/vivarium-collective/compose-builder-v2ecoli@sha256:{ARTIFACT['image_sha256']}"
+    assert stored.spec["builder"]["artifact"] == {
+        "run_id": RUN,
+        "repository": ROLE_REPOSITORY.name,
+        "repository_id": ROLE_REPOSITORY.repository_id,
+        "image_artifact_id": ARTIFACT["image_artifact_id"],
+        "image_sha256": ARTIFACT["image_sha256"],
+        "image_bytes": ARTIFACT["image_bytes"],
+    }
+    assert [v.database_id for v, _ in pulls] == [version.database_id]  # the build starts; how it runs is ensure_image's
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("role_builder_repository")
+async def test_an_artifact_over_the_cap_fails_the_version_before_anything_is_recorded(
+    database_service: DatabaseServiceSQL,
+    http_api_client: httpx.AsyncClient,
+    github_actions: FakeGitHubActions,
+    pulls: list[tuple[EnvironmentVersion, SimulatorVersion]],
+) -> None:
+    """Falsified if an oversized artifact reached the conversion Job: the version fails with the reason, its image is
+    never recorded, and nothing is pulled."""
+    version = await _dispatched(database_service, repository=ROLE_REPOSITORY)
+    big = {**ARTIFACT, "image_bytes": 1_000}
+    body = {**_report(digest=None), **big}
+    with override_settings(builder_artifact_max_bytes=999):
+        answer = await http_api_client.post(
+            "/builder/report", headers=_token(github_actions, **role_claims()), json=body
+        )
+    assert answer.status_code == 422, answer.text
+    why = "the image is 1000 bytes: over the 999-byte cap, so it is not taken"
     assert answer.json()["detail"] == TAKE + why
     stored = await _stored(database_service, version)
     assert (stored.state, stored.failure, stored.image, pulls) == (VersionState.FAILED, TAKE + why, None, [])

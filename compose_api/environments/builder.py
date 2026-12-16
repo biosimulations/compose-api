@@ -38,9 +38,10 @@ from compose_api.simulation.build_k8s import (
     inspection_of,
     readings_script,
 )
+from compose_api.simulation.containerization import ContainerizationFileRepr
 from compose_api.simulation.hpc_utils import get_singularity_hash
 from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion, VersionState
-from compose_api.simulation.prebuilt import prebuilt_definition
+from compose_api.simulation.prebuilt import artifact_definition, prebuilt_definition
 
 if TYPE_CHECKING:
     from compose_api.environments.contents import Readings
@@ -902,13 +903,52 @@ async def take_report(
     if word.repository.role is not None:
         if report.digest is not None:
             raise ReportError("a role's private repository's image cannot be pulled: its run reports its artifact")
-        # until its artifact can be brought to the cluster and made an image there (docs/plan-builder-versions.md)
-        raise ReportError("a private build's image artifact cannot be taken yet")
+        return await _take_artifact_report(database_service, version, word, report)
     if report.digest is None:
         raise ReportError("the public builder repository's run pushes its image: it reports the image's digest")
     read = await asyncio.to_thread(judged, version, report)  # bounded, but CPU: off the event loop
     image = image_of(word.repository, report.digest)
-    definition = prebuilt_definition(image)
+    return await _record(database_service, version, word, report, read, prebuilt_definition(image), image, None)
+
+
+async def _take_artifact_report(
+    database_service: DatabaseService, version: EnvironmentVersion, word: RunWord, report: BuilderReport
+) -> tuple[ReportOutcome, EnvironmentVersion | None, SimulatorVersion]:
+    """A private build's report: its image is the artifact the run uploaded, not a pull. Refused before anything is
+    recorded when the image exceeds the cap (``builder_artifact_max_bytes``): the conversion Job never starts for it.
+
+    The image's name is the builder package and the artifact's sha256 (``image_of``-style, so `in_package` recognises
+    it). It is a docker-archive's digest, not a registry manifest digest: no pull ever uses it (a role package cannot
+    be pulled), and the simulator is keyed by the same hash."""
+    sha256, size, artifact_id = report.image_sha256, report.image_bytes, report.image_artifact_id
+    if sha256 is None or size is None or artifact_id is None:
+        raise ReportError("a private build's report must give its image's artifact, sha256 and size")
+    cap = get_settings().builder_artifact_max_bytes
+    if size > cap:
+        raise ReportError(f"the image is {size} bytes: over the {cap}-byte cap, so it is not taken")
+    read = await asyncio.to_thread(judged, version, report)  # bounded, but CPU: off the event loop
+    image = f"{package_of(word.repository)}@sha256:{sha256}"
+    artifact = {
+        "run_id": word.run_id,
+        "repository": word.repository.name,
+        "repository_id": word.repository.repository_id,
+        "image_artifact_id": artifact_id,
+        "image_sha256": sha256,
+        "image_bytes": size,
+    }
+    return await _record(database_service, version, word, report, read, artifact_definition(sha256), image, artifact)
+
+
+async def _record(
+    database_service: DatabaseService,
+    version: EnvironmentVersion,
+    word: RunWord,
+    report: BuilderReport,
+    read: "Readings",
+    definition: ContainerizationFileRepr,
+    image: str,
+    artifact: dict[str, Any] | None,
+) -> tuple[ReportOutcome, EnvironmentVersion | None, SimulatorVersion]:
     lock = pixi.PixiLock(report.lock)
     simulator_db = database_service.get_simulator_db()
     async with simulator_db.container_lock(get_singularity_hash(definition)):
@@ -921,6 +961,7 @@ async def take_report(
             installed=read.installed,
             interfaces=read.interfaces,
             findings=read.findings,
+            artifact=artifact,
         )
         outcome, stood = await database_service.get_environments_db().take_builder_report(
             version.database_id, word.run_id, build

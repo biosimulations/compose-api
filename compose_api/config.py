@@ -267,6 +267,15 @@ class Settings(BaseSettings):
     # never ends, or a GitHub that cannot be asked.
     builder_watch_interval_seconds: Annotated[int, Field(gt=0)] = 300
     builder_run_deadline_seconds: Annotated[int, Field(gt=0)] = 24 * 3600
+    # The largest image a private build may report (bytes: its image.tar), refused before any download. The
+    # conversion's scratch volume is four times this (build_k8s.SCRATCH_CAP_FACTOR): the zip, the archive, apptainer's
+    # temporary and cache files and the SIF. Kubelet evicts a pod that writes past it; it is not a quota.
+    builder_artifact_max_bytes: Annotated[int, Field(gt=0)] = 2 * 1024**3
+    # The compose-api image, at the tag the API runs, that the artifact download (`python -m
+    # compose_api.environments.builder_artifacts`) runs in: already trusted and pulled in the namespace.
+    build_k8s_fetch_image: str = ""
+    # the ConfigMap whose ``passwd`` key names the service uid for the artifact Jobs (apptainer needs that entry)
+    build_k8s_accounts_configmap: str = ""
     # The minutes a calendar month's builds in the access roles' private builder repositories may spend together, on
     # the minutes their organization's plan gives private repositories (GitHub Free: 2,000 a month, shared with every
     # other private repository there; past them a run is billed or refused). Each run counts at its longest (the sum of
@@ -396,6 +405,22 @@ class Settings(BaseSettings):
                 f" so it would let anyone who signs in {what}. Name a role only administrators hold, or leave it empty"
             )
         return value
+
+    @model_validator(mode="after")
+    def _role_builds_need_their_artifact_settings(self) -> Self:
+        # Fails at startup rather than spending a role's build minutes on a run that could never be converted.
+        if not self.builder_role_repositories:
+            return self
+        if self.build_backend != "k8s":
+            raise ValueError(
+                "BUILDER_ROLE_REPOSITORIES needs BUILD_BACKEND=k8s: a role's build is converted in the cluster"
+            )
+        if not (self.build_k8s_fetch_image and self.build_k8s_accounts_configmap):
+            raise ValueError(
+                "BUILDER_ROLE_REPOSITORIES needs BUILD_K8S_FETCH_IMAGE and BUILD_K8S_ACCOUNTS_CONFIGMAP: a role's "
+                "build is converted from its artifact, and cannot be without them"
+            )
+        return self
 
 
 @lru_cache

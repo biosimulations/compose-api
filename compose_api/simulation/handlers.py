@@ -44,7 +44,7 @@ from compose_api.simulation.models import (
     SubmissionState,
     Visibility,
 )
-from compose_api.simulation.prebuilt import prebuilt_image_of
+from compose_api.simulation.prebuilt import is_archive_definition, prebuilt_image_of
 from compose_api.simulation.simulation_service import SimulationService
 
 logger = logging.getLogger(__name__)
@@ -219,6 +219,50 @@ async def _image_ready(simulator_db: SimulatorDatabaseService, simulator_version
     return await simulator_db.get_downloaded_simulator(simulator_id=simulator_version.database_id) is not None
 
 
+async def _converted_from_artifact(
+    simulator_version: SimulatorVersion,
+    simulator_db: SimulatorDatabaseService,
+    hpc_db: HPCDatabaseService,
+    environments_db: EnvironmentsDatabaseService,
+    random_string: str,
+) -> bool:
+    """Whether the image is a private build's, made from its run's artifact (True), which the version's builder record
+    alone says (never the definition's text). A docker-archive without that record is never pulled nor built."""
+    from compose_api.environments.artifact_conversion import (
+        ARCHIVE_WITHOUT_ARTIFACT_REASON,
+        ImageUnavailable,
+        convert,
+        release,
+    )
+
+    recorded = await environments_db.builder_artifact_of(simulator_version.container_def_hash)
+    if recorded is None:
+        if is_archive_definition(simulator_version.container_def):
+            raise ImageUnavailable(ARCHIVE_WITHOUT_ARTIFACT_REASON)
+        return False
+    version_id, record = recorded
+    run = await convert(simulator_version, version_id, record, hpc_db, random_string)
+    await _record_sif(simulator_db, simulator_version, run.database_id, "conversion")
+    # the artifact goes only once its SIF is on the store. Without the store's records (a Docker engine) nothing is
+    # verified, so the artifact is kept to its retention and not marked consumed.
+    if images.tracked():
+        await release(record["repository"], record["image_artifact_id"], version_id, environments_db)
+    return True
+
+
+async def _record_sif(
+    simulator_db: SimulatorDatabaseService, simulator_version: SimulatorVersion, run_id: int | None, what: str
+) -> None:
+    """Record the SIF a finished ``what`` left on the store: a pull (``run_id`` None) or the run ``run_id``."""
+    if images.tracked() and await images.record_sif(simulator_db, simulator_version, hpcrun_id=run_id) is None:
+        where = images.sif_location(simulator_version)
+        if run_id is None:
+            raise RuntimeError(f"The pull for simulator {simulator_version.database_id} left no image at {where}")
+        raise RuntimeError(
+            f"The {what} of simulator {simulator_version.database_id} (run {run_id}) completed without writing {where}"
+        )
+
+
 async def _download_or_build_container(
     simulation_service_slurm: SimulationService,
     simulator_version: SimulatorVersion,
@@ -232,6 +276,8 @@ async def _download_or_build_container(
     async with lock:
         # another run may have fetched it while this one waited; a failed build left nothing, so it is tried again
         if await _image_ready(simulator_db, simulator_version):
+            return
+        if await _converted_from_artifact(simulator_version, simulator_db, hpc_db, environments_db, random_string):
             return
         logger.info(
             f"Simulator {simulator_version.database_id} is being downloaded from "
@@ -251,11 +297,7 @@ async def _download_or_build_container(
             logger.exception(f"Failed to download the image of simulator {simulator_version.database_id}.", exc_info=e)
 
         if download_succeeded:
-            if images.tracked() and await images.record_sif(simulator_db, simulator_version) is None:
-                raise RuntimeError(
-                    f"The pull for simulator {simulator_version.database_id} left no image at "
-                    f"{images.sif_location(simulator_version)}"
-                )
+            await _record_sif(simulator_db, simulator_version, None, "the pull")
             return
         # a builder version's image comes from its run alone: never built in this cluster, by any backend, nor a
         # build joined (docs/plan-builder-versions.md, B4a); the image of no other version is asked about
@@ -290,11 +332,7 @@ async def _download_or_build_container(
             logger.exception("Failed to build simulator container", exc_info=e)
             raise e
         build_id = build.database_id if build is not None else None
-        if images.tracked() and await images.record_sif(simulator_db, simulator_version, hpcrun_id=build_id) is None:
-            raise RuntimeError(
-                f"The build of simulator {simulator_version.database_id} (run {build_id}) completed without writing "
-                f"{images.sif_location(simulator_version)}"
-            )
+        await _record_sif(simulator_db, simulator_version, build_id, "build")
 
 
 async def _build_container_and_wait(

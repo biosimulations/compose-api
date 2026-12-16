@@ -80,6 +80,9 @@ WHOLE: dict[str, Any] = {
     "builder_workflow_shas": f"{APPROVED}, {OTHER_COMMIT}",
     "builder_audience": "https://compose.example.org/",
     "builder_app_id": "1024512",
+    # a role's builds are converted from their artifacts: the fetch image and the service user's passwd ConfigMap
+    "build_k8s_fetch_image": "ghcr.io/biosimulations/compose-api:0.7.130",
+    "build_k8s_accounts_configmap": "compose-api-accounts",
 }
 OWNER, NAME = REPOSITORY.name.split("/")
 HTML_URL = f"https://github.com/{REPOSITORY.name}/actions/runs/{RUN}"
