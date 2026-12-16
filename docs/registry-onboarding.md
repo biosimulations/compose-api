@@ -48,12 +48,13 @@ Opened any other way, paste the template's text into the description.
   core reaches only versions made after the release that carries it. Existing versions, mash-ups included, keep theirs, and
   later runs of the same set still use them. process-bigraph 1.11.1 and 1.11.2 no longer require scipy, sympy or matplotlib, as 1.9.1
   did, so an entry that imports one must declare it.
-- vivarium-tyssue's mash-up keeps its version on 1.9.1, which runs as before. On the 1.11.1 core its `sheet-relaxation` case
+- vivarium-tyssue's mash-up has versions 1 and 2 on the 1.9.1 core, which run as before, and version 3 (made at tag 0.1.1)
+  on the 1.11.2 core. On the 1.11.1 core its `sheet-relaxation` case
   failed while the composite was built: bigraph-schema 1.8.3 cannot merge a table (a `Frame`) with no update, which
   bigraph-schema 1.8.4 fixes (bigraph-schema #209). The core is now process-bigraph 1.11.2 and bigraph-schema 1.8.4, and at
-  the entry's pin (tag 0.1.1) the case passes on it through the runner, twice with byte-identical results. A mash-up keeps
+  the entry's pin (tag 0.1.2) the case passes on it through the runner, twice with byte-identical results. A mash-up keeps
   the version it was made with, and a run makes only a mash-up's first version (D7.7), so an administrator makes a new version
-  of that environment for it to take the new pin and the new core.
+  of that environment for it to take the new pin.
 - A package that publishes its own image is registered by an administrator as a version of a named environment (D8.3), which
   needs its own line in `environments.yaml`. If that line declares `user_builds` (the repository, workflow and image its CI
   builds), a builder (`environment_builder_role`) may register an image of any commit of it that the workflow built and attested, as a version they
