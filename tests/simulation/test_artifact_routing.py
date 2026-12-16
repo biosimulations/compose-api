@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from compose_api.config import BuilderRoleRepository, Settings, override_settings
 from compose_api.environments import artifact_conversion as conversion
+from compose_api.environments import lifecycle
 from compose_api.environments.artifact_extract import LINE_PREFIX, STAGED_ZIP
 from compose_api.environments.builder_artifacts import EXPIRED_REASON, ArtifactError, ArtifactExpired
 from compose_api.simulation import handlers
@@ -597,6 +598,77 @@ async def test_a_conversion_sweeps_the_leftovers_of_an_earlier_one_before_it_sta
         _age(left, 600 + conversion.STAGING_GRACE_SECONDS + 60)
         await _convert(RECORD)
     assert not left.exists()
+
+
+async def _watch_until(done: Any, monkeypatch: pytest.MonkeyPatch, passes: list[int] | None = None) -> None:
+    """Run the service's periodic watch (its builder pass stood in for) until ``done()``; at most five seconds."""
+
+    async def watch(_database_service: Any) -> None:
+        if passes is not None:
+            passes.append(len(passes))
+
+    monkeypatch.setattr(lifecycle, "watch_builder_versions", watch)
+    watching = asyncio.create_task(lifecycle.watch_builder_versions_periodically(cast(Any, object()), 0.01))
+    try:
+        async with asyncio.timeout(5):
+            while not done():
+                await asyncio.sleep(0.01)
+    finally:
+        watching.cancel()
+
+
+@pytest.mark.asyncio
+async def test_the_periodic_watch_removes_a_cancelled_conversions_zip_though_no_conversion_is_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Falsified if the zip a cancelled conversion leaves (a restart is one) stayed on the shared store until some later
+    private build started: the service's own watch sweeps it, once no Job can be reading it, and leaves a folder a Job
+    may still be reading (younger than the Job's deadline and the grace) alone. No conversion is started here."""
+    root = get_builder_artifact_staging_root()
+    for name in ("left-by-a-restart", "of-a-running-job"):
+        (root / name).mkdir(parents=True)
+        (root / name / STAGED_ZIP).write_bytes(b"zip")
+    _age(root / "left-by-a-restart", 7200 + 3600 + 60)
+    _age(root / "of-a-running-job", 7200)
+    with override_settings(build_k8s_timeout_seconds=7200):
+        await _watch_until(lambda: not (root / "left-by-a-restart").exists(), monkeypatch)
+    assert (root / "of-a-running-job" / STAGED_ZIP).read_bytes() == b"zip"
+
+
+@pytest.mark.asyncio
+async def test_a_failing_sweep_does_not_stop_the_watch_or_a_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Falsified if housekeeping that raised (a store that cannot be read) ended the periodic watch, which also pulls
+    the builder versions a restart left building, or refused a private build."""
+    swept: list[int] = []
+
+    def failing(_max_age: float) -> list[str]:
+        swept.append(len(swept))
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(conversion, "sweep_staging", failing)
+    passes: list[int] = []
+    await _watch_until(lambda: len(passes) >= 3, monkeypatch, passes)
+    assert len(swept) >= 3
+    order: list[str] = []
+    _order_of(monkeypatch, order)
+    with override_settings(**SETTINGS):
+        await _convert(RECORD)
+    assert "download" in order
+
+
+def test_a_staging_root_that_cannot_be_listed_is_logged_and_sweeps_nothing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Falsified if the sweep raised for a root it could not list (a permission or a stale mount), which is
+    housekeeping's fault and no reason to refuse every private build."""
+
+    class Unlistable:
+        def iterdir(self) -> Any:
+            raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(conversion, "get_builder_artifact_staging_root", lambda: Unlistable())
+    assert conversion.sweep_staging(60) == []
+    assert "staging root could not be listed" in caplog.text
 
 
 def test_an_archive_is_recognised_and_is_never_read_as_a_pull() -> None:

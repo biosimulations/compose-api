@@ -3,9 +3,12 @@
 The API process takes the artifact: it mints a read token from the builder GitHub App (the one the builder repositories
 grant `actions` to, never the private-source App), streams the zip to a staging folder on the shared store, and revokes
 the token, all before the conversion Job exists. The Job (`simulation/build_k8s.artifact_job`) opens the archive and
-makes the SIF with no token and no network. `convert` removes the staging folder when its Job has ended or could not be
-made; a cancelled conversion leaves it to `sweep_staging`, since its Job may still be reading it. `release` deletes the
-artifact and marks it consumed, and the caller runs it only once the SIF is on the store.
+makes the SIF with no token and no network. `convert` removes the staging folder when its conversion ends or fails (a
+Job still running then fails at its extract, and the next request makes it again); a cancelled conversion leaves it to
+`sweep_staging`, since its Job may still be reading it. The sweep runs from the service's periodic watch
+(`lifecycle.watch_builder_versions_periodically`, at startup and then every interval) and before each new conversion, so
+a leftover never waits for the next private build. `release` deletes the artifact and marks it consumed, and the caller
+runs it only once the SIF is on the store.
 """
 
 from __future__ import annotations
@@ -119,7 +122,7 @@ async def convert(
     if in_flight is not None and in_flight.status not in builds.FINISHED:
         logger.info("Joining conversion run %s of simulator %s", in_flight.database_id, simulator_version.database_id)
         return await _awaited(in_flight, hpc_db)
-    await asyncio.to_thread(sweep_staging, settings.build_k8s_timeout_seconds + STAGING_GRACE_SECONDS)
+    await sweep_stale()
     staging = await stage(record, conversion_name(simulator_version, suffix), transport=transport)
     try:
         run = await submit_artifact(simulator_version, record, staging, hpc_db, suffix)
@@ -129,6 +132,8 @@ async def convert(
         # next joins its run: the folder is left to `sweep_staging`, which removes it once no Job can be reading it
         raise
     except BaseException:
+        # the conversion ends here, whatever ended it: a Job still running fails at its extract (the zip is gone) and
+        # the next request for the version makes it again
         await asyncio.to_thread(_remove, staging)
         raise
     await asyncio.to_thread(_remove, staging)
@@ -203,6 +208,9 @@ def sweep_staging(max_age_seconds: float, now: float | None = None) -> list[str]
         entries = list(get_builder_artifact_staging_root().iterdir())
     except FileNotFoundError:
         return []
+    except OSError:  # a store that cannot be listed is housekeeping's fault, never a reason to refuse a conversion
+        logger.exception("The artifact staging root could not be listed")
+        return []
     swept: list[str] = []
     for entry in entries:
         try:
@@ -214,6 +222,16 @@ def sweep_staging(max_age_seconds: float, now: float | None = None) -> list[str]
     if swept:
         logger.info("Removed stale artifact staging folders: %s", ", ".join(sorted(swept)))
     return swept
+
+
+async def sweep_stale() -> None:
+    """One pass of `sweep_staging` at the age no Job can still be reading (its own deadline and the grace). Called by
+    the service's periodic watch and before each conversion. A failure is logged, never raised: housekeeping stops
+    neither the watch nor a conversion."""
+    try:
+        await asyncio.to_thread(sweep_staging, get_settings().build_k8s_timeout_seconds + STAGING_GRACE_SECONDS)
+    except Exception:
+        logger.exception("Sweeping the artifact staging folders failed")
 
 
 async def _awaited(run: HpcRun, hpc_db: HPCDatabaseService) -> HpcRun:

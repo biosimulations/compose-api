@@ -261,8 +261,10 @@ it, in this order:
    docker-archive:image.tar` in scratch. `copy`, the only step that mounts the shared store whole, copies the SIF
    through a partial file and a rename. Every step is the service user with every capability dropped, the runtime's
    default seccomp profile and a read-only root filesystem; scratch is an emptyDir of four times the size cap.
-3. The staging folder is removed when the conversion ends, however it ends, and a restart's leftovers are swept (a
-   folder untouched for longer than a Job's own deadline and an hour). The run's artifact is deleted from GitHub, and
+3. The staging folder is removed when the conversion ends or fails. A cancelled conversion (a restart is one) leaves
+   it, since its Job may still be reading it, and the service sweeps it: at startup, every watch interval (five
+   minutes by default) and before each conversion, once it has been untouched for longer than a Job's own deadline
+   and an hour. The run's artifact is deleted from GitHub, and
    the version marked consumed, only once the SIF is on the store; a consumed artifact is never converted again.
 A step's failure is one line in its log, which the version's page shows as the reason (a pod that could reach the
 network says which address it reached).
