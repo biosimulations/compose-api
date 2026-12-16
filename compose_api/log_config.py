@@ -39,3 +39,6 @@ def setup_logging(logger: logging.Logger) -> None:
     logger.addHandler(console_handler)
 
     logging.getLogger("httpx").addFilter(QUERY_FREE_URLS)
+    # httpcore, below httpx, logs every response's headers at DEBUG, a redirect's Location (the signed blob URL) among
+    # them, and the filter above cannot reach a header's bytes: it stays at WARNING whatever LOGGER_LEVEL is
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
