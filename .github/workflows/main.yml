@@ -58,11 +58,13 @@ jobs:
       # The private-build conversion Job runs this module in the image with the image's own interpreter
       # (build_k8s.ARTIFACT_PYTHON); a unit test of that path proves nothing about the image. Given no settings the step
       # must fail the way a step fails (exit 1, one line the service reads back), not with an import error or a
-      # missing interpreter.
+      # missing interpreter. It runs as the Job's pod does: production's service user (a file of the image that user
+      # cannot read fails here), a read-only root, no network and no capability.
+      # tests/common/test_artifact_deployment.py holds this command to the Job's and to production's uid and gid.
       - name: The conversion Job's step starts in the image
         run: |
           set +e
-          out=$(docker run --rm compose-api:ci /app/.venv/bin/python -m compose_api.environments.artifact_extract extract 2>&1)
+          out=$(docker run --rm --read-only --network none --cap-drop ALL --user 16997:10000 compose-api:ci /app/.venv/bin/python -m compose_api.environments.artifact_extract extract 2>&1)
           code=$?
           set -e
           echo "$out"

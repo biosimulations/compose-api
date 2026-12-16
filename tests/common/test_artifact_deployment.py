@@ -15,8 +15,10 @@ from typing import Any
 import yaml
 
 from compose_api.simulation.build_k8s import (
+    ARTIFACT_MODULE,
     ARTIFACT_NETWORK_LABEL,
     ARTIFACT_NETWORK_NONE,
+    ARTIFACT_PYTHON,
     BuildSite,
     Inspection,
     artifact_job,
@@ -35,6 +37,8 @@ from tests.common.test_deployment_auth0_config import (
 )
 
 RKE = KUSTOMIZE / "overlays" / "compose-api-rke"
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "main.yml"
+CI_STEP = "The conversion Job's step starts in the image"
 ACCOUNTS = "compose-api-accounts"
 IMAGE = "ghcr.io/biosimulations/compose-api"
 
@@ -139,3 +143,17 @@ def test_the_api_may_read_only_the_accounts_configmap_its_settings_name() -> Non
     [rule] = [r for r in role["rules"] if "configmaps" in r["resources"]]
     assert rule["verbs"] == ["get"]
     assert rule["resourceNames"] == [_rendered_api_config(documents)["BUILD_K8S_ACCOUNTS_CONFIGMAP"]]
+
+
+def test_the_ci_image_step_starts_the_jobs_step_as_the_job_runs_it() -> None:
+    """Falsified if the CI step that starts the conversion Job's step in the freshly built image could pass while the
+    Job could not run: another interpreter or module than the Job's command, another user than production's service
+    user (a file of the image that user cannot read), a writable root filesystem, a network, or a capability the Job's
+    pod has not."""
+    env = _read_env(PRODUCTION_ENV)
+    [step] = [s for s in yaml.safe_load(WORKFLOW.read_text())["jobs"]["image"]["steps"] if s.get("name") == CI_STEP]
+    command = str(step["run"])
+    assert f"{ARTIFACT_PYTHON} -m {ARTIFACT_MODULE} extract" in command
+    assert f"--user {env['BUILD_K8S_RUN_AS_UID']}:{env['BUILD_K8S_RUN_AS_GID']}" in command
+    for flag in ("--read-only", "--network none", "--cap-drop ALL"):
+        assert flag in command, flag
