@@ -543,9 +543,6 @@ async def inspect_prebuilt(
 
 
 ACCOUNTS_FILE = "/etc/passwd"
-ARTIFACT_STAGING_DIR = (
-    "/staging"  # where the extract step sees the staged zip: read-only, and nothing else of the store
-)
 #: the compose-api image's own interpreter: the system `python` on its PATH has none of the image's packages
 ARTIFACT_PYTHON = "/app/.venv/bin/python"
 ARTIFACT_MODULE = "compose_api.environments.artifact_extract"
@@ -558,9 +555,10 @@ ARTIFACT_NETWORK_NONE = "none"
 #: archive can make a step take of its node: the extract holds one zip entry's headers and a one-megabyte buffer, but
 #: reads the zip's whole central directory, so a zip of millions of entries is stopped there (the Job fails); the
 #: convert builds the image of a tree no larger than the cap allows, and its limit is `CONVERT_MEMORY_FACTOR` times the
-#: cap. The fence and the copy only wait on a socket and move a file.
+#: cap. The fence only waits on a socket; the stage and the copy move a file.
 ARTIFACT_STEP_RESOURCES = {
     "fence": {"memory_request": "32Mi", "memory_limit": "128Mi", "cpu": "50m"},
+    "stage": {"memory_request": "32Mi", "memory_limit": "2Gi", "cpu": "100m"},
     "extract": {"memory_request": "128Mi", "memory_limit": "2Gi", "cpu": "250m"},
     "convert": {"memory_request": "1Gi", "cpu": "1"},
     "copy": {"memory_request": "32Mi", "memory_limit": "2Gi", "cpu": "100m"},
@@ -587,17 +585,23 @@ def artifact_job(
 ) -> V1Job:
     """A Job that makes a private build's SIF from the run's artifact, which the API has already downloaded as a zip to
     ``staging`` on the shared store. It holds no token and its pod has no network (``ARTIFACT_NETWORK_LABEL``: a
-    NetworkPolicy selects it). Four steps in order, and only the last touches the shared store beyond the zip:
+    NetworkPolicy selects it). Five steps in order. Only ``stage`` and ``copy`` mount the shared store, and neither
+    reads what is in a file it moves:
 
     1. ``fence`` (init): compose-api's own image. Tries a TCP connection to the cluster's API server and to a public
        address and fails the Job if either is accepted: a cluster that does not enforce the policy never gets as far as
        the untrusted archive.
-    2. ``extract`` (init): the same image, offline. Mounts only ``staging``, read-only, and scratch: writes the zip's
-       ``image.tar`` to scratch if it is exactly the size and sha256 the build's trusted publish job measured of it.
-    3. ``convert`` (init): apptainer, unprivileged and as the service user, builds the SIF from the archive in scratch.
-       No shared mount, no token.
-    4. ``copy`` (container): the only step mounting the whole shared store; it copies the SIF to ``final`` through a
-       partial file and a rename.
+    2. ``stage`` (init): the shared store read-only; copies the staged zip, a regular file, to scratch, unopened.
+    3. ``extract`` (init): compose-api's own image, offline, scratch alone: writes the zip's ``image.tar`` to scratch if
+       it is exactly the size and sha256 the build's trusted publish job measured of it.
+    4. ``convert`` (init): apptainer, unprivileged and as the service user, removes the zip and builds the SIF from the
+       archive in scratch. No shared mount, no token.
+    5. ``copy`` (container): the only step writing the shared store; it copies the SIF to ``final`` through a partial
+       file and a rename.
+
+    The zip is copied, not mounted: a ``subPath`` of its folder would be resolved by the kubelet as root, which a shared
+    filesystem that squashes root refuses unless every folder above it is open to others, and the staging folder is
+    owner-only.
 
     Scratch is an emptyDir with a size limit of ``SCRATCH_CAP_FACTOR`` times ``max_bytes``, enforced by eviction, and it
     holds apptainer's temporary and cache files too. Nothing runs as root or without a uid (a site with no service uid
@@ -610,7 +614,6 @@ def artifact_job(
     mount = Path(site.pvc_mount_path)
     if not Path(staging).is_relative_to(mount) or Path(staging) == mount or ".." in Path(staging).parts:
         raise ValueError(f"the staging folder {staging} is not a folder on the shared store ({site.pvc_mount_path})")
-    relative = Path(staging).relative_to(mount)
     labels = {"app": LABEL, "compose-api-build": name}
     security = k8s.V1SecurityContext(
         privileged=False,
@@ -624,15 +627,13 @@ def artifact_job(
     scratch = k8s.V1VolumeMount(name="scratch", mount_path=SCRATCH_DIR)
     passwd = k8s.V1VolumeMount(name="passwd", mount_path=ACCOUNTS_FILE, sub_path="passwd", read_only=True)
     shared = k8s.V1VolumeMount(name="shared", mount_path=site.pvc_mount_path, sub_path=site.pvc_sub_path or None)
-    # the staging folder alone, by the claim's own path (the volume's sub-path is that of the whole mount above)
-    staged = k8s.V1VolumeMount(
-        name="shared",
-        mount_path=ARTIFACT_STAGING_DIR,
-        sub_path=str(Path(site.pvc_sub_path) / relative),
-        read_only=True,
+    shared_read_only = k8s.V1VolumeMount(
+        name="shared", mount_path=site.pvc_mount_path, sub_path=site.pvc_sub_path or None, read_only=True
     )
     sif = f"{SCRATCH_DIR}/image.sif"
     tar = f"{SCRATCH_DIR}/image.tar"
+    zipped = f"{SCRATCH_DIR}/{STAGED_ZIP}"
+    source = shlex.quote(str(Path(staging) / STAGED_ZIP))
 
     def resources(step: str) -> V1ResourceRequirements:
         """A step's requests and limits: its memory and CPU (``ARTIFACT_STEP_RESOURCES``), and the ephemeral storage of
@@ -659,12 +660,28 @@ def artifact_job(
         security_context=security,
         resources=resources("fence"),
     )
+    stage = k8s.V1Container(
+        name="stage",
+        image=site.image,
+        command=[
+            "/bin/bash",
+            "-c",
+            "set -eu\n"
+            f"if [ ! -f {source} ] || [ -L {source} ]; then\n"
+            f"  echo '{LINE_PREFIX}the staged download is missing or is not a regular file' >&2; exit 1\n"
+            "fi\n"
+            f"cp {source} {zipped} || {{ echo '{LINE_PREFIX}the staged download could not be copied' >&2; exit 1; }}\n",
+        ],
+        security_context=security,
+        resources=resources("stage"),
+        volume_mounts=[scratch, shared_read_only],
+    )
     extract = k8s.V1Container(
         name="extract",
         image=artifact_image,
         command=[*step, "extract"],
         env=[
-            k8s.V1EnvVar(name="ZIP", value=f"{ARTIFACT_STAGING_DIR}/{STAGED_ZIP}"),
+            k8s.V1EnvVar(name="ZIP", value=zipped),
             k8s.V1EnvVar(name="DEST", value=tar),
             k8s.V1EnvVar(name="SHA256", value=sha256),
             k8s.V1EnvVar(name="IMAGE_BYTES", value=str(image_bytes)),
@@ -672,7 +689,7 @@ def artifact_job(
         ],
         security_context=security,
         resources=resources("extract"),
-        volume_mounts=[scratch, staged],
+        volume_mounts=[scratch],
     )
     convert = k8s.V1Container(
         name="convert",
@@ -681,7 +698,7 @@ def artifact_job(
         command=[
             "/bin/bash",
             "-c",
-            f"set -eu\nmkdir -p {SCRATCH_DIR}/apptainer-tmp {SCRATCH_DIR}/cache\n"
+            f"set -eu\nrm -f {zipped}\nmkdir -p {SCRATCH_DIR}/apptainer-tmp {SCRATCH_DIR}/cache\n"
             f"apptainer build {sif} docker-archive:{tar}\n",
         ],
         env=[
@@ -746,7 +763,7 @@ def artifact_job(
                         supplemental_groups=list(site.supplemental_groups) or None,
                         seccomp_profile=k8s.V1SeccompProfile(type="RuntimeDefault"),
                     ),
-                    init_containers=[fence, extract, convert],
+                    init_containers=[fence, stage, extract, convert],
                     containers=[copy],
                     volumes=volumes,
                 ),

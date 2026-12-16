@@ -25,6 +25,7 @@ from compose_api.simulation.build_k8s import (
     build_job,
     inspection_job,
     lock_job,
+    reread_job,
     uv_lock_job,
 )
 from tests.common.test_deployment_auth0_config import (
@@ -64,6 +65,41 @@ def test_the_rke_overlay_renders_the_passwd_entry_for_the_configured_service_use
     assert fields[0] == "svc_compose", "the service user's name"
     assert fields[2] == env["BUILD_K8S_RUN_AS_UID"], "the passwd uid is the one the Jobs run as"
     assert fields[3] == env["BUILD_K8S_RUN_AS_GID"], "the passwd gid is the one the Jobs run as"
+
+
+def test_the_artifact_jobs_read_the_store_as_the_user_the_api_writes_it_as() -> None:
+    """Falsified if the stage step could not read what the API staged: the zip is mode 0600 in owner-only folders, so
+    the Jobs must run as the API pod's own user. And no production mount of the store may be a ``subPath`` (the kubelet
+    resolves one as root, which the shared filesystem squashes)."""
+    env = _read_env(PRODUCTION_ENV)
+    [api] = [d for d in _named(_render_overlay(RKE), "Deployment", "api") if d["metadata"]["name"] == "api"]
+    security = api["spec"]["template"]["spec"]["securityContext"]
+    assert str(security["runAsUser"]) == env["BUILD_K8S_RUN_AS_UID"]
+    assert str(security["runAsGroup"]) == env["BUILD_K8S_RUN_AS_GID"]
+    assert env.get("BUILD_K8S_PVC_SUB_PATH", "") == ""
+
+
+def test_the_artifact_job_mounts_the_store_as_the_build_jobs_already_in_production_do() -> None:
+    """Falsified if the artifact Job's use of the shared store drifted from what runs today: its stage step mounts and
+    reads as the re-read Job's fetch step does, its copy step writes as a build Job's copy step does."""
+
+    def store(job: Any, step: str) -> tuple[Any, ...]:
+        spec = job.spec.template.spec
+        [container] = [c for c in [*spec.init_containers, *spec.containers] if c.name == step]
+        [mount] = [m for m in container.volume_mounts if m.name == "shared"]
+        security = container.security_context
+        return (mount.mount_path, mount.sub_path, bool(mount.read_only), security.run_as_user, security.run_as_group)
+
+    artifact: Any = artifact_job(
+        "convert-x", SITE, staging=Path("/projects/CRBM/compose_api/prod/builder-artifacts/convert-x"), sha256="a" * 64,
+        image_bytes=1, max_bytes=2, final=Path("/projects/CRBM/images/x.sif"), artifact_image=f"{IMAGE}:1",
+        accounts_configmap=ACCOUNTS,
+    )  # fmt: skip
+    inspection = Inspection(python=("python",), roots=(), environment="e", label="l")
+    reread = reread_job("reread-x", SITE, Path("/projects/CRBM/images/x.sif"), inspection)
+    build = build_job("build-x", SITE, "Bootstrap: docker\nFrom: busybox\n", Path("/projects/CRBM/images/x.sif"))
+    assert store(artifact, "stage") == store(reread, "fetch")
+    assert store(artifact, "copy") == store(build, "copy")
 
 
 def test_the_rke_overlay_names_the_accounts_configmap_and_the_release_artifact_image() -> None:

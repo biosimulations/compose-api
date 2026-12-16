@@ -254,12 +254,14 @@ it, in this order:
 2. The conversion Job (`build_k8s.artifact_job`) holds no token, and its pod has no network: the production overlay's
    NetworkPolicy selects its pods by a label and allows nothing, in or out. Its steps run in order. `fence` tries a TCP
    connection to the cluster's API server and to a public address and fails the Job if either is accepted, so a cluster
-   that does not enforce the policy never reaches the archive. `extract` (compose-api's own image, the standard library
-   alone; it mounts only the staging folder, read-only, and scratch) writes the zip's one member, `image.tar`, to
-   scratch only if it is exactly the size and sha256 the run's trusted publish job measured of it, and never more bytes
-   than that. `convert` (apptainer, unprivileged, as the service user) runs `apptainer build image.sif
-   docker-archive:image.tar` in scratch. `copy`, the only step that mounts the shared store whole, copies the SIF
-   through a partial file and a rename. Every step is the service user with every capability dropped, the runtime's
+   that does not enforce the policy never reaches the archive. `stage` mounts the shared store read-only and copies the
+   zip, a regular file, to scratch without opening it. `extract` (compose-api's own image, the standard library alone;
+   it mounts scratch alone) writes the zip's one member, `image.tar`, to scratch only if it is exactly the size and
+   sha256 the run's trusted publish job measured of it, and never more bytes than that. `convert` (apptainer,
+   unprivileged, as the service user) removes the zip and runs `apptainer build image.sif docker-archive:image.tar` in
+   scratch. `copy`, the only step that writes the shared store, copies the SIF through a partial file and a rename.
+   The zip is copied rather than its folder mounted by `subPath`: the kubelet resolves a `subPath` as root, which the
+   shared filesystem squashes, so it would need every folder above the zip to be open to others. Every step is the service user with every capability dropped, the runtime's
    default seccomp profile and a read-only root filesystem; scratch is an emptyDir of four times the size cap.
 3. The staging folder is removed when the conversion ends or fails. A cancelled conversion (a restart is one) leaves
    it, since its Job may still be reading it, and the service sweeps it: at startup, every watch interval (five

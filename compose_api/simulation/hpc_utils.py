@@ -74,8 +74,8 @@ def get_builder_artifact_staging_root() -> Path:
 
 
 def get_builder_artifact_staging_dir(job_name: str) -> Path:
-    """Where the API stages the zip the conversion Job ``job_name`` opens: written by the API, mounted read-only (and
-    only this folder) by that Job's extract step."""
+    """Where the API stages the zip for the conversion Job ``job_name``: written by the API, copied to scratch by that
+    Job's stage step."""
     return get_builder_artifact_staging_root() / job_name
 
 

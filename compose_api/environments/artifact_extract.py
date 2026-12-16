@@ -1,7 +1,8 @@
 """The conversion Job's own two steps for a private build's image (docs/plan-builder-versions.md, step 6): ``fence``
 and ``extract``. They run in compose-api's own image and import nothing of this service (the standard library only: no
 settings, no database, no GitHub client), and they hold no token: the API process has already downloaded the run's
-artifact, a zip, to a folder this Job mounts read-only (`builder_artifacts.download_zip`).
+artifact, a zip, to the shared store (`builder_artifacts.download_zip`), and the Job's ``stage`` step has copied it to
+scratch, unopened; these steps mount nothing of the shared store.
 
 ``python -m compose_api.environments.artifact_extract fence|extract``, configured by environment variables.
 
@@ -29,7 +30,7 @@ from pathlib import Path
 from typing import IO
 
 IMAGE_MEMBER = "image.tar"
-#: the staged zip's name in the folder the API downloads it to, and the Job mounts
+#: the staged zip's name in the folder the API downloads it to, and in the Job's scratch
 STAGED_ZIP = "image.zip"
 #: what a zip adds around the image.tar it holds (headers, directory); the cap itself is on the image.tar
 ZIP_OVERHEAD_BYTES = 1024 * 1024

@@ -1,9 +1,10 @@
-"""The artifact Job (build_k8s.artifact_job): four steps, no token anywhere in it, a pod with no network, and only the
-last step touches the shared store beyond the one staged zip, which the step before it reads. Scratch is size-limited;
+"""The artifact Job (build_k8s.artifact_job): five steps, no token anywhere in it, a pod with no network, and only the
+steps that move a file (the staged zip in, the SIF out) mount the shared store. Scratch is size-limited;
 every step is unprivileged and as the service user, with no capability, the runtime's default seccomp profile and a
 read-only root filesystem; a site without a service uid is refused (fail closed)."""
 
 import ast
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -18,7 +19,6 @@ from compose_api.simulation.build_k8s import (
     ARTIFACT_NETWORK_LABEL,
     ARTIFACT_NETWORK_NONE,
     ARTIFACT_PYTHON,
-    ARTIFACT_STAGING_DIR,
     SCRATCH_DIR,
     BuildSite,
     K8sBuilds,
@@ -54,9 +54,9 @@ def _mounts(container: Any) -> dict[str, Any]:
     return {m.mount_path: m for m in (container.volume_mounts or [])}
 
 
-def test_four_steps_fence_extract_convert_then_copy_in_that_order() -> None:
+def test_five_steps_fence_stage_extract_convert_then_copy_in_that_order() -> None:
     spec = _job().spec.template.spec
-    assert [c.name for c in spec.init_containers] == ["fence", "extract", "convert"]
+    assert [c.name for c in spec.init_containers] == ["fence", "stage", "extract", "convert"]
     assert [c.name for c in spec.containers] == ["copy"]
 
 
@@ -82,30 +82,62 @@ def test_the_pod_carries_the_label_the_network_policy_selects() -> None:
     assert template.metadata.labels["compose-api-build"] == "artifact-abc-x"  # still found by the log and state routes
 
 
-def test_only_the_copy_step_mounts_the_whole_shared_store() -> None:
+def test_only_the_stage_and_copy_steps_mount_the_shared_store_and_only_the_copy_writes_it() -> None:
+    """Falsified if a step that opens the untrusted archive could see the store, or a step other than the last could
+    write it."""
     steps = _steps(_job())
-    whole = {name: SITE.pvc_mount_path in _mounts(c) for name, c in steps.items()}
-    assert whole == {"fence": False, "extract": False, "convert": False, "copy": True}
+    mounted = {name: SITE.pvc_mount_path in _mounts(c) for name, c in steps.items()}
+    assert mounted == {"fence": False, "stage": True, "extract": False, "convert": False, "copy": True}
+    assert _mounts(steps["stage"])[SITE.pvc_mount_path].read_only is True
     assert _mounts(steps["copy"])[SITE.pvc_mount_path].read_only is not True  # it writes the SIF
+    assert set(_mounts(steps["extract"])) == {SCRATCH_DIR}
 
 
-def test_the_extract_step_mounts_the_staging_folder_alone_and_read_only() -> None:
-    """Falsified if the extract step could see (or write) more of the store than the one folder holding its zip."""
-    mounted = _mounts(_steps(_job())["extract"])
-    staged = mounted[ARTIFACT_STAGING_DIR]
-    assert staged.name == "shared" and staged.read_only is True
-    assert staged.sub_path == "compose_api/prod/builder-artifacts/artifact-abc-x"
-    assert set(mounted) == {ARTIFACT_STAGING_DIR, SCRATCH_DIR}
+@pytest.mark.parametrize("sub_path", ["", "home/svc"])
+def test_no_step_mounts_a_folder_of_the_store_by_sub_path(sub_path: str) -> None:
+    """Falsified if a step mounted the staging folder by ``subPath``: the kubelet resolves it as root, which the shared
+    filesystem squashes, and the folder is owner-only, so the pod would sit in CreateContainerConfigError until the
+    Job's deadline. Every mount of the store is the site's own."""
+    for name, container in _steps(_job(replace(SITE, pvc_sub_path=sub_path))).items():
+        for mount in container.volume_mounts or []:
+            if mount.name == "shared":
+                assert (mount.mount_path, mount.sub_path) == (SITE.pvc_mount_path, sub_path or None), name
 
 
-def test_the_staging_mount_is_the_folders_path_within_the_claim() -> None:
-    """Falsified if a site whose claim is mounted from a sub-path of it staged under the wrong folder: the folder's
-    path in the claim is the sub-path and then the folder's path under the mount."""
-    job = _job(replace(SITE, pvc_sub_path="home/svc"))
-    assert _mounts(_steps(job)["extract"])[ARTIFACT_STAGING_DIR].sub_path == (
-        "home/svc/compose_api/prod/builder-artifacts/artifact-abc-x"
-    )
-    assert _mounts(_steps(job)["copy"])[SITE.pvc_mount_path].sub_path == "home/svc"
+def _run_stage(tmp_path: Path, staging: Path) -> "subprocess.CompletedProcess[str]":
+    """The stage step's own script, run by bash, with this test's folders as the store and scratch."""
+    site = replace(SITE, pvc_mount_path=str(tmp_path / "store"))
+    script = _steps(_job(site, staging))["stage"].command[2].replace(f"{SCRATCH_DIR}/", f"{tmp_path}/scratch/")
+    (tmp_path / "scratch").mkdir(exist_ok=True)
+    return subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, check=False)  # noqa: S603 - the Job's own script
+
+
+def test_the_stage_step_copies_the_staged_zip_to_scratch_byte_for_byte(tmp_path: Path) -> None:
+    staging = tmp_path / "store" / "builder artifacts" / "x"  # a space: the path is quoted
+    staging.mkdir(parents=True)
+    (staging / "image.zip").write_bytes(b"PK\x03\x04 not opened")
+    done = _run_stage(tmp_path, staging)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "scratch" / "image.zip").read_bytes() == b"PK\x03\x04 not opened"
+
+
+@pytest.mark.parametrize("kind", ["missing", "a symlink", "a folder"])
+def test_the_stage_step_refuses_anything_but_a_regular_file_with_a_line_the_service_reads(
+    tmp_path: Path, kind: str
+) -> None:
+    """Falsified if a symlink were followed (another file of the store would enter the build), or if the refusal were
+    not one the service reads back as the version's reason."""
+    staging = tmp_path / "store" / "x"
+    staging.mkdir(parents=True)
+    if kind == "a symlink":
+        (tmp_path / "store" / "other").write_bytes(b"another file")
+        (staging / "image.zip").symlink_to(tmp_path / "store" / "other")
+    if kind == "a folder":
+        (staging / "image.zip").mkdir()
+    done = _run_stage(tmp_path, staging)
+    assert done.returncode == 1
+    assert done.stderr.startswith(artifact_extract.LINE_PREFIX)
+    assert not (tmp_path / "scratch" / "image.zip").exists()
 
 
 @pytest.mark.parametrize(
@@ -155,7 +187,7 @@ def test_the_module_the_job_runs_imports_nothing_but_the_standard_library() -> N
 def test_the_extract_step_is_given_the_reports_size_and_sha256_and_the_cap() -> None:
     env = {e.name: e.value for e in _steps(_job())["extract"].env}
     assert env == {
-        "ZIP": f"{ARTIFACT_STAGING_DIR}/image.zip",
+        "ZIP": f"{SCRATCH_DIR}/image.zip",
         "DEST": f"{SCRATCH_DIR}/image.tar",
         "SHA256": "a" * 64,
         "IMAGE_BYTES": "1000",
@@ -167,6 +199,8 @@ def test_the_convert_step_builds_from_the_archive_in_scratch_with_no_fakeroot() 
     command = " ".join(_steps(_job())["convert"].command)
     assert "apptainer build /scratch/image.sif docker-archive:/scratch/image.tar" in command
     assert "--fakeroot" not in command
+    # the zip is gone before the build takes its room: scratch holds no more during it than the archive and its tree
+    assert command.index("rm -f /scratch/image.zip") < command.index("apptainer build")
     assert _steps(_job())["convert"].image == SITE.image
 
 
@@ -316,7 +350,7 @@ def test_the_logs_read_every_step_of_an_artifact_job_in_the_order_they_run() -> 
             pod = NS(
                 metadata=NS(name="p1"),
                 spec=NS(
-                    init_containers=[NS(name="fence"), NS(name="extract"), NS(name="convert")],
+                    init_containers=[NS(name="fence"), NS(name="stage"), NS(name="extract"), NS(name="convert")],
                     containers=[NS(name="copy")],
                 ),
             )
@@ -330,7 +364,7 @@ def test_the_logs_read_every_step_of_an_artifact_job_in_the_order_they_run() -> 
     builds.core = cast(Any, Core())
     builds.namespace = "ns"
     text = builds.logs("job")
-    assert read == ["fence", "extract", "convert", "copy"]
+    assert read == ["fence", "stage", "extract", "convert", "copy"]
     assert "== p1 / fence ==\nlog of fence" in text
 
 
@@ -405,7 +439,7 @@ async def test_submit_artifact_makes_one_job_and_no_secret_and_records_the_run(m
     steps = _steps(job)
     assert {e.name: e.value for e in steps["extract"].env}["SHA256"] == "e" * 64
     assert {e.name: e.value for e in steps["extract"].env}["MAX_BYTES"] == str(cap)
-    assert _mounts(steps["extract"])[ARTIFACT_STAGING_DIR].sub_path == str(staging.relative_to("/projects/CRBM"))
+    assert f"cp {staging / 'image.zip'} {SCRATCH_DIR}/image.zip" in steps["stage"].command[2]
     assert staging.parent.name == "builder-artifacts" and staging.name == name
     assert f"{final}.part-" in steps["copy"].command[2] and str(final) in steps["copy"].command[2]
     assert steps["extract"].image == ARTIFACT_IMAGE

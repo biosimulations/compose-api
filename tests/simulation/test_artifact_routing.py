@@ -304,8 +304,7 @@ async def test_a_job_that_cannot_be_made_still_removes_the_staged_zip(monkeypatc
 @pytest.mark.asyncio
 async def test_the_staged_folder_is_owner_only_and_named_for_its_job(monkeypatch: pytest.MonkeyPatch) -> None:
     """Falsified if another user of the shared store could read the staged folder (the zip's own mode is the download's:
-    tests/environments/test_builder_artifacts.py), or if the Job could not be told its folder by its own name (the Job
-    mounts that folder alone)."""
+    tests/environments/test_builder_artifacts.py), or if the Job could not be told its folder by its own name."""
     order: list[str] = []
     _order_of(monkeypatch, order)
     seen: list[Path] = []
@@ -805,6 +804,13 @@ async def test_a_copy_only_line_becomes_the_reason(monkeypatch: pytest.MonkeyPat
     """Falsified if the copy step's own line (no SIF made) were not read: a failure there would say nothing."""
     reason = await _reason_from(monkeypatch, {"copy": f"{LINE_PREFIX}no regular image.sif was made\n"})
     assert reason == f"{conversion.CONVERTED_REASON}no regular image.sif was made"
+
+
+@pytest.mark.asyncio
+async def test_a_stage_line_becomes_the_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Falsified if the stage step's line (the staged zip could not be copied) were not read."""
+    reason = await _reason_from(monkeypatch, {"stage": f"{LINE_PREFIX}the staged download could not be copied\n"})
+    assert reason == f"{conversion.CONVERTED_REASON}the staged download could not be copied"
 
 
 @pytest.mark.asyncio

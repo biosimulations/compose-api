@@ -72,7 +72,7 @@ STAGING_REASON = "the run's image artifact could not be written to the shared st
 #: longest a restart can leave one behind
 STAGING_GRACE_SECONDS = 3600
 #: the Job's steps that write a `LINE_PREFIX` line for their failure, in the order they run
-STEPS = ("fence", "extract", "copy")
+STEPS = ("fence", "stage", "extract", "copy")
 
 
 class ImageUnavailable(Exception):
@@ -132,8 +132,8 @@ async def convert(
         # next joins its run: the folder is left to `sweep_staging`, which removes it once no Job can be reading it
         raise
     except BaseException:
-        # the conversion ends here, whatever ended it: a Job still running fails at its extract (the zip is gone) and
-        # the next request for the version makes it again
+        # the conversion ends here, whatever ended it: a Job that has not copied the zip yet fails at its stage step,
+        # one that has goes on to write the same SIF through its own partial file, and the next request starts afresh
         await asyncio.to_thread(_remove, staging)
         raise
     await asyncio.to_thread(_remove, staging)
