@@ -95,6 +95,17 @@ jobs:
               # a ref, so the clone keeps refs/ through the artifact, which drops empty folders: git takes a folder
               # without one for no repository
               git -C "bundle/git/$i" update-ref refs/heads/source "$commit"
+              # the commit's Git LFS files (none for a source without LFS rules), with the same token, kept beside the
+              # clones in the one store the lock and the build read them from (the gitconfig's `lfs.storage`:
+              # bundle/git/lfs): without them a build would read each as the few bytes of its pointer file
+              GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+                GIT_CONFIG_VALUE_0="Authorization: Basic $basic" \
+                git -C "bundle/git/$i" lfs fetch "$url" "$commit"
+              if [ -d "bundle/git/$i/lfs/objects" ]; then
+                mkdir -p bundle/git/lfs/objects
+                cp -R "bundle/git/$i/lfs/objects/." bundle/git/lfs/objects/
+              fi
+              rm -rf "bundle/git/$i/lfs"
             done
           fi
           rm bundle.json

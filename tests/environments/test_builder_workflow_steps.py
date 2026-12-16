@@ -8,6 +8,7 @@ the verifier checks it, and a build job's step reading nothing its containers le
 is not."""
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -15,9 +16,11 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -30,7 +33,10 @@ from compose_api.simulation.build_k8s import BUILD_GIT_MOUNT, INSPECTIONS, gitco
 from tests.environments.test_builder_read_back import INSPECTION
 from tests.environments.test_builder_workflow import WORKFLOW_FILE
 
-pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="the steps use jq, which GitHub's runner has")
+pytestmark = pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("git-lfs") is None,
+    reason="the steps use jq and git-lfs, which GitHub's runner has",
+)
 
 SERVICE = "https://compose.example/"  # as a repository variable may give it, with a trailing slash
 REPOSITORY = BuilderRepository("Org/Builder", "1", "2", ".github/workflows/build.yml", frozenset(), SERVICE)
@@ -375,6 +381,7 @@ def test_a_private_version_is_cloned_with_its_token_which_is_revoked_and_left_no
     assert _git("-C", str(clone), "rev-parse", "--is-bare-repository").stdout == "true\n"
     assert (fetch / "bundle" / pixi.OCI_GITCONFIG).read_text() == "# fetches the sources from their clones\n"
     assert not (fetch / "bundle.json").exists()
+    assert not (fetch / "bundle" / "git" / "lfs").exists() and not (clone / "lfs").exists()  # no LFS rules, no store
     assert "method DELETE https://api.github.com/installation/token" in _log(world)
     assert f"call https://api.github.com/installation/token Authorization: Bearer {SOURCE_TOKEN}" in _log(world)
     basic = base64.b64encode(f"x-access-token:{SOURCE_TOKEN}".encode())
@@ -457,3 +464,158 @@ def test_a_private_clone_still_serves_its_commit_once_through_the_artifact(
         path.chmod(0o755 if path.is_dir() else 0o644)
     assert fetched.returncode == 0, fetched.stderr
     assert _git("-C", str(target), "show", f"{commit}:model.py").stdout == "PRIVATE = True\n"
+
+
+@contextlib.contextmanager
+def _lfs_server(objects: dict[str, bytes], authorization: str) -> Iterator[tuple[str, list[tuple[str, str | None]]]]:
+    """A Git LFS server over HTTP that serves ``objects`` (id -> bytes) to a request carrying ``authorization`` and
+    refuses any other (401): its URL, and the requests it saw (path, Authorization header)."""
+    seen: list[tuple[str, str | None]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_: object) -> None:
+            pass
+
+        def _answer(self, status: int, body: bytes = b"", kind: str = "application/octet-stream") -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:  # the batch API
+            given = self.headers.get("Authorization")
+            seen.append((self.path, given))
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if given != authorization:
+                return self._answer(401)
+            port = cast(ThreadingHTTPServer, self.server).server_port
+            served = [
+                {
+                    "oid": o["oid"],
+                    "size": o["size"],
+                    "actions": {"download": {"href": f"http://127.0.0.1:{port}/blob/{o['oid']}"}},
+                }
+                for o in request["objects"]
+                if o["oid"] in objects
+            ]
+            return self._answer(
+                200, json.dumps({"transfer": "basic", "objects": served}).encode(), "application/vnd.git-lfs+json"
+            )
+
+        def do_GET(self) -> None:  # one object's bytes
+            seen.append((self.path, self.headers.get("Authorization")))
+            oid = self.path.rsplit("/", 1)[-1]
+            return self._answer(200, objects[oid]) if oid in objects else self._answer(404)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/lfs", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def _lfs_origin(tmp_path: Path, world: dict[str, str], content: bytes) -> tuple[str, str]:
+    """`_private_origin` with one more file, weights.bin, under Git LFS: the commit's id and that file's LFS id."""
+    origin = tmp_path / "origin"
+    assert _git("init", "-q", str(origin)).returncode == 0
+    assert _git("-C", str(origin), "lfs", "install", "--local").returncode == 0
+    assert _git("-C", str(origin), "lfs", "track", "*.bin").returncode == 0
+    (origin / "model.py").write_text("PRIVATE = True\n")
+    (origin / "weights.bin").write_bytes(content)
+    assert _git("-C", str(origin), "add", ".").returncode == 0
+    assert _git("-C", str(origin), "commit", "-qm", "model and weights").returncode == 0
+    home = Path(world["HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / ".gitconfig").write_text(f'[url "file://{origin}"]\n\tinsteadOf = {PRIVATE_URL}\n')
+    return _git("-C", str(origin), "rev-parse", "HEAD").stdout.strip(), hashlib.sha256(content).hexdigest()
+
+
+def _lfs_served_at(world: dict[str, str], url: str) -> None:
+    """The runner's gitconfig also sends Git LFS to ``url``, as GitHub's own LFS endpoint is reached on the runner."""
+    with (Path(world["HOME"]) / ".gitconfig").open("a") as config:
+        config.write(f"[lfs]\n\turl = {url}\n")
+
+
+def _basic(token: str) -> str:
+    return "Basic " + base64.b64encode(f"x-access-token:{token}".encode()).decode()
+
+
+def test_a_private_sources_git_lfs_files_reach_the_one_store_the_lock_and_the_build_read(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
+) -> None:
+    """Falsified if, for a private source with a file under Git LFS, the fetch job does not fetch that file with the
+    token it was given into `bundle/git/lfs` (the store the served gitconfig's `lfs.storage` names), or leaves a second
+    copy in the clone; or if a checkout of the commit from the clone, carried as the artifact carries it, offline, then
+    holds the pointer's few bytes and not the file's (which is the case when the store is not the one read)."""
+    content = bytes(range(256)) * 2000
+    commit, oid = _lfs_origin(tmp_path, world, content)
+    Path(world["STUB_BUNDLE"]).write_text(json.dumps(_private_bundle(commit)))
+    fetch = tmp_path / "fetch"
+    with _lfs_server({oid: content}, _basic(SOURCE_TOKEN)) as (url, seen):
+        _lfs_served_at(world, url)
+        done = _runner(workflow, world)("fetch", "Fetch the version's build files from compose-api", fetch)
+    assert done.returncode == 0, done.stderr
+    # every request carried the token the job was given, and nothing else
+    assert seen
+    assert {given for _, given in seen} == {_basic(SOURCE_TOKEN)}, seen
+    stored = fetch / "bundle" / pixi.OCI_SOURCES / "lfs" / "objects" / oid[:2] / oid[2:4] / oid
+    assert stored.read_bytes() == content
+    assert not (fetch / "bundle" / pixi.OCI_SOURCES / "0" / "lfs").exists()
+    carried = tmp_path / "carried"
+    shutil.copytree(fetch / "bundle" / pixi.OCI_SOURCES, carried)
+    served = gitconfig_for([PrivateSource(PRIVATE_URL, commit)], [])
+    assert f"storage = {BUILD_GIT_MOUNT}/lfs" in served  # the store the gitconfig names is the one the job filled
+
+    def checkout(name: str, storage: Path) -> tuple[subprocess.CompletedProcess[str], Path]:
+        """The commit, fetched by its URL from the carried clone and checked out offline into a folder ``name`` with
+        Git LFS reading ``storage``, as the lock and the build do: the last command's result, and the folder."""
+        gitconfig = tmp_path / f"gitconfig-{name}"
+        gitconfig.write_text(
+            served.replace(f"file://{BUILD_GIT_MOUNT}/", f"file://{carried}/").replace(
+                f"storage = {BUILD_GIT_MOUNT}/lfs", f"storage = {storage}"
+            )
+        )
+        target = tmp_path / name
+        target.mkdir()
+        env = {**os.environ, "HOME": str(tmp_path / "no-home"), "GIT_CONFIG_GLOBAL": str(gitconfig)}
+        for step in (
+            ["init", "-q"],
+            ["lfs", "install", "--local"],
+            ["fetch", "-q", "--depth", "1", PRIVATE_URL, commit],
+            ["checkout", "-q", "FETCH_HEAD"],
+        ):
+            command = ["git", "-C", str(target), *step]
+            done = subprocess.run(command, capture_output=True, text=True, check=False, env=env)  # noqa: S603
+            if done.returncode != 0:
+                break
+        return done, target
+
+    done, target = checkout("with-the-store", carried / "lfs")
+    assert done.returncode == 0, done.stderr
+    assert (target / "weights.bin").read_bytes() == content
+    empty = tmp_path / "empty-store"
+    empty.mkdir()
+    control, control_target = checkout("without-the-file", empty)  # its store lacks the file: it must not give it
+    assert control.returncode != 0 or (control_target / "weights.bin").read_bytes() != content
+
+
+def test_a_private_source_whose_git_lfs_files_cannot_be_fetched_builds_nothing_and_its_token_is_still_revoked(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
+) -> None:
+    """Falsified if the fetch job goes on after Git LFS refused its token (it would hand the build a clone whose large
+    files are pointers), or if it then leaves its token unrevoked."""
+    content = b"weights" * 1000
+    commit, oid = _lfs_origin(tmp_path, world, content)
+    Path(world["STUB_BUNDLE"]).write_text(json.dumps(_private_bundle(commit)))
+    fetch = tmp_path / "fetch"
+    with _lfs_server({oid: content}, _basic("another-token")) as (url, seen):
+        _lfs_served_at(world, url)
+        done = _runner(workflow, world)("fetch", "Fetch the version's build files from compose-api", fetch)
+    assert done.returncode != 0 and seen, (done.returncode, seen)
+    assert not (fetch / "bundle" / pixi.OCI_SOURCES / "lfs").exists()
+    assert "method DELETE https://api.github.com/installation/token" in _log(world)
