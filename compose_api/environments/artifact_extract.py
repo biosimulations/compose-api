@@ -41,6 +41,8 @@ FENCE_TIMEOUT_SECONDS = 3.0
 _CHUNK = 1024 * 1024
 _ZIP_UNIX = 3  # the zip's create_system for a Unix archiver: its external attributes carry the file type
 _ENCRYPTED = 0x1
+#: the compressions of a zip member this step reads: GitHub's artifact zip is deflated (stored at compression level 0)
+_READ_AS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 #: what reading a corrupt or unsupported zip raises, apart from `zipfile.BadZipFile`
 _UNREADABLE = (zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError)
 
@@ -87,17 +89,23 @@ def fence(env: Mapping[str, str], timeout: float = FENCE_TIMEOUT_SECONDS) -> Non
 
 def _member(archive: zipfile.ZipFile, expected_bytes: int) -> zipfile.ZipInfo:
     """The one member, which must be exactly ``image.tar``, a regular file (no symlink, directory or path), unencrypted,
-    of at most ``expected_bytes`` declared bytes: all checked before anything is extracted."""
+    stored or deflated, of at most ``expected_bytes`` declared bytes: all checked before anything is extracted."""
     members = archive.infolist()
     if len(members) != 1:
         raise ArtifactError(f"the image artifact must hold exactly one file, found {len(members)}")
     (info,) = members
     if info.filename != IMAGE_MEMBER or "/" in info.filename or "\\" in info.filename:
-        raise ArtifactError(f"the image artifact must hold only {IMAGE_MEMBER}, found {info.filename!r}")
+        # not echoed: the name is the untrusted archive's, and this line is read back as the version's reason
+        raise ArtifactError(f"the image artifact must hold only {IMAGE_MEMBER}, and its file has another name")
     if info.is_dir():
         raise ArtifactError(f"{IMAGE_MEMBER} is a directory")
     if info.flag_bits & _ENCRYPTED:
         raise ArtifactError(f"{IMAGE_MEMBER} is encrypted")
+    if info.compress_type not in _READ_AS:
+        # bzip2 and lzma streams are expanded by the standard library with no bound on what one read holds in memory:
+        # a few hundred bytes can ask for hundreds of megabytes. GitHub's zip is deflated (or stored): nothing else is
+        # read
+        raise ArtifactError(f"{IMAGE_MEMBER} is compressed in a way this step does not read")
     kind = stat.S_IFMT(info.external_attr >> 16) if info.create_system == _ZIP_UNIX else 0
     if kind == stat.S_IFLNK:
         raise ArtifactError(f"{IMAGE_MEMBER} is a symbolic link")

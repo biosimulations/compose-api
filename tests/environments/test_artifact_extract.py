@@ -209,9 +209,12 @@ def test_an_archive_holding_anything_but_the_image_is_refused(tmp_path: Path) ->
         _extract(tmp_path, _zip({"image.tar": TAR, "extra.txt": b"x"}))
 
 
-def test_a_member_with_another_name_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ArtifactError, match=re.escape("only image.tar")):
-        _extract(tmp_path, _zip({"other.tar": TAR}))
+def test_a_member_with_another_name_is_refused_and_its_name_is_not_repeated(tmp_path: Path) -> None:
+    """Falsified if the untrusted archive's own file name reached the reason: the line is read back from the step's log
+    as the version's reason, and a name can be as long and as strange as its author likes."""
+    with pytest.raises(ArtifactError, match=re.escape("only image.tar")) as refused:
+        _extract(tmp_path, _zip({"other-SENTINEL.tar": TAR}))
+    assert "SENTINEL" not in str(refused.value)
 
 
 def test_a_path_traversal_member_is_refused(tmp_path: Path) -> None:
@@ -245,6 +248,33 @@ def test_a_member_of_any_other_explicit_type_is_refused(tmp_path: Path) -> None:
         archive.writestr(info, TAR)
     with pytest.raises(ArtifactError, match="not a regular file"):
         _extract(tmp_path, buffer.getvalue())
+
+
+def _zip_compressed(method: int) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=method) as archive:
+        archive.writestr("image.tar", TAR)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_a_member_compressed_in_a_way_the_standard_library_expands_without_a_bound_is_refused(
+    tmp_path: Path, method: int
+) -> None:
+    """Falsified if a bzip2 or lzma member were read: the standard library expands a read of either with no bound on
+    what one read holds in memory (measured: 324 bytes of such a zip took 256 MiB), so a hostile zip could take the
+    memory of the Job's pod before the size checks, which count what was already written, could stop it. Only the
+    compressions whose reads are bounded are read."""
+    with pytest.raises(ArtifactError, match="compressed in a way"):
+        _extract(tmp_path, _zip_compressed(method))
+    assert list((tmp_path / "scratch").iterdir()) == []
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_a_stored_or_deflated_member_is_read_as_the_artifact_zip_GitHub_makes_is(tmp_path: Path, method: int) -> None:
+    """Falsified if the allowed compressions refused what GitHub makes (a deflated zip, stored at compression level 0):
+    every private build would then fail at the extract."""
+    assert (_extract(tmp_path, _zip_compressed(method)) / "image.tar").read_bytes() == TAR
 
 
 def test_an_encrypted_member_is_refused_before_it_is_read(tmp_path: Path) -> None:
