@@ -1,0 +1,16 @@
+# The artifact conversion Jobs' pods (compose_api/simulation/build_k8s.artifact_job) open an archive a lab member's build
+# made, so they have no network at all. This policy selects them by the label the Job puts on its pod
+# (build_k8s.ARTIFACT_NETWORK_LABEL) and allows nothing, in or out: no rule is listed, and both directions are governed.
+# The Job's first step (compose_api.environments.artifact_extract fence) tries the cluster's API server and a public
+# address and fails the Job if either answers, so a cluster that does not enforce NetworkPolicy fails closed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: compose-api-artifact-jobs-no-network
+spec:
+  podSelector:
+    matchLabels:
+      compose-api-network: "none"
+  policyTypes:
+    - Ingress
+    - Egress

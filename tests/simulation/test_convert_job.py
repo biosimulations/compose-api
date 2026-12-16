@@ -1,27 +1,48 @@
-"""The artifact Job (build_k8s.artifact_job): three steps, and only the last touches the shared store. The fetch step
-alone holds the token; scratch is size-limited; every step is unprivileged and as the service user; a site without a
-service uid is refused (fail closed)."""
+"""The artifact Job (build_k8s.artifact_job): four steps, no token anywhere in it, a pod with no network, and only the
+last step touches the shared store beyond the one staged zip, which the step before it reads. Scratch is size-limited;
+every step is unprivileged and as the service user, with no capability, the runtime's default seccomp profile and a
+read-only root filesystem; a site without a service uid is refused (fail closed)."""
 
+import ast
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
-from compose_api.simulation.build_k8s import SCRATCH_CAP_FACTOR, SCRATCH_DIR, BuildSite, K8sBuilds, artifact_job
+from compose_api.config import get_settings, override_settings
+from compose_api.environments import artifact_extract
+from compose_api.simulation import build_k8s
+from compose_api.simulation.build_k8s import (
+    ARTIFACT_NETWORK_LABEL,
+    ARTIFACT_NETWORK_NONE,
+    ARTIFACT_PYTHON,
+    ARTIFACT_STAGING_DIR,
+    SCRATCH_CAP_FACTOR,
+    SCRATCH_DIR,
+    BuildSite,
+    K8sBuilds,
+    artifact_job,
+    conversion_name,
+    submit_artifact,
+)
+from compose_api.simulation.hpc_utils import get_builder_artifact_staging_dir, get_slurm_singularity_container_file
 
 SITE = BuildSite(
     namespace="ns", image="ghcr.io/apptainer/apptainer:1.3.6", pvc_claim="home", pvc_mount_path="/projects/CRBM",
     pvc_sub_path="", run_as_uid=16997, run_as_gid=10000, supplemental_groups=(), timeout_seconds=600,
 )  # fmt: skip
 CAP = 2 * 1024**3
+STAGING = Path("/projects/CRBM/compose_api/prod/builder-artifacts/artifact-abc-x")
+ARTIFACT_IMAGE = "ghcr.io/biosimulations/compose-api:0.7.134"
 
 
-def _job(site: BuildSite = SITE) -> Any:
+def _job(site: BuildSite = SITE, staging: Path = STAGING) -> Any:
     return artifact_job(
-        "artifact-abc-x", site, repository="vivarium-collective/compose-builder-private", run_id=987, artifact_id=55,
-        sha256="a" * 64, image_bytes=1000, max_bytes=CAP, final=Path("/projects/CRBM/images/abc.sif"),
-        fetch_image="ghcr.io/biosimulations/compose-api:0.7.129", accounts_configmap="accounts-16997",
+        "artifact-abc-x", site, staging=staging, sha256="a" * 64, image_bytes=1000, max_bytes=CAP,
+        final=Path("/projects/CRBM/images/abc.sif"), artifact_image=ARTIFACT_IMAGE,
+        accounts_configmap="accounts-16997",
     )  # fmt: skip
 
 
@@ -30,40 +51,124 @@ def _steps(job: Any) -> dict[str, Any]:
     return {c.name: c for c in [*spec.init_containers, *spec.containers]}
 
 
-def test_three_steps_fetch_convert_then_copy_in_that_order() -> None:
+def _mounts(container: Any) -> dict[str, Any]:
+    return {m.mount_path: m for m in (container.volume_mounts or [])}
+
+
+def test_four_steps_fence_extract_convert_then_copy_in_that_order() -> None:
     spec = _job().spec.template.spec
-    assert [c.name for c in spec.init_containers] == ["fetch", "convert"]
+    assert [c.name for c in spec.init_containers] == ["fence", "extract", "convert"]
     assert [c.name for c in spec.containers] == ["copy"]
 
 
-def test_only_the_copy_step_mounts_the_shared_store() -> None:
+def test_no_step_holds_a_token_and_the_pod_carries_no_secret() -> None:
+    """Falsified if any credential reached this Job: the API downloads the artifact and revokes its token before the Job
+    exists, so nothing in the pod (no Secret volume, no token variable, no service account token) can be a token, even
+    after a compromised conversion."""
+    job = _job()
+    spec = job.spec.template.spec
+    assert all(v.secret is None for v in spec.volumes)
+    assert spec.automount_service_account_token is False
+    for name, container in _steps(job).items():
+        assert not any("TOKEN" in e.name.upper() or "SECRET" in e.name.upper() for e in container.env or []), name
+        assert not any(
+            "token" in m.mount_path or "credential" in m.mount_path for m in container.volume_mounts or []
+        ), name
+
+
+def test_the_pod_carries_the_label_the_network_policy_selects() -> None:
+    """Falsified if the pod could lose the label the production NetworkPolicy selects (and so have a network)."""
+    template = _job().spec.template
+    assert template.metadata.labels[ARTIFACT_NETWORK_LABEL] == ARTIFACT_NETWORK_NONE
+    assert template.metadata.labels["compose-api-build"] == "artifact-abc-x"  # still found by the log and state routes
+
+
+def test_only_the_copy_step_mounts_the_whole_shared_store() -> None:
     steps = _steps(_job())
-    mounted = {name: {m.name for m in c.volume_mounts} for name, c in steps.items()}
-    assert "shared" in mounted["copy"]
-    assert all("shared" not in mounted[name] for name in ("fetch", "convert"))
+    whole = {name: SITE.pvc_mount_path in _mounts(c) for name, c in steps.items()}
+    assert whole == {"fence": False, "extract": False, "convert": False, "copy": True}
+    assert _mounts(steps["copy"])[SITE.pvc_mount_path].read_only is not True  # it writes the SIF
 
 
-def test_only_the_fetch_step_holds_the_token() -> None:
-    steps = _steps(_job())
-    holds = {name: any(m.name == "artifact-credentials" for m in c.volume_mounts) for name, c in steps.items()}
-    assert holds == {"fetch": True, "convert": False, "copy": False}
-    secret = next(v for v in _job().spec.template.spec.volumes if v.name == "artifact-credentials")
-    assert secret.secret.secret_name.startswith("artifact-abc-x")
-    assert secret.secret.items[0].mode == 0o440
+def test_the_extract_step_mounts_the_staging_folder_alone_and_read_only() -> None:
+    """Falsified if the extract step could see (or write) more of the store than the one folder holding its zip."""
+    mounted = _mounts(_steps(_job())["extract"])
+    staged = mounted[ARTIFACT_STAGING_DIR]
+    assert staged.name == "shared" and staged.read_only is True
+    assert staged.sub_path == "compose_api/prod/builder-artifacts/artifact-abc-x"
+    assert set(mounted) == {ARTIFACT_STAGING_DIR, SCRATCH_DIR}
 
 
-def test_the_fetch_step_runs_the_download_entry_point_in_the_compose_image() -> None:
-    fetch = _steps(_job())["fetch"]
-    assert fetch.image == "ghcr.io/biosimulations/compose-api:0.7.129"
-    assert fetch.command == ["python", "-m", "compose_api.environments.builder_artifacts"]
-    env = {e.name: e.value for e in fetch.env}
-    assert env["ARTIFACT_ID"] == "55" and env["MAX_BYTES"] == str(CAP) and env["IMAGE_BYTES"] == "1000"
+def test_the_staging_mount_is_the_folders_path_within_the_claim() -> None:
+    """Falsified if a site whose claim is mounted from a sub-path of it staged under the wrong folder: the folder's
+    path in the claim is the sub-path and then the folder's path under the mount."""
+    job = _job(replace(SITE, pvc_sub_path="home/svc"))
+    assert _mounts(_steps(job)["extract"])[ARTIFACT_STAGING_DIR].sub_path == (
+        "home/svc/compose_api/prod/builder-artifacts/artifact-abc-x"
+    )
+    assert _mounts(_steps(job)["copy"])[SITE.pvc_mount_path].sub_path == "home/svc"
+
+
+@pytest.mark.parametrize(
+    "staging",
+    [
+        Path("/elsewhere/builder-artifacts/x"),
+        Path("/projects/CRBM"),
+        Path("/projects/CRBM/../etc/x"),
+        Path("/projects/CRBMX/x"),
+    ],
+)
+def test_a_staging_folder_that_is_not_a_folder_on_the_store_is_refused(staging: Path) -> None:
+    """Falsified if the Job could be made to mount a path outside the store, the whole store as the staging folder, or a
+    sibling of the mount that merely shares its prefix."""
+    with pytest.raises(ValueError, match="not a folder on the shared store"):
+        _job(staging=staging)
+
+
+def test_the_fence_runs_first_and_mounts_nothing() -> None:
+    """Falsified if the step that proves the pod is offline could touch the archive, scratch or the store."""
+    fence = _steps(_job())["fence"]
+    assert _job().spec.template.spec.init_containers[0].name == "fence"
+    assert not fence.volume_mounts and not fence.env
+
+
+def test_the_job_steps_run_the_images_own_interpreter_and_module() -> None:
+    """Falsified if the steps ran the system `python` of the compose-api image: it has none of the image's packages (the
+    production image's `python` cannot import httpx; its venv's can), so a step run through it can never be known to
+    work."""
+    for name, step in (("fence", "fence"), ("extract", "extract")):
+        container = _steps(_job())[name]
+        assert container.image == ARTIFACT_IMAGE
+        assert container.command == [ARTIFACT_PYTHON, "-m", "compose_api.environments.artifact_extract", step]
+    assert ARTIFACT_PYTHON == "/app/.venv/bin/python"
+
+
+def test_the_module_the_job_runs_imports_nothing_but_the_standard_library() -> None:
+    """Falsified if the Job's module gained an import of the service or of a package: the steps run before any trust
+    exists in the pod, offline, and must not depend on settings, a database or a GitHub client being importable."""
+    tree = ast.parse(Path(artifact_extract.__file__).read_text())
+    imported = {
+        alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names
+    } | {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
+    assert imported <= set(sys.stdlib_module_names) | {"__future__"}, imported - set(sys.stdlib_module_names)
+
+
+def test_the_extract_step_is_given_the_reports_size_and_sha256_and_the_cap() -> None:
+    env = {e.name: e.value for e in _steps(_job())["extract"].env}
+    assert env == {
+        "ZIP": f"{ARTIFACT_STAGING_DIR}/image.zip",
+        "DEST": f"{SCRATCH_DIR}/image.tar",
+        "SHA256": "a" * 64,
+        "IMAGE_BYTES": "1000",
+        "MAX_BYTES": str(CAP),
+    }
 
 
 def test_the_convert_step_builds_from_the_archive_in_scratch_with_no_fakeroot() -> None:
     command = " ".join(_steps(_job())["convert"].command)
     assert "apptainer build /scratch/image.sif docker-archive:/scratch/image.tar" in command
     assert "--fakeroot" not in command
+    assert _steps(_job())["convert"].image == SITE.image
 
 
 def test_the_copy_step_writes_the_final_path_through_a_partial_file_and_a_rename() -> None:
@@ -77,40 +182,37 @@ def test_scratch_is_a_hard_limit_of_the_cap_times_the_factor() -> None:
     assert scratch.empty_dir.size_limit == str(SCRATCH_CAP_FACTOR * CAP)
 
 
-def test_every_step_is_unprivileged_as_the_service_user_with_no_capabilities() -> None:
+def test_every_step_is_unprivileged_as_the_service_user_with_no_capabilities_and_a_read_only_root() -> None:
     for name, c in _steps(_job()).items():
         security = c.security_context
         assert security.privileged is False, name
         assert security.allow_privilege_escalation is False, name
+        assert security.run_as_non_root is True, name
         assert security.run_as_user == 16997 and security.run_as_group == 10000, name
         assert security.capabilities.drop == ["ALL"], name
+        assert security.read_only_root_filesystem is True, name
 
 
-def test_no_service_account_token_and_no_restart() -> None:
+def test_the_pod_uses_the_runtimes_default_seccomp_profile() -> None:
+    """Falsified if the untrusted conversion ran with an unconfined syscall filter."""
+    assert _job().spec.template.spec.security_context.seccomp_profile.type == "RuntimeDefault"
+
+
+def test_no_service_account_token_no_service_links_and_no_restart() -> None:
+    """Falsified if the pod could be told where the other services of the namespace are, or restart a failed step."""
     spec = _job().spec.template.spec
     assert spec.automount_service_account_token is False
+    assert spec.enable_service_links is False
     assert spec.restart_policy == "Never"
     assert _job().spec.backoff_limit == 0
+    assert _job().spec.active_deadline_seconds == SITE.timeout_seconds
 
 
 @pytest.mark.parametrize("uid, gid", [(0, 10000), (16997, 0), (-1, 10000)])
 def test_a_site_without_a_service_uid_and_gid_is_refused(uid: int, gid: int) -> None:
-    site = BuildSite(
-        namespace="ns", image="ghcr.io/apptainer/apptainer:1.3.6", pvc_claim="home", pvc_mount_path="/p",
-        pvc_sub_path="", run_as_uid=uid, run_as_gid=gid, supplemental_groups=(), timeout_seconds=600,
-    )  # fmt: skip
+    site = replace(SITE, run_as_uid=uid, run_as_gid=gid)
     with pytest.raises(ValueError, match="non-root"):
         _job(site)
-
-
-def test_the_token_is_group_readable_by_the_service_gid_not_0400() -> None:
-    """A Secret's files are root-owned: 0400 would leave the token unreadable to the service uid. The pod's fs_group
-    (the service gid) gives the group read, the way the API pod's own builder key is mounted."""
-    job = _job()
-    assert job.spec.template.spec.security_context.fs_group == SITE.run_as_gid
-    secret = next(v for v in job.spec.template.spec.volumes if v.name == "artifact-credentials")
-    assert secret.secret.default_mode == 0o440
-    assert secret.secret.items[0].mode == 0o440
 
 
 def test_apptainer_unpacks_into_scratch_not_the_node_temp_directory() -> None:
@@ -144,16 +246,18 @@ def test_the_copy_refuses_a_symlink_and_writes_a_partial_file_per_pod() -> None:
     assert "[ ! -f" in script
     assert '"$HOSTNAME"' in script
     assert "exit 1" in script
-
-
-def test_the_partial_file_name_is_unique_to_the_pod_in_the_copy_command() -> None:
-    script = _steps(_job())["copy"].command[2]
     assert "/projects/CRBM/images/abc.sif.part-" in script
 
 
+def test_the_copys_failure_line_is_one_the_service_reads_back() -> None:
+    """Falsified if the copy step's reason were not in the form the service reads from a failed step's log."""
+    script = _steps(_job())["copy"].command[2]
+    assert f"echo '{artifact_extract.LINE_PREFIX}no regular image.sif was made'" in script
+
+
 def test_the_logs_read_every_step_of_an_artifact_job_in_the_order_they_run() -> None:
-    """Falsified if the log route read only a build's clone, build and copy: an artifact Job's fetch line, its reason
-    for a failure, would be lost."""
+    """Falsified if the log route read only a build's clone, build and copy: an artifact Job's fence and extract lines,
+    its reasons for a failure, would be lost."""
     from types import SimpleNamespace as NS
 
     read: list[str] = []
@@ -162,7 +266,10 @@ def test_the_logs_read_every_step_of_an_artifact_job_in_the_order_they_run() -> 
         def list_namespaced_pod(self, **_kwargs: Any) -> Any:
             pod = NS(
                 metadata=NS(name="p1"),
-                spec=NS(init_containers=[NS(name="fetch"), NS(name="convert")], containers=[NS(name="copy")]),
+                spec=NS(
+                    init_containers=[NS(name="fence"), NS(name="extract"), NS(name="convert")],
+                    containers=[NS(name="copy")],
+                ),
             )
             return NS(items=[pod])
 
@@ -174,8 +281,8 @@ def test_the_logs_read_every_step_of_an_artifact_job_in_the_order_they_run() -> 
     builds.core = cast(Any, Core())
     builds.namespace = "ns"
     text = builds.logs("job")
-    assert read == ["fetch", "convert", "copy"]
-    assert "== p1 / fetch ==\nlog of fetch" in text
+    assert read == ["fence", "extract", "convert", "copy"]
+    assert "== p1 / fence ==\nlog of fence" in text
 
 
 def test_a_container_that_never_started_has_no_log_read() -> None:
@@ -188,8 +295,8 @@ def test_a_container_that_never_started_has_no_log_read() -> None:
     class Core:
         def list_namespaced_pod(self, **_kwargs: Any) -> Any:
             statuses = [
-                NS(name="fetch", state=NS(running=None, terminated=NS(exit_code=1))),
-                NS(name="convert", state=NS(running=None, terminated=None, waiting=NS(reason="PodInitializing"))),
+                NS(name="fence", state=NS(running=None, terminated=NS(exit_code=1))),
+                NS(name="extract", state=NS(running=None, terminated=None, waiting=NS(reason="PodInitializing"))),
             ]
             pod = NS(metadata=NS(name="p1"), status=NS(init_container_statuses=statuses, container_statuses=[]))
             return NS(items=[pod])
@@ -201,30 +308,57 @@ def test_a_container_that_never_started_has_no_log_read() -> None:
     builds = K8sBuilds.__new__(K8sBuilds)
     builds.core = cast(Any, Core())
     builds.namespace = "ns"
-    assert builds.container_log("job", "convert") == ""
-    assert builds.container_log("job", "fetch") == "log of fetch"
-    assert read == ["fetch"]
+    assert builds.container_log("job", "extract") == ""
+    assert builds.container_log("job", "fence") == "log of fence"
+    assert read == ["fence"]
 
 
-def _dry_run_job(site: BuildSite = SITE) -> Any:
-    return artifact_job(
-        "artifact-abc-dry", site, repository="vivarium-collective/compose-builder-private", run_id=987, artifact_id=55,
-        sha256="a" * 64, image_bytes=1000, max_bytes=CAP, final=None,
-        fetch_image="ghcr.io/biosimulations/compose-api:0.7.129", accounts_configmap="accounts-16997",
-    )  # fmt: skip
+@pytest.mark.asyncio
+async def test_submit_artifact_makes_one_job_and_no_secret_and_records_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Falsified if the conversion's wiring drifted from the Job it builds: the Job is named for the version and carries
+    its staging folder, report and final path; no Secret is made (the cluster double has no way to make one, and a call
+    to it fails here); and the run the monitor polls is recorded under the Job's name."""
+    from types import SimpleNamespace
 
+    created: list[Any] = []
+    recorded: list[dict[str, Any]] = []
 
-def test_a_dry_run_job_has_no_copy_step_and_no_shared_store() -> None:
-    job = _dry_run_job()
-    spec = job.spec.template.spec
-    assert [c.name for c in spec.init_containers] == ["fetch", "convert"]
-    assert [c.name for c in spec.containers] == ["inspect"]
-    assert all(v.name != "shared" for v in spec.volumes)
-    assert all("shared" not in {m.name for m in c.volume_mounts} for c in [*spec.init_containers, *spec.containers])
+    class Cluster:
+        def create(self, job: Any) -> None:
+            created.append(job)
 
+    class Hpc:
+        async def insert_hpcrun(self, **fields: Any) -> Any:
+            recorded.append(fields)
+            return SimpleNamespace(database_id=7, **fields)
 
-def test_a_dry_run_job_inspects_the_converted_sif_and_writes_nothing_shared() -> None:
-    inspect = _steps(_dry_run_job())["inspect"]
-    assert inspect.command[-1].startswith("set -eu")
-    assert f"apptainer inspect {SCRATCH_DIR}/image.sif" in inspect.command[-1]
-    assert "cp " not in inspect.command[-1] and "/projects" not in inspect.command[-1]
+    monkeypatch.setattr(build_k8s, "k8s_builds", lambda: Cluster())
+    version = cast(Any, SimpleNamespace(container_def_hash="d" * 64, database_id=9))
+    record = {"image_sha256": "e" * 64, "image_bytes": 4096}
+    with override_settings(
+        simulation_store_base_path="/projects/CRBM/compose_api",
+        build_k8s_namespace="ns",
+        build_k8s_pvc_claim="home",
+        build_k8s_pvc_mount_path="/projects/CRBM",
+        build_k8s_run_as_uid=16997,
+        build_k8s_run_as_gid=10000,
+        build_k8s_artifact_image=ARTIFACT_IMAGE,
+        build_k8s_accounts_configmap="accounts-16997",
+    ):
+        name = conversion_name(version, "Suffix")
+        staging = get_builder_artifact_staging_dir(name)
+        run = await submit_artifact(version, record, staging, cast(Any, Hpc()), "Suffix")
+        final = get_slurm_singularity_container_file(singularity_hash=version.container_def_hash)
+        cap = get_settings().builder_artifact_max_bytes
+    assert name == f"convert-{'d' * 12}-suffi"
+    [job] = created
+    assert job.metadata.name == name
+    steps = _steps(job)
+    assert {e.name: e.value for e in steps["extract"].env}["SHA256"] == "e" * 64
+    assert {e.name: e.value for e in steps["extract"].env}["MAX_BYTES"] == str(cap)
+    assert _mounts(steps["extract"])[ARTIFACT_STAGING_DIR].sub_path == str(staging.relative_to("/projects/CRBM"))
+    assert staging.parent.name == "builder-artifacts" and staging.name == name
+    assert f"{final}.part-" in steps["copy"].command[2] and str(final) in steps["copy"].command[2]
+    assert steps["extract"].image == ARTIFACT_IMAGE
+    assert (run.external_id, run.backend) == (name, "k8s")
+    assert [r["external_id"] for r in recorded] == [name]

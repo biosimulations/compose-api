@@ -1,32 +1,39 @@
 """A private build's image, made in the cluster from its run's artifact (docs/plan-builder-versions.md, step 6).
 
-The API process mints the tokens and reads the result; the download, check and conversion run in the artifact Job
-(`simulation/build_k8s.artifact_job`). Tokens come from the builder GitHub App, the one the builder repositories grant
-`actions` to, never the private-source App. `convert` makes the SIF and revokes the Job's read token whatever happens.
-`release` deletes the artifact and marks it consumed, and the caller runs it only once the SIF is on the store.
+The API process takes the artifact: it mints a read token from the builder GitHub App (the one the builder repositories
+grant `actions` to, never the private-source App), streams the zip to a staging folder on the shared store, and revokes
+the token, all before the conversion Job exists. The Job (`simulation/build_k8s.artifact_job`) opens the archive and
+makes the SIF with no token and no network. `convert` removes the staging folder whatever happens. `release` deletes the
+artifact and marks it consumed, and the caller runs it only once the SIF is on the store.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
+import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from compose_api.config import get_settings
+from compose_api.environments.artifact_extract import LINE_PREFIX, STAGED_ZIP
 from compose_api.environments.builder_artifacts import (
     EXPIRED_REASON,
     ArtifactError,
-    artifact_metadata,
+    ArtifactExpired,
     delete_artifact,
     describe,
+    download_zip,
 )
 from compose_api.environments.github_app import GitHubApp, GitHubAppError
 from compose_api.environments.source_credentials import revoke
 from compose_api.simulation import builds
-from compose_api.simulation.build_k8s import k8s_builds, submit_artifact, wait_for_build
+from compose_api.simulation.build_k8s import conversion_name, k8s_builds, submit_artifact, wait_for_build
 from compose_api.simulation.builds import BuildFailedError
+from compose_api.simulation.hpc_utils import get_builder_artifact_staging_dir, get_builder_artifact_staging_root
 from compose_api.simulation.models import JobType
 
 if TYPE_CHECKING:
@@ -52,10 +59,16 @@ ACCOUNTS_MISSING_REASON = (
     "the service user's passwd ConfigMap (BUILD_K8S_ACCOUNTS_CONFIGMAP) is not deployed in this namespace: "
     "an administrator deploys it with the API (kustomize/overlays/compose-api-rke/accounts-configmap.yaml)"
 )
-UNCONFIGURED_REASON = "this deployment has no fetch image or accounts ConfigMap for artifact builds"
+UNCONFIGURED_REASON = "this deployment has no artifact image or accounts ConfigMap for artifact builds"
 NO_APP_REASON = "this deployment has no builder GitHub App (BUILDER_APP_ID) to read a run's artifact"
-#: the prefix of the fetch step's own line for its failure (`builder_artifacts.main`)
-FETCH_PREFIX = "builder artifact: "
+TAKEN_REASON = "the run's image artifact could not be taken: "
+CONVERTED_REASON = "the run's image artifact could not be converted: "
+STAGING_REASON = "the run's image artifact could not be written to the shared store: "
+#: a Job's staging folder is kept this long past the Job's own deadline (when no Job can still be reading it), the
+#: longest a restart can leave one behind
+STAGING_GRACE_SECONDS = 3600
+#: the Job's steps that write a `LINE_PREFIX` line for their failure, in the order they run
+STEPS = ("fence", "extract", "copy")
 
 
 class ImageUnavailable(Exception):
@@ -89,12 +102,13 @@ async def convert(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> HpcRun:
     """Convert the version's artifact into its SIF, returning the conversion's run. Raises `ImageUnavailable` with the
-    reason when it cannot be made. Nothing is deleted here: the caller releases the artifact once the SIF is recorded.
+    reason when it cannot be made. Nothing is deleted here but the staged zip: the caller releases the artifact once the
+    SIF is recorded.
 
     An unfinished conversion of this simulator (started before a restart, or by another process) is joined, not started
-    again: two Jobs would copy into the same SIF. A joined run takes no token of its own."""
+    again: two Jobs would copy into the same SIF. A joined run stages nothing of its own."""
     settings = get_settings()
-    if not settings.build_k8s_fetch_image or not settings.build_k8s_accounts_configmap:
+    if not settings.build_k8s_artifact_image or not settings.build_k8s_accounts_configmap:
         raise ImageUnavailable(UNCONFIGURED_REASON)
     if record.get("consumed"):
         raise ImageUnavailable(CONSUMED_REASON)
@@ -104,24 +118,94 @@ async def convert(
     if in_flight is not None and in_flight.status not in builds.FINISHED:
         logger.info("Joining conversion run %s of simulator %s", in_flight.database_id, simulator_version.database_id)
         return await _awaited(in_flight, hpc_db)
-    repository: str = record["repository"]
-    artifact_id: int = record["image_artifact_id"]
-    read_token = await mint(repository, READ)
+    await asyncio.to_thread(sweep_staging, settings.build_k8s_timeout_seconds + STAGING_GRACE_SECONDS)
+    staging = await stage(record, conversion_name(simulator_version, suffix), transport=transport)
     try:
-        try:
-            metadata = await artifact_metadata(repository, artifact_id, read_token, transport=transport)
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code in (404, 410):
-                raise ImageUnavailable(GONE_REASON) from e
-            raise ImageUnavailable(GITHUB_REASON) from e
-        except httpx.HTTPError as e:
-            raise ImageUnavailable(GITHUB_REASON) from e
-        if metadata.get("expired"):
-            raise ImageUnavailable(EXPIRED_REASON)
-        run = await submit_artifact(simulator_version, record, read_token, hpc_db, suffix)
+        run = await submit_artifact(simulator_version, record, staging, hpc_db, suffix)
         return await _awaited(run, hpc_db)
     finally:
-        await revoke(read_token)
+        await asyncio.to_thread(_remove, staging)
+
+
+async def stage(record: dict[str, Any], job_name: str, *, transport: httpx.AsyncBaseTransport | None = None) -> Path:
+    """Download the record's artifact (a zip) to the folder staged for the Job ``job_name``, and return that folder.
+    The read token lives only for the download: it is revoked before this returns (or fails), so no token exists while
+    the Job, which opens the archive, runs. Raises `ImageUnavailable` with the reason when the artifact cannot be taken;
+    the folder is removed then."""
+    settings = get_settings()
+    repository: str = record["repository"]
+    staging = get_builder_artifact_staging_dir(job_name)
+    token = await mint(repository, READ)
+    try:
+        await asyncio.to_thread(_fresh_folder, staging)
+        await download_zip(
+            repository,
+            int(record["run_id"]),
+            int(record["image_artifact_id"]),
+            token,
+            staging / STAGED_ZIP,
+            int(record["image_bytes"]),
+            settings.builder_artifact_max_bytes,
+            transport=transport,
+        )
+    except BaseException as e:  # cancelled as well: nothing is left staged
+        await asyncio.to_thread(_remove, staging)
+        reason = _staging_reason(e)
+        if reason is None:
+            raise
+        raise ImageUnavailable(reason) from e
+    finally:
+        await revoke(token)
+    return staging
+
+
+def _staging_reason(error: BaseException) -> str | None:
+    """The reason a download failed, as the version's page says it (None for a failure that is not the artifact's)."""
+    if isinstance(error, ArtifactExpired):
+        return EXPIRED_REASON
+    if isinstance(error, ArtifactError):
+        return f"{TAKEN_REASON}{error}"
+    if isinstance(error, httpx.HTTPStatusError) and error.response.status_code in (404, 410):
+        return GONE_REASON
+    if isinstance(error, httpx.HTTPError):
+        logger.warning("GitHub did not give the run's artifact: %s", describe(error))
+        return GITHUB_REASON
+    if isinstance(error, OSError):
+        logger.error("The run's artifact could not be staged: %s", error)
+        return f"{STAGING_REASON}{error.strerror or type(error).__name__}"
+    return None
+
+
+def _remove(path: Path) -> None:
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _fresh_folder(path: Path) -> None:
+    """An empty folder at ``path``, owner-only: nothing of an earlier attempt's is kept."""
+    _remove(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.mkdir(mode=0o700)
+
+
+def sweep_staging(max_age_seconds: float, now: float | None = None) -> list[str]:
+    """Remove the staging folders a restart left behind (it ended their conversion before the cleanup) that no Job can
+    still be reading: those untouched for ``max_age_seconds``, longer than a Job's own deadline. The names removed."""
+    cutoff = (time.time() if now is None else now) - max_age_seconds
+    try:
+        entries = list(get_builder_artifact_staging_root().iterdir())
+    except FileNotFoundError:
+        return []
+    swept: list[str] = []
+    for entry in entries:
+        try:
+            if entry.is_dir() and not entry.is_symlink() and entry.stat().st_mtime < cutoff:
+                shutil.rmtree(entry)
+                swept.append(entry.name)
+        except OSError:
+            logger.exception("The stale staging folder %s could not be removed", entry.name)
+    if swept:
+        logger.info("Removed stale artifact staging folders: %s", ", ".join(sorted(swept)))
+    return swept
 
 
 async def _awaited(run: HpcRun, hpc_db: HPCDatabaseService) -> HpcRun:
@@ -129,22 +213,23 @@ async def _awaited(run: HpcRun, hpc_db: HPCDatabaseService) -> HpcRun:
         return await wait_for_build(run, hpc_db)
     except BuildFailedError as e:
         logger.exception("The artifact conversion run %s failed", run.database_id)
-        detail = await _fetch_reason(run.external_id or "")
+        detail = await _step_reason(run.external_id or "")
         raise ImageUnavailable(detail or CONVERSION_REASON) from e
 
 
-async def _fetch_reason(name: str) -> str | None:
-    """The line a failed step wrote for its failure (the fetch's: expired, size, sha256; the copy's: no SIF made), read
-    from its container's log. The last one found wins: the copy runs after the fetch, so its line is the later one."""
+async def _step_reason(name: str) -> str | None:
+    """The line a failed step wrote for its failure (the fence's: the pod has a network; the extract's: size, sha256;
+    the copy's: no SIF made), read from its container's log. The last one found wins: the steps run in order, so the
+    last line is what happened last."""
     found: list[str] = []
-    for container in ("fetch", "copy"):
+    for container in STEPS:
         try:
             text = await asyncio.to_thread(k8s_builds().container_log, name, container)
         except Exception:  # the Job's failure is reported either way
             logger.exception("The %s step's log of %s could not be read", container, name)
             continue
-        found += [line.removeprefix(FETCH_PREFIX) for line in text.splitlines() if line.startswith(FETCH_PREFIX)]
-    return f"the run's image artifact could not be taken: {found[-1][:300]}" if found else None
+        found += [line.removeprefix(LINE_PREFIX) for line in text.splitlines() if line.startswith(LINE_PREFIX)]
+    return f"{CONVERTED_REASON}{found[-1][:300]}" if found else None
 
 
 async def release(

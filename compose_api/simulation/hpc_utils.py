@@ -67,6 +67,18 @@ def get_slurm_staging_dir(experiment_id: str) -> Path:
     return _namespace_path() / "staging" / experiment_id
 
 
+def get_builder_artifact_staging_root() -> Path:
+    """The folder under which the API stages each private build's downloaded artifact for its conversion Job
+    (environments/artifact_conversion.py): one folder per Job, named for it."""
+    return _namespace_path() / "builder-artifacts"
+
+
+def get_builder_artifact_staging_dir(job_name: str) -> Path:
+    """Where the API stages the zip the conversion Job ``job_name`` opens: written by the API, mounted read-only (and
+    only this folder) by that Job's extract step."""
+    return get_builder_artifact_staging_root() / job_name
+
+
 def get_internal_experiment_dir(experiment_id: str, namespace: Namespace) -> Path:
     settings = get_settings()
     return Path(settings.internal_mount_dir) / f"{namespace.value}/sims/experiment-{experiment_id}"

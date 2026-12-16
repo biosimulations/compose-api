@@ -28,10 +28,12 @@ resources:
   - secret-shared.yaml
   - secret-ssh.yaml
   - accounts-configmap.yaml
+  - artifact-jobs-network-policy.yaml
   - ../../config/compose-api-rke
   - ../../base
 
-# Production only: the artifact settings and their passwd entry (artifacts.env, accounts-configmap.yaml).
+# Production only: the artifact settings, their passwd entry and the policy that keeps their Jobs offline
+# (artifacts.env, accounts-configmap.yaml, artifact-jobs-network-policy.yaml).
 configMapGenerator:
   - name: api-config
     behavior: merge

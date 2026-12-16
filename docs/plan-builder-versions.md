@@ -78,7 +78,7 @@ This table answers the question a reviewer asks first, and step 5's user page re
 ## The builder repository and its workflow (step 2)
 
 A repository holding only the workflow, in any organization the builder App is installed on (the first ones are in
-vivarium-collective: `compose-builder`, public, and `compose-builder-private`, private); its `main` is protected (open
+vivarium-collective: `compose-builder`, public, and `repo-v2ecoli-builder`, private); its `main` is protected (open
 question 1).
 `scripts/create_builder_repository.sh` makes one, the public one or an access role's private one, from one
 deterministic commit of `assets/builder`, so a single approved `BUILDER_WORKFLOW_SHAS` commit covers every builder
@@ -96,13 +96,14 @@ to the repository.
    `%runscript`), and the read-back. Uploads the image and the files.
 3. **publish** (trusted, runs no user code, in a GitHub Environment restricted to `main`): pushes the build's image
    archive to the builder repository's package with `skopeo copy` from `docker-archive:` (the trusted job unzips only
-   the artifact upload-artifact zipped; nothing in the image is unpacked), takes the digest skopeo reports for what it pushed, then reports it, the lock and the read-back to this
-   service with its OIDC token. It needs nothing from fetch. A private repository's publish pushes nothing: it finds
-   the run's artifact `image` (the build's image.tar, zipped) through the API and reports its id with the size and
-   sha256 it measured of the image.tar it downloaded, `{image_artifact_id, image_sha256, image_bytes, lock,
-   read_back}`; the service takes such a report by converting the artifact in the cluster (`environments/artifact_conversion.py`):
-   the fetch step checks it against them, and a public repository's report must name a digest. A report over
-   `BUILDER_ARTIFACT_MAX_BYTES` fails the version before anything starts.
+   the artifact upload-artifact zipped; nothing in the image is unpacked), takes the digest skopeo reports for what it
+   pushed, then reports it, the lock and the read-back to this service with its OIDC token. It needs nothing from fetch.
+   A private repository's publish pushes nothing: it finds the run's artifact `image` (the build's image.tar, zipped)
+   through the API and reports its id with the size and sha256 it measured of the image.tar it downloaded,
+   `{image_artifact_id, image_sha256, image_bytes, lock, read_back}`. The service takes such a report by making the
+   image in the cluster from that artifact ("How a private build's image comes back", below), which checks it against
+   them; a public repository's report must name a digest. A report over `BUILDER_ARTIFACT_MAX_BYTES` fails the version
+   before anything starts.
 4. **failure** (trusted, runs no user code): when publish did not succeed (a job failed, timed out or was cancelled),
    tells this service with its OIDC token, so the version fails now rather than at its deadline.
 
@@ -131,9 +132,12 @@ administrator registered, or a builder version's verified report named".
   asks for the version again.
 - The role: give it to a few people until the caps of B8 exist. Each builder version's image is pulled onto HPC
   storage and its compliance cases run there.
-- `BUILDER_ROLE_REPOSITORIES` stays empty until a private build's image can come back to the cluster (step 3's last
-  part): a role's run pushes to its private repository's package, which the cluster cannot pull, so each run would spend
-  its private minutes and then fail.
+- `BUILDER_ROLE_REPOSITORIES` names a role's private repository, and the service starts with it only together with
+  the artifact settings (the Kubernetes backend, `BUILD_K8S_ARTIFACT_IMAGE`, `BUILD_K8S_ACCOUNTS_CONFIGMAP`; the
+  production overlay brings both): a role's run reports an artifact, which only that conversion can turn into an image,
+  so each run would otherwise spend its private minutes and then fail. A repository is made by
+  `create_builder_repository.sh --role` and moved to the new builder commit with `--replace` whenever `assets/builder`
+  changes; the old commit stays approved until no run of it is awaited.
 - Off again: blank `ENVIRONMENT_BUILDER_ROLE` and the `BUILDER_*` settings and deploy, keeping the release. New
   requests are refused and runs' reports are not taken; builds already started fail at their deadline; an environment
   administrator retires the builder versions that are ready. Do not put the image back to the release before: its
@@ -171,8 +175,7 @@ private entries (the clone Secret) do not change.
   other role's entries: the same boundary the access roles already draw. Each new private role adds a repository and
   its App installation.
 - **Superseded: the pull credential.** GitHub's container registry refuses GitHub App tokens, so a private build's image
-  comes back as the run's Actions artifact `image` instead (reported; taking it is not built yet), and no registry
-  credential is used. As first
+  comes back as the run's Actions artifact `image` instead (below), and no registry credential is used. As first
   decided: **the pull credential is short-lived and travels on standard input.** For each pull the service mints a token that can
   only read packages, valid for about an hour, and sends it over the SSH connection's standard input into the pull
   command's environment, never in its arguments or a file, so it shows in no process list or log, and a leaked one
@@ -213,7 +216,7 @@ together (default 1,000), all roles counted as one.
 The ceiling counts this service's runs alone, and leaves the rest of the allowance to the organization's other private
 repositories; whether use past the allowance is billed or stopped is the organization's own budget setting.
 Storage is not counted here: artifacts and packages share 500 MB on GitHub Free, billed by the hour past it, so a
-private build's image, which comes back as the run's artifact (not built yet), is compressed and deleted once taken.
+private build's image, which comes back as the run's artifact, is compressed and deleted once converted.
 
 **Private sources.** The run's trusted fetch job clones the version's private sources, and its untrusted build job,
 which runs their code, is given the clones and never a credential.
@@ -233,9 +236,40 @@ which runs their code, is given the clones and never a credential.
   URL of a repository that does not exist, fetched from its clone, and the installed image held no clone and no
   gitconfig.
 - The clones are in the run's `bundle` artifact (a day), in the role's own repository, as its image is.
+- A source's Git LFS files (v2ecoli's ParCa state is one) come with it: the fetch job runs `git lfs fetch` for each
+  source's commit with the same token, into the one store beside the clones (`git/lfs`, the `lfs.storage` the served
+  gitconfig names, as the cluster's own clone step keeps them), leaving no second copy in a clone. A refused LFS fetch
+  fails the job (its token is still revoked) rather than hand the build the few bytes of a pointer file.
 - Known limit: the gitconfig is made before the lock, from the entries' own URLs, so a dependency's git URL that a
   private source's URL is a prefix of (`…/v2ecoli-utils` beside `…/v2ecoli`) is sent to a clone that is not there:
   the lock fails, and nothing is fetched from elsewhere.
+
+**How a private build's image comes back (step 6).** The run's artifact `image` is a zip of the build's image.tar
+(`docker save`), which is the untrusted build's own output. This service takes it, and the cluster makes the image from
+it, in this order:
+1. The API process mints a read token (`actions: read`, for the role's repository alone, from the builder App), checks
+   the artifact against its listing (named `image`, that run's, not expired, within `BUILDER_ARTIFACT_MAX_BYTES` and a
+   zip's overhead), streams the zip to a staging folder on the shared store (`<store>/<namespace>/builder-artifacts/<Job>`,
+   owner-only) no further than the size GitHub listed, and revokes the token. The zip is written there, never opened.
+2. The conversion Job (`build_k8s.artifact_job`) holds no token, and its pod has no network: the production overlay's
+   NetworkPolicy selects its pods by a label and allows nothing, in or out. Its steps run in order. `fence` tries a TCP
+   connection to the cluster's API server and to a public address and fails the Job if either is accepted, so a cluster
+   that does not enforce the policy never reaches the archive. `extract` (compose-api's own image, the standard library
+   alone; it mounts only the staging folder, read-only, and scratch) writes the zip's one member, `image.tar`, to
+   scratch only if it is exactly the size and sha256 the run's trusted publish job measured of it, and never more bytes
+   than that. `convert` (apptainer, unprivileged, as the service user) runs `apptainer build image.sif
+   docker-archive:image.tar` in scratch. `copy`, the only step that mounts the shared store whole, copies the SIF
+   through a partial file and a rename. Every step is the service user with every capability dropped, the runtime's
+   default seccomp profile and a read-only root filesystem; scratch is an emptyDir of four times the size cap.
+3. The staging folder is removed when the conversion ends, however it ends, and a restart's leftovers are swept (a
+   folder untouched for longer than a Job's own deadline and an hour). The run's artifact is deleted from GitHub, and
+   the version marked consumed, only once the SIF is on the store; a consumed artifact is never converted again.
+A step's failure is one line in its log, which the version's page shows as the reason (a pod that could reach the
+network says which address it reached).
+
+Why the API downloads and the Job does not: a Job that opens an archive it has not made should hold nothing worth taking
+and reach nothing, and a Job that also downloaded would need a token and a network. The Job's image tag is the API's
+own (a test holds the overlay's tag and the setting equal), so the fence and extract steps are the release's.
 
 **Until step 3, a stopgap:** an administrator makes a version of a private entry at a commit on a branch of the
 entry's own repository, built in-cluster as any administrator's version is, for an entry the manifest flags `updates:
