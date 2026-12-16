@@ -506,14 +506,16 @@ entries:
   # --- Tissue mechanics ---
   - id: vivarium-tyssue
     package: vivarium-tyssue
-    # vivarium-tyssue#37's merge (2026-11-19, Tasnif): the compose-api fixes asked for in #34–#36, over #33's
-    # dependencies (tyssue from the vivarium-collective fork at 29671f1; viva-copasi and viva-emitters pinned by
-    # commit). No tags yet. The `sim` extra is what installs tyssue.
-    source: https://github.com/vivarium-collective/vivarium-tyssue/tree/5cd5cd9946d099e65dcfa0a5747b75589368b41f
-    commit: 5cd5cd9946d099e65dcfa0a5747b75589368b41f
+    # Tag 0.1.1 (a81bc9e), on the default branch: the lean engine after the studies split (#42, 2026-11-28), whose
+    # framework (viva-superpowers, viva-discovery-engine, vivarium-workbench, viva-emitters, viva-copasi) is behind
+    # an optional `workspace` extra this entry does not select, and #43's `division_exit_to` option for SBMLCellCycle.
+    # The `sim` extra is what installs tyssue, from the vivarium-collective fork pinned by commit in the package's
+    # [tool.uv.sources]: stock tyssue 1.1.0 crashes on cell_division and remove_face under pandas 3 and numpy 2.
+    source: https://github.com/vivarium-collective/vivarium-tyssue/tree/a81bc9e8190bef901f9be032ead3282b595dbeec
+    commit: a81bc9e8190bef901f9be032ead3282b595dbeec
     install:
       git: https://github.com/vivarium-collective/vivarium-tyssue
-      commit: 5cd5cd9946d099e65dcfa0a5747b75589368b41f
+      commit: a81bc9e8190bef901f9be032ead3282b595dbeec
       extras: [sim]
     # The solver, Gillespie, the regulators and, since #37, the SBML cell cycle, which parses its phase rules and
     # compiles SBML math into numpy closures instead of evaluating or generating code.
@@ -525,44 +527,56 @@ entries:
     level: tested
     evidence:
       - >-
-        Added at tested on 2026-11-17 on composed-environment evidence, at this commit. Its entry set locked through
-        compose-api's own path (pixi_toml, then `pixi lock` in the pinned pixi image for linux-64; 145 PyPI packages,
-        every git source at a commit: this one, the tyssue fork 29671f1, viva-copasi 6ab8c7b, viva-emitters 591133c;
-        viva-superpowers 0.23.0 and vivarium-workbench 0.3.92 from the index), and `pixi install --frozen` installed it.
-        Its compliance case (registry/compliance/vivarium-tyssue/sheet-relaxation) passed through compose-api's runner
-        there, twice with byte-identical results, and agrees exactly with tyssue's own solver at every emitted time.
-        It needs the runner to write pandas DataFrames, which the same release adds. No `types`: bigraph-schema 1.8.1
-        registers vivarium_tyssue.data_types' `register_types` hook itself. process-bigraph-lang's read-back over these
-        roots found 10 components and no import errors; step-outputs-replace refuses exactly ParameterGradient and
-        AnisotropicTension, Steps whose `behaviors: list[node]` output appends, and the other eight run. The package's
-        own suite at this commit, on process-bigraph 1.9.1 and bigraph-schema 1.8.1: 152 passed, 0 failed (45 skipped
-        for unbuilt Rust kernels and the like, 1 xfailed). Its runtime dependencies include development tooling
-        (viva-superpowers, vivarium-workbench, viva-copasi, and viva-emitters with its parquet extra), which lands in the
-        run image. Its visualizations module imports viva_superpowers, so that import runs whenever a core is built.
-        Moving the tooling to an extra, as viva-pde-particle did, is the package's follow-up.
+        Moved from 5cd5cd9 to tag 0.1.1 (a81bc9e) on 2026-12-14, on composed-environment evidence at this commit. Since
+        5cd5cd9 the package changed in behaviors.py (cell_jamming lands on its limit, c59821a, not past it),
+        cell_cycle.py (237470c, in #43: SBMLCellCycle's optional `division_exit_to`, which divides a cell on leaving the
+        division phase; the default behaves as before), the three visualization modules (they import without the
+        framework) and pyproject.toml (viva-superpowers, viva-discovery-engine, vivarium-workbench, viva-emitters and
+        viva-copasi are behind an optional `workspace` extra this entry does not select, since the studies split, #42).
+        eulersolver.py is unchanged. Its entry set locked through compose-api's own path (pixi_toml, then `pixi lock` in
+        the pinned pixi image for linux-64; 107 PyPI packages; two git sources, both at a commit: this one and the tyssue
+        fork 29671f1; the guide's grep for a git source pinned to no commit finds none), and `pixi install --frozen`
+        installed it on process-bigraph 1.11.2, bigraph-schema 1.8.4, pandas 3.1.2 and numpy 2.5.5. `tyssue`, in the `sim`
+        extra, is the one runtime dependency that is a git reference, as at the previous pin: the package takes the
+        vivarium-collective fork because stock tyssue 1.1.0 crashes on cell_division and remove_face under pandas 3 and
+        numpy 2 (its pyproject says so).
       - >-
-        EulerSolver reads the mesh the document names with pandas, which unpickles object columns and some attributes,
-        so an uploaded mesh could run code. The service refuses such an HDF5 file at submission (registry/uploads.py).
-        test_square.hf5 holds plain data; six of the workspace's seven meshes have object columns and are refused until
-        they are saved without them.
+        Its compliance case (registry/compliance/vivarium-tyssue/sheet-relaxation) passed through compose-api's runner.py in
+        that environment, twice with byte-identical results, and `evaluate` accepts both: the values agree with tyssue's own
+        solver (the fork at 29671f1) to 1e-9. The case runs through the runner without COMPOSE_RUNNER_TYPES, so there is
+        no `types`. At 5cd5cd9 it failed on the 2026-11-23 core (bigraph-schema 1.8.3, a Frame merge on an update of
+        None); bigraph-schema 1.8.4 fixes it (bigraph-schema #209), and it was not re-run at this commit on 1.8.3.
       - >-
-        Moved to vivarium-tyssue#37's merge (5cd5cd9) on 2026-11-19; its two commits change no dependency file. (#34)
-        ParameterGradient and AnisotropicTension are Processes that ship deltas: each remembers the share it last
-        contributed (`_Contribution`) and emits the change, so the parameter settles at the regulator's value rather
-        than accumulating; step-outputs-replace no longer applies to them. (#35) SBMLCellCycle parses each phase rule
-        against one comparison pattern (cell_cycle.py `_CONDITION`, operators from a fixed table) and compiles SBML math
-        by walking libsbml's AST into numpy closures, raising on any node it does not support (sbml/vectorized.py); no
-        `eval`, `exec`, `compile` or code generation remains under vivarium_tyssue, so its module is now a root.
-        python-libsbml is already a runtime dependency. (#36) All seven workspace meshes pass registry/uploads.py's
-        HDF5 check at this commit; six were refused before. sheet-relaxation is unchanged; its result at this commit is
-        the compliance run of the version made from it.
+        The four roots hold 11 Processes (SBMLCellCycle, EulerSolver, Gillespie, CellDivisions, CellDeaths,
+        StochasticLineTension, DifferentialAdhesion, CellJamming, ParameterGradient, AnisotropicTension,
+        DirectionalLineTension) and no Step, so step-outputs-replace does not apply. `git grep` over the four modules at
+        this commit for `import_module|__import__|subprocess|os.system|pickle|urlopen|requests|eval(|exec(` finds nothing,
+        and an AST scan of the whole package finds no call to the builtins eval, exec, compile or __import__ (the only
+        `compile` calls are re.compile of two module-level patterns, cell_cycle.py `_CONDITION` and hra/loaders.py
+        `_NUM`); the package's one import_module (core_maps.py) walks a fixed list of tyssue.geometry submodules. On
+        import, __init__ writes the dist-info's
+        top_level.txt when it is missing (best effort, every error swallowed), and the visualization modules fall back to a
+        stub when viva_superpowers is absent.
       - >-
-        On the core of 2026-11-23 (process-bigraph 1.11.1, bigraph-schema 1.8.3) sheet-relaxation fails while the
-        composite is built: 1.11 drops EulerSolver's empty `cell_df` from the initial state, and bigraph-schema 1.8.3's
-        Frame merge then fails on an update of None. bigraph-schema 1.8.4 fixes it (bigraph-schema #209), and
-        process-bigraph 1.11.1 requires bigraph-schema below 1.8.4. The version on 1.9.1 keeps running; a version made
-        on this core records this entry `failed` there, and stays so: once the core can take 1.8.4, an administrator
-        makes a new version (a run makes only a mash-up's first, D7.7).
+        The package's own suite at this commit, on process-bigraph 1.11.2 and bigraph-schema 1.8.4 with viva-discovery-engine
+        0.9.9 added and the fixtures vivarium-tyssue-studies now holds (workspace/datasets): 177 passed, 0 failed (45
+        skipped for unbuilt Rust kernels and the like, 1 xfailed). Installed as `.[dev,sim]` alone it fails 61 tests and
+        errors on 7: its SBML fixture moved to the studies repo, and discovery_engine is in the `workspace` extra. Its CI
+        installs `.[dev]` alone, where conftest.py ignores every module that needs tyssue at collection: 3 passed, 2
+        skipped, so its green says little about the solver. The tag's [project].version is 0.1.0, so a lock names the
+        distribution vivarium-tyssue 0.1.0; the commit is the identity.
+      - >-
+        EulerSolver reads the mesh the document names with pandas, which unpickles object columns and some attributes, so
+        an uploaded mesh could run code. The service refuses such an HDF5 file at submission (registry/uploads.py).
+        test_square.hf5 holds plain data. At 5cd5cd9 all seven of the workspace's meshes passed that check (#36); six were
+        refused before.
+      - >-
+        Why SBMLCellCycle is a root, and why ParameterGradient and AnisotropicTension are Processes (vivarium-tyssue#37,
+        2026-11-19): (#34) they ship deltas, each remembering the share it last contributed (`_Contribution`) and emitting
+        the change, so the parameter settles at the regulator's value rather than accumulating. (#35) SBMLCellCycle parses
+        each phase rule against one comparison pattern (cell_cycle.py `_CONDITION`, operators from a fixed table) and
+        compiles SBML math by walking libsbml's AST into numpy closures, raising on any node it does not support
+        (sbml/vectorized.py).
 
   # --- core: classes of the engine every composed environment installs (environments.yaml `composition.core`) -------
   # Provided by every composed version and mash-up without being listed or installed, and by the prebuilt images its
@@ -628,6 +642,10 @@ entries:
       git: https://github.com/vivarium-collective/v2ecoli
       commit: b6e5b884ec1e902624bc20b7f54799e1fdd7ba3c
     access_role: repo-v2ecoli
+    # Interim, until builder versions build this private entry (docs/plan-builder-versions.md): an environment
+    # administrator may make a mash-up version at a commit on a branch of v2ecoli's own repository, after reviewing it
+    # and its dependencies (docs/plan-entry-updates.md, "A commit on any branch"). Removed when those builds ship.
+    updates: branches
     # v2ecoli publishes no wheel: its sdist compiles three Cython extensions (wholecell.utils: _build_sequences,
     # _fastsums, mc_complexation) with plain `gcc`, which the pixi image does not have
     conda:

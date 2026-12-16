@@ -195,9 +195,11 @@ TOML_FILE, LOCK_FILE, RUNNER_FILE = "pixi.toml", "pixi.lock", "runner.py"
 
 # What installs the lock in the image: the Apptainer definition's %post, and the OCI recipe's RUN (`_OCI_TEMPLATE`)
 _POST = """\
-# pixi installs a git source with the git executable, which the pixi image lacks
+# pixi installs a git source with the git executable, which the pixi image lacks, and Git LFS replaces a source's
+# LFS pointers with their files as it checks the source out (a private source's from the clone's store, `lfs.storage`)
 apt-get update
-apt-get install -y --no-install-recommends git ca-certificates
+apt-get install -y --no-install-recommends git git-lfs ca-certificates
+git lfs install --system
 rm -rf /var/lib/apt/lists/*
 {url_checks}cd {workspace}
 # exactly the lock: --frozen never re-solves
