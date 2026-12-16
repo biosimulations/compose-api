@@ -638,9 +638,14 @@ def artifact_job(
         """A step's requests and limits: its memory and CPU (``ARTIFACT_STEP_RESOURCES``), and the ephemeral storage of
         the site, if it sets one (the scratch volume's limit bounds the node's disk; the request places the pod on a
         node with room)."""
+        from kubernetes.utils.quantity import parse_quantity
+
         wanted = ARTIFACT_STEP_RESOURCES[step]
         limit = wanted.get("memory_limit", str(CONVERT_MEMORY_FACTOR * max_bytes))
-        requests = {"memory": wanted["memory_request"], "cpu": wanted["cpu"]}
+        request = wanted["memory_request"]
+        if parse_quantity(request) > parse_quantity(limit):  # type: ignore[no-untyped-call]
+            request = limit  # a cap so small that its multiple is below the request: the cluster refuses such a pod
+        requests = {"memory": request, "cpu": wanted["cpu"]}
         limits = {"memory": limit}
         if site.ephemeral_storage:
             requests["ephemeral-storage"] = limits["ephemeral-storage"] = site.ephemeral_storage

@@ -251,13 +251,26 @@ def test_every_step_has_a_memory_limit_and_asks_for_its_cpu_and_none_is_limited_
         assert _bytes(requests["memory"]) <= _bytes(limits["memory"]), name
 
 
-def _converts_memory_limit(cap: int) -> float:
-    job = artifact_job(
+def _job_with_cap(cap: int) -> Any:
+    return artifact_job(
         "artifact-abc-x", SITE, staging=STAGING, sha256="a" * 64, image_bytes=1000, max_bytes=cap,
         final=Path("/projects/CRBM/images/abc.sif"), artifact_image=ARTIFACT_IMAGE,
         accounts_configmap="accounts-16997",
     )  # fmt: skip
-    return _bytes(_steps(job)["convert"].resources.limits["memory"])
+
+
+def _converts_memory_limit(cap: int) -> float:
+    return _bytes(_steps(_job_with_cap(cap))["convert"].resources.limits["memory"])
+
+
+@pytest.mark.parametrize("cap", [1, 100 * 1024**2, 341 * 1024**2, 342 * 1024**2, 343 * 1024**2, 2 * 1024**3])
+def test_no_step_asks_for_more_memory_than_its_limit_whatever_the_cap(cap: int) -> None:
+    """Falsified if a cap small enough that its multiple falls below the convert's memory request (1 GiB: a cap under
+    342 MiB) made a Job the cluster refuses, which would fail every private build with a reason about the Job, not the
+    setting."""
+    for name, container in _steps(_job_with_cap(cap)).items():
+        requests, limits = container.resources.requests, container.resources.limits
+        assert _bytes(requests["memory"]) <= _bytes(limits["memory"]), (name, cap)
 
 
 def test_the_converts_memory_limit_follows_the_cap_and_leaves_room_above_it() -> None:
