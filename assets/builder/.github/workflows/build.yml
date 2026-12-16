@@ -84,8 +84,13 @@ jobs:
             for ((i = 0; i < count; i++)); do
               url=$(jq -er --argjson i "$i" '.private.sources[$i].url' bundle.json)
               commit=$(jq -er --argjson i "$i" '.private.sources[$i].commit' bundle.json)
+              # the token's header goes to the source's own host and to no other (`http.<scheme://host/>.extraHeader`):
+              # Git LFS reads where its files are from the commit's own `.lfsconfig`, so an unscoped header would
+              # reach any host the source's author names
+              rest=${url#*://}
+              scope="${url%%://*}://${rest%%/*}/"
               git init -q --bare "bundle/git/$i"
-              GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+              GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${scope}.extraHeader" \
                 GIT_CONFIG_VALUE_0="Authorization: Basic $basic" \
                 git -C "bundle/git/$i" fetch -q --depth 1 "$url" "$commit"
               if [ "$(git -C "bundle/git/$i" rev-parse FETCH_HEAD)" != "$commit" ]; then
@@ -98,7 +103,7 @@ jobs:
               # the commit's Git LFS files (none for a source without LFS rules), with the same token, kept beside the
               # clones in the one store the lock and the build read them from (the gitconfig's `lfs.storage`:
               # bundle/git/lfs): without them a build would read each as the few bytes of its pointer file
-              GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+              GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.${scope}.extraHeader" \
                 GIT_CONFIG_VALUE_0="Authorization: Basic $basic" \
                 git -C "bundle/git/$i" lfs fetch "$url" "$commit"
               if [ -d "bundle/git/$i/lfs/objects" ]; then

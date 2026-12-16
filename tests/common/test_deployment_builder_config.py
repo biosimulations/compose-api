@@ -34,7 +34,7 @@ BUILDER_KEYS = (
 #: the builder commit the public repository is at (its ruleset refuses a force push) and the one `assets/builder` is now
 #: (tests/common/test_create_builder_repository.py holds the second to the files)
 PUBLIC_BUILDER_COMMIT = "18c05f008d4a1dd70e1221bb3804f6ba81224efc"
-ASSETS_BUILDER_COMMIT = "df5b7aa77dd5ba76540f2876d29f573547230318"
+ASSETS_BUILDER_COMMIT = "9605dd7f73968ebd754eaed3f809ab9fc4a8904c"
 PRODUCTION_BUILDER = {
     "ENVIRONMENT_BUILDER_ROLE": "builder",
     "BUILDER_REPOSITORY": "vivarium-collective/compose-builder",
