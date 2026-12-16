@@ -130,6 +130,7 @@ from compose_api_client.ext.errors import (
     AuthError,
     CliError,
     ExitCode,
+    ForbiddenError,
     NetworkError,
     ProtocolError,
     UncertainOutcomeError,
@@ -286,6 +287,7 @@ def _raise_for(response: Response[Any], op: Operation) -> None:
     )
     if isinstance(error, ApiError):
         error.detail = detail_of(response.content)
+    if isinstance(error, (ApiError, ForbiddenError)):
         error.api_message = api_message_of(response.content)
     raise error
 
@@ -533,7 +535,7 @@ class ComposeSession:
     ) -> tuple[Credential, Response[Any]]:
         is_env = isinstance(self.tokens, EnvironmentToken)
         if is_env:
-            suffix = "" if op.replayable else "; the submission was not sent"
+            suffix = "" if op.replayable else f"; {op} was not carried out"
             raise AuthError(rejected_message(renewable=False, env_var=TOKEN_ENV_VAR) + suffix)
         if not op.replayable:
             renewed: Credential | None = None
@@ -542,8 +544,8 @@ class ComposeSession:
                     renewed = self.tokens.renew(rejected)
             hint = "the session was renewed, so" if renewed is not None else "sign in again, then"
             raise AuthError(
-                f"the API rejected this session's credentials, so the simulation was not submitted; {hint} run the"
-                " command again"
+                f"the API rejected this session's credentials, so {op} was not carried out; {hint} run the command"
+                " again"
             )
         renewed = self.tokens.renew(rejected) if self.tokens is not None else None
         if renewed is None:
@@ -1555,7 +1557,7 @@ class AsyncComposeSession:
         download: bool = False,
     ) -> tuple[Credential, Response[Any]]:
         if getattr(self.tokens, "environment", False):
-            suffix = "" if op.replayable else "; the submission was not sent"
+            suffix = "" if op.replayable else f"; {op} was not carried out"
             raise AuthError(rejected_message(renewable=False, env_var=TOKEN_ENV_VAR) + suffix)
         if not op.replayable:
             renewed: Credential | None = None
@@ -1564,8 +1566,8 @@ class AsyncComposeSession:
                     renewed = await self.tokens.renew(rejected)
             hint = "the session was renewed, so" if renewed is not None else "sign in again, then"
             raise AuthError(
-                f"the API rejected this session's credentials, so the simulation was not submitted; {hint} run the"
-                " command again"
+                f"the API rejected this session's credentials, so {op} was not carried out; {hint} run the command"
+                " again"
             )
         renewed = await self.tokens.renew(rejected) if self.tokens is not None else None
         if renewed is None:
