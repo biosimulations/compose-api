@@ -16,10 +16,10 @@ import posixpath
 import re
 import shlex
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from compose_api.config import get_settings
 from compose_api.db.database_service import DatabaseService
@@ -38,9 +38,10 @@ from compose_api.simulation.build_k8s import (
     inspection_of,
     readings_script,
 )
+from compose_api.simulation.containerization import ContainerizationFileRepr
 from compose_api.simulation.hpc_utils import get_singularity_hash
 from compose_api.simulation.models import EnvironmentVersion, SimulatorVersion, VersionState
-from compose_api.simulation.prebuilt import prebuilt_definition
+from compose_api.simulation.prebuilt import artifact_definition, prebuilt_definition
 
 if TYPE_CHECKING:
     from compose_api.environments.contents import Readings
@@ -736,13 +737,20 @@ def _storable(text: str) -> bool:
 
 
 class BuilderReport(BaseModel):
-    """What a run's trusted publish job reports: the digest of the image it pushed to the builder repository's package,
-    and, as the run's untrusted build job made them, the version's lock and what the build read back from the image
-    (the files an inspection leaves beside a built image, `contents.py`)."""
+    """What a run's trusted publish job reports: its image, and, as the run's untrusted build job made them, the
+    version's lock and what the build read back from the image (the files an inspection leaves beside a built image,
+    `contents.py`). The image is the public builder repository's digest of the image it pushed to its package, or a
+    role's private repository's run artifact "image" (a zip of the image.tar `docker save` wrote): its id, and the size
+    and sha256 the publish job measured of the image.tar in it, which the artifact downloaded is checked against."""
 
     model_config = ConfigDict(extra="forbid")
 
-    digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$", description="The pushed image's manifest digest")
+    digest: str | None = Field(
+        default=None, pattern=r"^sha256:[0-9a-f]{64}$", description="The pushed image's manifest digest"
+    )
+    image_artifact_id: int | None = Field(default=None, gt=0, strict=True, description='The run\'s artifact "image"')
+    image_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$", description="The image.tar's sha256")
+    image_bytes: int | None = Field(default=None, gt=0, strict=True, description="The image.tar's size, in bytes")
     lock: str = Field(min_length=1, description=f"The {pixi.LOCK_FILE} the build locked the version's workspace to")
     read_back: dict[str, str] = Field(default_factory=dict, description="What the build read back, by file")
 
@@ -763,6 +771,15 @@ class BuilderReport(BaseModel):
         if not all(_storable(text) for text in read_back.values()):
             raise ValueError(f"it {_CANNOT_STORE}")
         return read_back
+
+    @model_validator(mode="after")
+    def _one_image(self) -> Self:
+        artifact = (self.image_artifact_id, self.image_sha256, self.image_bytes)
+        if self.digest is None and None in artifact:
+            raise ValueError("it names its image by a digest, or by its artifact's id, sha256 and size")
+        if self.digest is not None and artifact != (None, None, None):
+            raise ValueError("it names its image by a digest or by an artifact, not both")
+        return self
 
 
 class ReportError(ValueError):
@@ -883,9 +900,55 @@ async def take_report(
 
     Both under the image's container lock, the one a fetch of it holds (`handlers`): reports of one new image make
     one simulator, and no fetch of it starts until a version holds it as a builder's, so pull-only."""
+    if word.repository.role is not None:
+        if report.digest is not None:
+            raise ReportError("a role's private repository's image cannot be pulled: its run reports its artifact")
+        return await _take_artifact_report(database_service, version, word, report)
+    if report.digest is None:
+        raise ReportError("the public builder repository's run pushes its image: it reports the image's digest")
     read = await asyncio.to_thread(judged, version, report)  # bounded, but CPU: off the event loop
     image = image_of(word.repository, report.digest)
-    definition = prebuilt_definition(image)
+    return await _record(database_service, version, word, report, read, prebuilt_definition(image), image, None)
+
+
+async def _take_artifact_report(
+    database_service: DatabaseService, version: EnvironmentVersion, word: RunWord, report: BuilderReport
+) -> tuple[ReportOutcome, EnvironmentVersion | None, SimulatorVersion]:
+    """A private build's report: its image is the artifact the run uploaded, not a pull. Refused before anything is
+    recorded when the image exceeds the cap (``builder_artifact_max_bytes``): the conversion Job never starts for it.
+
+    The image's name is the builder package and the artifact's sha256 (``image_of``-style, so `in_package` recognises
+    it). It is a docker-archive's digest, not a registry manifest digest: no pull ever uses it (a role package cannot
+    be pulled), and the simulator is keyed by the same hash."""
+    sha256, size, artifact_id = report.image_sha256, report.image_bytes, report.image_artifact_id
+    if sha256 is None or size is None or artifact_id is None:
+        raise ReportError("a private build's report must give its image's artifact, sha256 and size")
+    cap = get_settings().builder_artifact_max_bytes
+    if size > cap:
+        raise ReportError(f"the image is {size} bytes: over the {cap}-byte cap, so it is not taken")
+    read = await asyncio.to_thread(judged, version, report)  # bounded, but CPU: off the event loop
+    image = f"{package_of(word.repository)}@sha256:{sha256}"
+    artifact = {
+        "run_id": word.run_id,
+        "repository": word.repository.name,
+        "repository_id": word.repository.repository_id,
+        "image_artifact_id": artifact_id,
+        "image_sha256": sha256,
+        "image_bytes": size,
+    }
+    return await _record(database_service, version, word, report, read, artifact_definition(sha256), image, artifact)
+
+
+async def _record(
+    database_service: DatabaseService,
+    version: EnvironmentVersion,
+    word: RunWord,
+    report: BuilderReport,
+    read: "Readings",
+    definition: ContainerizationFileRepr,
+    image: str,
+    artifact: dict[str, Any] | None,
+) -> tuple[ReportOutcome, EnvironmentVersion | None, SimulatorVersion]:
     lock = pixi.PixiLock(report.lock)
     simulator_db = database_service.get_simulator_db()
     async with simulator_db.container_lock(get_singularity_hash(definition)):
@@ -898,6 +961,7 @@ async def take_report(
             installed=read.installed,
             interfaces=read.interfaces,
             findings=read.findings,
+            artifact=artifact,
         )
         outcome, stood = await database_service.get_environments_db().take_builder_report(
             version.database_id, word.run_id, build

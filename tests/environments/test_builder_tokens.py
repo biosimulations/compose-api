@@ -262,7 +262,11 @@ def test_a_partial_builder_repository_fails_at_startup(change: dict[str, Any], m
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        *((name, value) for name, value in WHOLE.items() if name != "builder_repository"),
+        *(
+            (name, value)
+            for name, value in WHOLE.items()
+            if name != "builder_repository" and not name.startswith("build_k8s")
+        ),
         ("builder_workflow", "b.yml"),
         ("builder_app_key_file", "/run/secrets/other/private-key.pem"),
         ("builder_role_repositories", [ROLE_ENTRY]),  # a role's repository runs the public one's workflow
@@ -406,6 +410,7 @@ def test_the_settings_name_each_roles_repository_beside_the_public_one(monkeypat
     for name, value in WHOLE.items():
         monkeypatch.setenv(name.upper(), value)
     monkeypatch.setenv("BUILDER_ROLE_REPOSITORIES", json.dumps([ROLE_ENTRY]))
+    monkeypatch.setenv("BUILD_BACKEND", "k8s")
     assert BuilderRepository.all_of(Settings()) == (
         public,
         BuilderRepository(
@@ -451,11 +456,13 @@ OTHER_ROLE = {
 )
 def test_a_role_repository_that_is_not_one_roles_own_fails_at_startup(entries: list[Any], match: str) -> None:
     with pytest.raises(ValidationError, match=match):
-        Settings(**WHOLE, builder_role_repositories=entries)
+        Settings(**WHOLE, build_backend="k8s", builder_role_repositories=entries)
 
 
 def test_two_roles_each_with_its_own_repository_start() -> None:
     settings = Settings(
-        **WHOLE, builder_role_repositories=[BuilderRoleRepository(**r) for r in (ROLE_ENTRY, OTHER_ROLE)]
+        **WHOLE,
+        build_backend="k8s",
+        builder_role_repositories=[BuilderRoleRepository(**r) for r in (ROLE_ENTRY, OTHER_ROLE)],
     )
     assert [r.role for r in BuilderRepository.all_of(settings)] == [None, "repo-v2ecoli", "repo-other"]

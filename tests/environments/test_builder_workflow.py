@@ -60,7 +60,7 @@ def test_only_the_jobs_that_run_none_of_the_builders_code_may_ask_for_a_token(wo
     assert set(jobs) == {*TRUSTED, "build"}
     assert jobs["build"]["permissions"] == {}
     assert jobs["fetch"]["permissions"] == {"id-token": "write"}
-    assert jobs["publish"]["permissions"] == {"id-token": "write", "packages": "write"}
+    assert jobs["publish"]["permissions"] == {"id-token": "write", "packages": "write", "actions": "read"}
     assert jobs["failure"]["permissions"] == {"id-token": "write"}
     assert "ACTIONS_ID_TOKEN_REQUEST" not in _script(jobs["build"])
     assert "env" not in jobs["build"] and not any("env" in step for step in jobs["build"]["steps"])
@@ -122,10 +122,23 @@ def test_the_run_builds_from_the_files_it_is_given_and_reports_what_the_service_
     assert set(pixi.OCI_CONTEXT) <= given | {pixi.LOCK_FILE} and "pixi lock" in build
     # each reading `read_back_of`'s script leaves, under the name a report carries it
     assert _loop(build, "installed.txt") == set(INSPECTIONS)
-    # the report's fields, all of them; its image, in the package the service names (`builder.package_of`)
-    report = re.search(r"'\{(digest: .+)\}'", publish)
-    assert report is not None
-    assert {field.split(":")[0].strip() for field in report.group(1).split(", ")} == set(BuilderReport.model_fields)
+    # the report's fields, all of them between its two forms: a public run's image, in the package the service names
+    # (`builder.package_of`); a private run's, as its artifact "image", the one the build job uploads
+    reports = re.findall(r"'\{((?:digest|image_artifact_id): [^']+)\}'", publish)
+    fields = [{field.split(":")[0].strip() for field in report.split(",")} for report in reports]
+    assert fields == [
+        {"image_artifact_id", "image_sha256", "image_bytes", "lock", "read_back"},
+        {"digest", "lock", "read_back"},
+    ]
+    assert set().union(*fields) == set(BuilderReport.model_fields)
+    [upload] = [s for s in jobs["build"]["steps"] if s.get("with", {}).get("path") == "image.tar"]
+    assert upload["with"]["name"] == "image" and "archive" not in upload["with"]  # zipped, as the service downloads it
+    assert "/actions/runs/$RUN_ID/artifacts?name=image" in publish
+    [find] = [s for s in jobs["publish"]["steps"] if s.get("name") == "Find the run's image"]
+    [download] = [s for s in jobs["publish"]["steps"] if "artifact-ids" in s.get("with", {})]
+    assert download["with"]["artifact-ids"] == f"${{{{ steps.{find['id']}.outputs.id }}}}"  # the one measured
+    assert jobs["publish"]["steps"].index(find) < jobs["publish"]["steps"].index(download)
+    assert jobs["publish"]["steps"][-1]["env"]["PRIVATE"] == "${{ github.event.repository.private }}"
     assert "package=\"ghcr.io/$(printf '%s' \"$REPOSITORY\" | tr '[:upper:]' '[:lower:]')\"" in publish
     assert jobs["publish"]["steps"][-1]["env"]["REPOSITORY"] == "${{ github.repository }}"
     assert jobs["publish"]["environment"] == "publish"

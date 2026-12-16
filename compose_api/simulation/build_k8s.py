@@ -33,18 +33,28 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from textwrap import dedent
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from compose_api.common.hpc.models import SlurmJob
-from compose_api.config import Settings, get_settings
+from compose_api.config import SCRATCH_CAP_FACTOR, Settings, get_settings
 from compose_api.db.services.hpc_db import HPCDatabaseService
+from compose_api.environments.artifact_extract import LINE_PREFIX, STAGED_ZIP
 from compose_api.environments.source_credentials import PrivateSource, private_sources, token_for
 from compose_api.simulation.builds import BuildFailedError, wait_for_run
 from compose_api.simulation.hpc_utils import get_image_inspection_file, get_slurm_singularity_container_file
 from compose_api.simulation.models import EnvironmentVersion, HpcRun, JobType, SimulatorVersion
+from compose_api.simulation.prebuilt import is_archive_definition
 
 if TYPE_CHECKING:
-    from kubernetes.client import V1Container, V1EnvVar, V1Job, V1Secret, V1Volume, V1VolumeMount
+    from kubernetes.client import (
+        V1Container,
+        V1EnvVar,
+        V1Job,
+        V1ResourceRequirements,
+        V1Secret,
+        V1Volume,
+        V1VolumeMount,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -532,6 +542,236 @@ async def inspect_prebuilt(
     return read_inspection_log(log)
 
 
+ACCOUNTS_FILE = "/etc/passwd"
+#: the compose-api image's own interpreter: the system `python` on its PATH has none of the image's packages
+ARTIFACT_PYTHON = "/app/.venv/bin/python"
+ARTIFACT_MODULE = "compose_api.environments.artifact_extract"
+#: the label an artifact Job's pod carries. The production NetworkPolicy (kustomize/overlays/compose-api-rke) selects by
+#: it and allows nothing: the pod has no network, which its first step (`fence`) checks before the archive is opened
+ARTIFACT_NETWORK_LABEL = "compose-api-network"
+ARTIFACT_NETWORK_NONE = "none"
+#: the memory a conversion step may take (limit) and asks a node for (request), and the CPU it asks for. No CPU limit:
+#: one only slows a step, and a step that asks for none is starved by a busy node. The limits bound what an untrusted
+#: archive can make a step take of its node: the extract holds one zip entry's headers and a one-megabyte buffer, but
+#: reads the zip's whole central directory, so a zip of millions of entries is stopped there (the Job fails); the
+#: convert builds the image of a tree no larger than the cap allows, and its limit is `CONVERT_MEMORY_FACTOR` times the
+#: cap. The fence only waits on a socket; the stage and the copy move a file.
+ARTIFACT_STEP_RESOURCES = {
+    "fence": {"memory_request": "32Mi", "memory_limit": "128Mi", "cpu": "50m"},
+    "stage": {"memory_request": "32Mi", "memory_limit": "2Gi", "cpu": "100m"},
+    "extract": {"memory_request": "128Mi", "memory_limit": "2Gi", "cpu": "250m"},
+    "convert": {"memory_request": "1Gi", "cpu": "1"},
+    "copy": {"memory_request": "32Mi", "memory_limit": "2Gi", "cpu": "100m"},
+}
+CONVERT_MEMORY_FACTOR = 3
+
+
+def conversion_name(simulator_version: SimulatorVersion, suffix: str) -> str:
+    """The name of the artifact Job that makes ``simulator_version``'s image, which also names its staging folder."""
+    return f"convert-{simulator_version.container_def_hash[:12]}-{suffix.lower()[:5]}"
+
+
+def artifact_job(
+    name: str,
+    site: BuildSite,
+    *,
+    staging: Path,
+    sha256: str,
+    image_bytes: int,
+    max_bytes: int,
+    final: Path,
+    artifact_image: str,
+    accounts_configmap: str,
+) -> V1Job:
+    """A Job that makes a private build's SIF from the run's artifact, which the API has already downloaded as a zip to
+    ``staging`` on the shared store. It holds no token and its pod has no network (``ARTIFACT_NETWORK_LABEL``: a
+    NetworkPolicy selects it). Five steps in order. Only ``stage`` and ``copy`` mount the shared store, and neither
+    reads what is in a file it moves:
+
+    1. ``fence`` (init): compose-api's own image. Tries a TCP connection to the cluster's API server and to a public
+       address and fails the Job if either is accepted: a cluster that does not enforce the policy never gets as far as
+       the untrusted archive.
+    2. ``stage`` (init): the shared store read-only; copies the staged zip, a regular file, to scratch, unopened.
+    3. ``extract`` (init): compose-api's own image, offline, scratch alone: writes the zip's ``image.tar`` to scratch if
+       it is exactly the size and sha256 the build's trusted publish job measured of it.
+    4. ``convert`` (init): apptainer, unprivileged and as the service user, removes the zip and builds the SIF from the
+       archive in scratch. No shared mount, no token.
+    5. ``copy`` (container): the only step writing the shared store; it copies the SIF to ``final`` through a partial
+       file and a rename.
+
+    The zip is copied, not mounted: a ``subPath`` of its folder would be resolved by the kubelet as root, which a shared
+    filesystem that squashes root refuses unless every folder above it is open to others, and the staging folder is
+    owner-only.
+
+    Scratch is an emptyDir with a size limit of ``SCRATCH_CAP_FACTOR`` times ``max_bytes``, enforced by eviction, and it
+    holds apptainer's temporary and cache files too. Nothing runs as root or without a uid (a site with no service uid
+    is refused, fail closed, because apptainer then runs as the image's default user), with every capability dropped,
+    the runtime's default seccomp profile and a read-only root filesystem."""
+    from kubernetes import client as k8s
+
+    if site.run_as_uid <= 0 or site.run_as_gid <= 0:
+        raise ValueError("an artifact Job needs a non-root service uid and gid: refusing to run as the image's default")
+    mount = Path(site.pvc_mount_path)
+    if not Path(staging).is_relative_to(mount) or Path(staging) == mount or ".." in Path(staging).parts:
+        raise ValueError(f"the staging folder {staging} is not a folder on the shared store ({site.pvc_mount_path})")
+    labels = {"app": LABEL, "compose-api-build": name}
+    security = k8s.V1SecurityContext(
+        privileged=False,
+        run_as_user=site.run_as_uid,
+        run_as_group=site.run_as_gid,
+        run_as_non_root=True,
+        allow_privilege_escalation=False,
+        read_only_root_filesystem=True,
+        capabilities=k8s.V1Capabilities(drop=["ALL"]),
+    )
+    scratch = k8s.V1VolumeMount(name="scratch", mount_path=SCRATCH_DIR)
+    passwd = k8s.V1VolumeMount(name="passwd", mount_path=ACCOUNTS_FILE, sub_path="passwd", read_only=True)
+    shared = k8s.V1VolumeMount(name="shared", mount_path=site.pvc_mount_path, sub_path=site.pvc_sub_path or None)
+    shared_read_only = k8s.V1VolumeMount(
+        name="shared", mount_path=site.pvc_mount_path, sub_path=site.pvc_sub_path or None, read_only=True
+    )
+    sif = f"{SCRATCH_DIR}/image.sif"
+    tar = f"{SCRATCH_DIR}/image.tar"
+    zipped = f"{SCRATCH_DIR}/{STAGED_ZIP}"
+    source = shlex.quote(str(Path(staging) / STAGED_ZIP))
+
+    def resources(step: str) -> V1ResourceRequirements:
+        """A step's requests and limits: its memory and CPU (``ARTIFACT_STEP_RESOURCES``), and the ephemeral storage of
+        the site, if it sets one (the scratch volume's limit bounds the node's disk; the request places the pod on a
+        node with room)."""
+        from kubernetes.utils.quantity import parse_quantity
+
+        wanted = ARTIFACT_STEP_RESOURCES[step]
+        limit = wanted.get("memory_limit", str(CONVERT_MEMORY_FACTOR * max_bytes))
+        request = wanted["memory_request"]
+        if parse_quantity(request) > parse_quantity(limit):  # type: ignore[no-untyped-call]
+            request = limit  # a cap so small that its multiple is below the request: the cluster refuses such a pod
+        requests = {"memory": request, "cpu": wanted["cpu"]}
+        limits = {"memory": limit}
+        if site.ephemeral_storage:
+            requests["ephemeral-storage"] = limits["ephemeral-storage"] = site.ephemeral_storage
+        return k8s.V1ResourceRequirements(requests=requests, limits=limits)
+
+    step = [ARTIFACT_PYTHON, "-m", ARTIFACT_MODULE]
+    fence = k8s.V1Container(
+        name="fence",
+        image=artifact_image,
+        command=[*step, "fence"],
+        security_context=security,
+        resources=resources("fence"),
+    )
+    stage = k8s.V1Container(
+        name="stage",
+        image=site.image,
+        command=[
+            "/bin/bash",
+            "-c",
+            "set -eu\n"
+            f"if [ ! -f {source} ] || [ -L {source} ]; then\n"
+            f"  echo '{LINE_PREFIX}the staged download is missing or is not a regular file' >&2; exit 1\n"
+            "fi\n"
+            f"cp {source} {zipped} || {{ echo '{LINE_PREFIX}the staged download could not be copied' >&2; exit 1; }}\n",
+        ],
+        security_context=security,
+        resources=resources("stage"),
+        volume_mounts=[scratch, shared_read_only],
+    )
+    extract = k8s.V1Container(
+        name="extract",
+        image=artifact_image,
+        command=[*step, "extract"],
+        env=[
+            k8s.V1EnvVar(name="ZIP", value=zipped),
+            k8s.V1EnvVar(name="DEST", value=tar),
+            k8s.V1EnvVar(name="SHA256", value=sha256),
+            k8s.V1EnvVar(name="IMAGE_BYTES", value=str(image_bytes)),
+            k8s.V1EnvVar(name="MAX_BYTES", value=str(max_bytes)),
+        ],
+        security_context=security,
+        resources=resources("extract"),
+        volume_mounts=[scratch],
+    )
+    convert = k8s.V1Container(
+        name="convert",
+        image=site.image,
+        # apptainer unpacks the image's root filesystem into APPTAINER_TMPDIR: it must be scratch, never the node's /tmp
+        command=[
+            "/bin/bash",
+            "-c",
+            f"set -eu\nrm -f {zipped}\nmkdir -p {SCRATCH_DIR}/apptainer-tmp {SCRATCH_DIR}/cache\n"
+            f"apptainer build {sif} docker-archive:{tar}\n",
+        ],
+        env=[
+            k8s.V1EnvVar(name="APPTAINER_CACHEDIR", value=f"{SCRATCH_DIR}/cache"),
+            k8s.V1EnvVar(name="APPTAINER_TMPDIR", value=f"{SCRATCH_DIR}/apptainer-tmp"),
+        ],
+        security_context=security,
+        resources=resources("convert"),
+        volume_mounts=[scratch, passwd],
+    )
+    # a partial file per pod: a restarted conversion must not share one with the Job it replaces. The image must be a
+    # regular file: a symlink would copy whatever it points at.
+    partial = shlex.quote(f"{final}.part-") + '"$HOSTNAME"'
+    copy = k8s.V1Container(
+        name="copy",
+        image=site.image,
+        command=[
+            "/bin/bash",
+            "-c",
+            "set -eu\n"
+            f"if [ ! -f {sif} ] || [ -L {sif} ]; then\n"
+            f"  echo '{LINE_PREFIX}no regular image.sif was made' >&2; exit 1\n"
+            "fi\n"
+            f"cp {sif} {partial}\nmv {partial} {shlex.quote(str(final))}\n",
+        ],
+        security_context=security,
+        resources=resources("copy"),
+        volume_mounts=[scratch, shared],
+    )
+    volumes = [
+        k8s.V1Volume(
+            name="scratch",
+            empty_dir=k8s.V1EmptyDirVolumeSource(size_limit=str(SCRATCH_CAP_FACTOR * max_bytes)),
+        ),
+        k8s.V1Volume(
+            name="passwd",
+            config_map=k8s.V1ConfigMapVolumeSource(
+                name=accounts_configmap,
+                items=[k8s.V1KeyToPath(key="passwd", path="passwd")],
+            ),
+        ),
+        k8s.V1Volume(
+            name="shared",
+            persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(claim_name=site.pvc_claim),
+        ),
+    ]
+    return k8s.V1Job(
+        metadata=k8s.V1ObjectMeta(name=name, labels=labels),
+        spec=k8s.V1JobSpec(
+            backoff_limit=0,
+            ttl_seconds_after_finished=3600,
+            active_deadline_seconds=site.timeout_seconds,
+            template=k8s.V1PodTemplateSpec(
+                metadata=k8s.V1ObjectMeta(labels={**labels, ARTIFACT_NETWORK_LABEL: ARTIFACT_NETWORK_NONE}),
+                spec=k8s.V1PodSpec(
+                    restart_policy="Never",
+                    node_selector={"vlan": "internal"},
+                    automount_service_account_token=False,
+                    enable_service_links=False,  # no other service's address in the environment
+                    security_context=k8s.V1PodSecurityContext(
+                        fs_group=site.run_as_gid,
+                        supplemental_groups=list(site.supplemental_groups) or None,
+                        seccomp_profile=k8s.V1SeccompProfile(type="RuntimeDefault"),
+                    ),
+                    init_containers=[fence, stage, extract, convert],
+                    containers=[copy],
+                    volumes=volumes,
+                ),
+            ),
+        ),
+    )
+
+
 FILES_ENV = "COMPOSE_FILES_GZ_B64_"  # + the chunk's index
 _CHUNK = 96 * 1024  # each environment string stays under Linux's 128 KiB
 
@@ -940,6 +1180,18 @@ class K8sBuilds:
         self.batch = k8s.BatchV1Api()
         self.core = k8s.CoreV1Api()
 
+    def accounts_present(self, name: str) -> bool:
+        """Whether the ConfigMap ``name`` is deployed in this namespace (missing: an artifact build fails at once)."""
+        from kubernetes.client.exceptions import ApiException
+
+        try:
+            self.core.read_namespaced_config_map(name, self.namespace)
+        except ApiException as e:
+            if e.status == 404:
+                return False
+            raise
+        return True
+
     def create(self, job: V1Job) -> V1Job:
         """The Job as created: with its uid, which its Secret's owner reference names."""
         created: V1Job = self.batch.create_namespaced_job(namespace=self.namespace, body=job)
@@ -970,8 +1222,7 @@ class K8sBuilds:
         return "running", ""
 
     def logs(self, name: str) -> str:
-        """The build's pods' logs, every container (a private repository's clone, then build and copy), for the build
-        log route and failures."""
+        """The build's pods' logs, every container in the order they run, for the build log route and failures."""
         pods = self.core.list_namespaced_pod(namespace=self.namespace, label_selector=f"compose-api-build={name}")
         out: list[str] = []
         for pod in pods.items:
@@ -979,8 +1230,10 @@ class K8sBuilds:
             if not pod_name:
                 continue
             spec = pod.spec
-            names = {c.name for c in [*(spec.init_containers or []), *(spec.containers or [])]} if spec else set()
-            for container in [*([CLONE_CONTAINER] if CLONE_CONTAINER in names else []), "build", "copy"]:
+            # every container, in the order they run: a build's clone, build and copy, or an artifact Job's fence,
+            # extract, convert and copy (a step's own `builder artifact:` line is the reason a conversion failed)
+            ordered = [c.name for c in [*(spec.init_containers or []), *(spec.containers or [])]] if spec else []
+            for container in ordered:
                 try:
                     text = self.core.read_namespaced_pod_log(
                         name=pod_name, namespace=self.namespace, container=container, tail_lines=400
@@ -993,10 +1246,27 @@ class K8sBuilds:
     def container_log(self, name: str, container: str) -> str:
         """One container's whole log, from the Job's newest pod ("" when it has none)."""
         pods = self.core.list_namespaced_pod(namespace=self.namespace, label_selector=f"compose-api-build={name}")
-        names = [p.metadata.name for p in pods.items if p.metadata is not None and p.metadata.name]
-        if not names:
+        pod = next((p for p in reversed(pods.items) if p.metadata is not None and p.metadata.name), None)
+        if pod is None or pod.metadata is None or pod.metadata.name is None:
             return ""
-        log: str = self.core.read_namespaced_pod_log(name=names[-1], namespace=self.namespace, container=container)
+        # a container that never started (a step after a failed one) has no log: its state says so, and reading it
+        # would raise
+        status = pod.status
+        statuses = [
+            *((status.init_container_statuses or []) if status else []),
+            *((status.container_statuses or []) if status else []),
+        ]
+        started = any(
+            s.name == container
+            and s.state is not None
+            and (s.state.running is not None or s.state.terminated is not None)
+            for s in statuses
+        )
+        if not started:
+            return ""
+        log: str = self.core.read_namespaced_pod_log(
+            name=pod.metadata.name, namespace=self.namespace, container=container
+        )
         return log
 
 
@@ -1129,6 +1399,9 @@ async def submit_build(simulator_version: SimulatorVersion, hpc_db: HPCDatabaseS
     """Create the build Job, carrying the definition, and record it as the simulator's build run: backend ``k8s``,
     external id the Job's name; the monitor polls it. An environment version's image is read back once built; a
     private repository's version is given a token for its repositories, in the Job's Secret, when its build starts."""
+    if is_archive_definition(simulator_version.container_def):
+        # a private build's docker-archive is converted from its artifact, never built from its text (step 6)
+        raise RuntimeError("a docker-archive definition is converted from its artifact: it is never built")
     site = BuildSite.from_settings(get_settings())
     container = get_slurm_singularity_container_file(singularity_hash=simulator_version.container_def_hash)
     name = job_name(simulator_version, suffix)
@@ -1139,6 +1412,33 @@ async def submit_build(simulator_version: SimulatorVersion, hpc_db: HPCDatabaseS
     job = build_job(name, site, simulator_version.container_def.representation, container, inspection, files, private)
     await _create(k8s_builds(), name, job, token)
     logger.info("Submitted container build %s as a Kubernetes Job (-> %s)", name, container)
+    return await hpc_db.insert_hpcrun(
+        slurmjobid=None, job_type=JobType.BUILD_CONTAINER, ref_id=simulator_version.database_id,
+        correlation_id=f"build_container-{name}", backend="k8s", external_id=name,
+    )  # fmt: skip
+
+
+async def submit_artifact(
+    simulator_version: SimulatorVersion, record: dict[str, Any], staging: Path, hpc_db: HPCDatabaseService, suffix: str
+) -> HpcRun:
+    """Create the artifact Job for a private build's image (`artifact_job`) and record it as the simulator's build run,
+    so the monitor polls it like a build. The Job opens the zip the API staged in ``staging``; it holds no token."""
+    settings = get_settings()
+    site = BuildSite.from_settings(settings)
+    name = conversion_name(simulator_version, suffix)
+    job = artifact_job(
+        name,
+        site,
+        staging=staging,
+        sha256=str(record["image_sha256"]),
+        image_bytes=int(record["image_bytes"]),
+        max_bytes=settings.builder_artifact_max_bytes,
+        final=Path(get_slurm_singularity_container_file(singularity_hash=simulator_version.container_def_hash)),
+        artifact_image=settings.build_k8s_artifact_image,
+        accounts_configmap=settings.build_k8s_accounts_configmap,
+    )
+    await asyncio.to_thread(k8s_builds().create, job)
+    logger.info("Submitted artifact conversion %s as a Kubernetes Job", name)
     return await hpc_db.insert_hpcrun(
         slurmjobid=None, job_type=JobType.BUILD_CONTAINER, ref_id=simulator_version.database_id,
         correlation_id=f"build_container-{name}", backend="k8s", external_id=name,

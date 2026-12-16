@@ -16,7 +16,7 @@ SCRIPT = ROOT / "scripts" / "create_builder_repository.sh"
 AUDIENCE = "https://compose.example.org"
 #: the builder commit of assets/builder as it is: change it with build.yml, in the same PR, and have it approved
 #: (BUILDER_WORKFLOW_SHAS) before a builder repository is made from it
-BUILDER_COMMIT = "18c05f008d4a1dd70e1221bb3804f6ba81224efc"
+BUILDER_COMMIT = "9605dd7f73968ebd754eaed3f809ab9fc4a8904c"
 
 
 def _run(*args: str, script: Path = SCRIPT, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:

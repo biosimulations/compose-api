@@ -1,7 +1,8 @@
 """Checks on what the Kubernetes overlays deploy for builder versions (docs/plan-builder-versions.md): the builder App's
-key reaches the API where the service reads it, and the production config turns builder versions on for public entries
-alone: private entries stay refused until a private build's image can come back to the cluster."""
+key reaches the API where the service reads it, and the production config turns builder versions on for the public
+builder repository and for the private one of v2ecoli's access role, whose builds come back as run artifacts."""
 
+import json
 import os
 import posixpath
 import subprocess
@@ -10,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from compose_api.config import Settings
+from compose_api.config import BuilderRoleRepository, Settings
 from compose_api.environments.builder_tokens import BuilderRepository
 from tests.common.test_deployment_auth0_config import (
     KUSTOMIZE,
@@ -30,15 +31,30 @@ BUILDER_KEYS = (
     "BUILDER_AUDIENCE",
     "BUILDER_APP_ID",
 )
+#: the builder commit the public repository is at (its ruleset refuses a force push) and the one `assets/builder` is now
+#: (tests/common/test_create_builder_repository.py holds the second to the files)
+PUBLIC_BUILDER_COMMIT = "18c05f008d4a1dd70e1221bb3804f6ba81224efc"
+ASSETS_BUILDER_COMMIT = "9605dd7f73968ebd754eaed3f809ab9fc4a8904c"
 PRODUCTION_BUILDER = {
     "ENVIRONMENT_BUILDER_ROLE": "builder",
     "BUILDER_REPOSITORY": "vivarium-collective/compose-builder",
     "BUILDER_REPOSITORY_ID": "1490540320",
     "BUILDER_REPOSITORY_OWNER_ID": "69697532",
-    "BUILDER_WORKFLOW_SHAS": "18c05f008d4a1dd70e1221bb3804f6ba81224efc",
+    "BUILDER_WORKFLOW_SHAS": f"{PUBLIC_BUILDER_COMMIT},{ASSETS_BUILDER_COMMIT}",
     "BUILDER_AUDIENCE": "https://compose.cam.uchc.edu",
     "BUILDER_APP_ID": "6152041",
 }
+#: v2ecoli's real image as the builder workflow saves it (a classic `docker save`: uncompressed layers), measured on
+#: 15 Dec 2026 by running the workflow's own lock and build steps on the private source at a student branch's commit
+#: (3.61 GiB; 1,321,558,016 bytes in a containerd-store archive, whose layers stay compressed). A cap below it would
+#: refuse the first private build after its run had spent the minutes.
+V2ECOLI_ARCHIVE_BYTES = 3_881_246_720
+V2ECOLI_BUILDER = BuilderRoleRepository(
+    role="repo-v2ecoli",
+    repository="vivarium-collective/repo-v2ecoli-builder",
+    repository_id="1490258893",
+    owner_id="69697532",
+)
 RKE_OVERLAY = KUSTOMIZE / "overlays" / "compose-api-rke"
 
 
@@ -66,13 +82,14 @@ def test_the_builder_apps_key_is_mounted_where_the_service_reads_it() -> None:
         assert [posixpath.join(mount["mountPath"], item["path"]) for item in volume["secret"]["items"]] == [key_file]
 
 
-def test_the_production_config_names_the_public_builder_repository_and_no_private_one() -> None:
-    """Private entries' builds stay off (no BUILDER_ROLE_REPOSITORIES) until their image can come back to the cluster;
-    BUILDER_WORKFLOW and BUILDER_APP_KEY_FILE keep their defaults."""
+def test_the_production_config_names_the_public_builder_repository_and_v2ecolis_private_one() -> None:
+    """BUILDER_WORKFLOW and BUILDER_APP_KEY_FILE keep their defaults; the private repository is the access role's
+    (`repo-v2ecoli`, the role the manifest's v2ecoli entry names) and no other role has one."""
     values = _read_env(PRODUCTION_ENV)
     assert {key: values.get(key) for key in BUILDER_KEYS} == PRODUCTION_BUILDER
-    for key in ("BUILDER_ROLE_REPOSITORIES", "BUILDER_WORKFLOW", "BUILDER_APP_KEY_FILE"):
+    for key in ("BUILDER_WORKFLOW", "BUILDER_APP_KEY_FILE"):
         assert key not in values
+    assert json.loads(values["BUILDER_ROLE_REPOSITORIES"]) == [V2ECOLI_BUILDER.model_dump()]
 
 
 def _deployed_settings(overlay: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
@@ -83,22 +100,30 @@ def _deployed_settings(overlay: Path, monkeypatch: pytest.MonkeyPatch) -> Settin
     return Settings()
 
 
-def test_the_production_overlay_starts_the_service_with_public_builder_versions_on(
+def test_the_production_overlay_starts_the_service_with_public_and_v2ecoli_builder_versions_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The settings as the overlay deploys them are accepted whole: a role's repository needs the artifact settings
+    (the Kubernetes backend, the artifact image, the service user's passwd ConfigMap), which the overlay brings."""
     settings = _deployed_settings(RKE_OVERLAY, monkeypatch)
     assert BuilderRepository.of(settings) == BuilderRepository(
         name="vivarium-collective/compose-builder",
         repository_id="1490540320",
         owner_id="69697532",
         workflow=".github/workflows/build.yml",
-        approved_workflow_shas=frozenset({"18c05f008d4a1dd70e1221bb3804f6ba81224efc"}),
+        approved_workflow_shas=frozenset({PUBLIC_BUILDER_COMMIT, ASSETS_BUILDER_COMMIT}),
         audience="https://compose.cam.uchc.edu",
     )
     assert settings.environment_builder_role == "builder"
     assert settings.builder_app_id == "6152041"
     assert settings.builder_app_id != settings.github_app_id
-    assert settings.builder_role_repositories == []
+    assert settings.builder_role_repositories == [V2ECOLI_BUILDER]
+    assert settings.builder_artifact_max_bytes >= V2ECOLI_ARCHIVE_BYTES, (
+        "the default 2 GiB would refuse v2ecoli's image"
+    )
+    assert settings.build_backend == "k8s"
+    assert settings.build_k8s_artifact_image.startswith("ghcr.io/biosimulations/compose-api:")
+    assert settings.build_k8s_accounts_configmap == "compose-api-accounts"
 
 
 def test_the_production_overlay_deploys_the_builder_apps_sealed_key() -> None:
@@ -111,9 +136,12 @@ def test_the_production_overlay_deploys_the_builder_apps_sealed_key() -> None:
 
 
 def test_the_local_overlay_starts_the_service_with_builder_versions_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Falsified if the local cluster, which shares the production config, kept the production role repository: it must
+    never take, or start, a run of a private builder repository."""
     settings = _deployed_settings(LOCAL_OVERLAY, monkeypatch)
     assert BuilderRepository.of(settings) is None
     assert settings.environment_builder_role == ""
+    assert settings.builder_role_repositories == []
 
 
 def test_the_sealing_script_makes_only_the_two_app_secrets(tmp_path: Path) -> None:

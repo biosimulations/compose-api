@@ -8,6 +8,7 @@ the verifier checks it, and a build job's step reading nothing its containers le
 is not."""
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -15,9 +16,12 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -30,7 +34,10 @@ from compose_api.simulation.build_k8s import BUILD_GIT_MOUNT, INSPECTIONS, gitco
 from tests.environments.test_builder_read_back import INSPECTION
 from tests.environments.test_builder_workflow import WORKFLOW_FILE
 
-pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="the steps use jq, which GitHub's runner has")
+pytestmark = pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("git-lfs") is None,
+    reason="the steps use jq and git-lfs, which GitHub's runner has",
+)
 
 SERVICE = "https://compose.example/"  # as a repository variable may give it, with a trailing slash
 REPOSITORY = BuilderRepository("Org/Builder", "1", "2", ".github/workflows/build.yml", frozenset(), SERVICE)
@@ -42,6 +49,7 @@ EXPRESSIONS = {
     "${{ github.repository }}": REPOSITORY.name,
     "${{ github.run_id }}": RUN_ID,
     "${{ github.token }}": "github-token",
+    "${{ github.event.repository.private }}": "false",
 }
 LOCK = "version: 6\nenvironments: {}\npackages: []\n"
 IMAGE = b"an image archive, as docker save writes one"
@@ -61,7 +69,9 @@ with open(os.environ["STUB_LOG"], "a") as log:
     log.write(f"call {url} {args[args.index('-H') + 1]}\\n")
     if "-X" in args:
         log.write(f"method {args[args.index('-X') + 1]} {url}\\n")
-if url.endswith("/builder/fetch"):
+if "/actions/runs/" in url:  # the run's artifacts by name, as GitHub's API lists them
+    print(os.environ["STUB_ARTIFACTS"])
+elif url.endswith("/builder/fetch"):
     shutil.copy(os.environ["STUB_BUNDLE"], args[args.index("-o") + 1])
 elif url.endswith("/builder/report"):
     shutil.copy(args[args.index("--data-binary") + 1].removeprefix("@"), os.environ["STUB_REPORT"])
@@ -129,12 +139,16 @@ def world(tmp_path: Path) -> dict[str, str]:
         "PATH": f"{stubs}:{os.environ['PATH']}",
         "HOME": str(tmp_path / "home"),
         "GITHUB_ACTOR": "builder-bot",
+        "GIT_TERMINAL_PROMPT": "0",  # a refused request fails; the runner has no one to ask
         "STUB_LOG": str(tmp_path / "log"),
         "STUB_BUNDLE": str(tmp_path / "served.json"),
         "STUB_REPORT": str(tmp_path / "reported.json"),
         "STUB_SECRET": str(tmp_path / "secret"),
         "STUB_LOCK": LOCK,
         "STUB_IMAGE": IMAGE.decode(),
+        "STUB_ARTIFACTS": json.dumps({"total_count": 1, "artifacts": [{"id": 77, "name": "image"}]}),
+        "GITHUB_API_URL": "https://api.github.example",
+        "GITHUB_OUTPUT": str(tmp_path / "github-output"),
     }
 
 
@@ -176,6 +190,62 @@ def _called(world: dict[str, str], endpoint: Endpoint) -> bool:
     return f"token {audience}" in log and f"call {audience} Authorization: Bearer token-for-{audience}" in log
 
 
+def _hand_to_publish(build: Path, publish: Path) -> None:
+    """The build job's artifacts, as the publish job downloads them (the zipped "image" unzipped to its image.tar)."""
+    for made in (build / "image.tar", build / "bundle" / pixi.LOCK_FILE, build / "read-back.json"):
+        (publish / "built").mkdir(parents=True, exist_ok=True)
+        shutil.copy(made, publish / "built")
+
+
+def _built(run: Callable[..., subprocess.CompletedProcess[str]], world: dict[str, str], tmp_path: Path) -> Path:
+    """A run's fetch and build jobs, done: the build job's folder."""
+    Path(world["STUB_BUNDLE"]).write_text(_bundle().model_dump_json())
+    fetch, build = tmp_path / "fetch", tmp_path / "build"
+    assert (done := run("fetch", "Fetch the version's build files from compose-api", fetch)).returncode == 0, done
+    shutil.copytree(fetch / "bundle", build / "bundle")
+    for step in ("Lock the workspace", "Build the image", "Read the image back", "Save the image"):
+        assert (done := run("build", step, build)).returncode == 0, (step, done.stderr)
+    return build
+
+
+def test_a_private_run_reports_its_artifact_measured_and_pushes_nothing(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
+) -> None:
+    """Falsified if a private repository's run pushes to its package (which the cluster cannot pull), reports an
+    artifact other than the one its run holds, or a size or sha256 other than its image.tar's."""
+    run = _runner(workflow, world)
+    publish = tmp_path / "publish"
+    build = _built(run, world, tmp_path)
+    assert (done := run("publish", "Find the run's image", publish)).returncode == 0, done.stderr
+    # the id found is the one downloaded (download-artifact's `artifact-ids`), then reported
+    assert Path(world["GITHUB_OUTPUT"]).read_text() == "id=77\n"
+    _hand_to_publish(build, publish)
+    done = run("publish", "Report the image to compose-api", publish, PRIVATE="true")
+    assert done.returncode == 0, done.stderr
+    log = _log(world)
+    assert not any(line.startswith(("push ", "login ")) for line in log)
+    listed = f"https://api.github.example/repos/{REPOSITORY.name}/actions/runs/{RUN_ID}/artifacts?name=image"
+    assert f"call {listed} Authorization: Bearer github-token" in log
+    assert _called(world, "report")
+    report = BuilderReport.model_validate_json(Path(world["STUB_REPORT"]).read_text())
+    assert (report.digest, report.image_artifact_id) == (None, 77)
+    assert (report.image_sha256, report.image_bytes) == (hashlib.sha256(IMAGE).hexdigest(), len(IMAGE))
+    assert report.lock == LOCK and {"installed.txt", "interfaces.json"} <= set(report.read_back)
+
+
+@pytest.mark.parametrize("artifacts", [[], [{"id": 77, "name": "image"}, {"id": 78, "name": "image"}]])
+def test_a_run_without_exactly_one_artifact_image_finds_none(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path, artifacts: list[dict[str, Any]]
+) -> None:
+    run = _runner(workflow, world)
+    publish = tmp_path / "publish"
+    _built(run, world, tmp_path)
+    listed = json.dumps({"total_count": len(artifacts), "artifacts": artifacts})
+    done = run("publish", "Find the run's image", publish, STUB_ARTIFACTS=listed)
+    assert done.returncode != 0  # the job stops: nothing is downloaded, pushed or reported
+    assert not Path(world["GITHUB_OUTPUT"]).exists() or "id=" not in Path(world["GITHUB_OUTPUT"]).read_text()
+
+
 def test_a_run_builds_from_the_files_served_and_reports_what_the_service_takes(
     workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
 ) -> None:
@@ -195,10 +265,9 @@ def test_a_run_builds_from_the_files_served_and_reports_what_the_service_takes(
         assert (done := run("build", step, build)).returncode == 0, (step, done.stderr)
     assert "run /workspace HOME=/tmp" in _log(world) and "run /read-back HOME=/tmp" in _log(world)
 
-    for made in (build / "image.tar", build / "bundle" / pixi.LOCK_FILE, build / "read-back.json"):  # archive: false
-        (publish / "built").mkdir(parents=True, exist_ok=True)
-        shutil.copy(made, publish / "built")
-    assert (done := run("publish", "Push the image and report it to compose-api", publish)).returncode == 0, done.stderr
+    assert (done := run("publish", "Find the run's image", publish)).returncode == 0, done.stderr
+    _hand_to_publish(build, publish)
+    assert (done := run("publish", "Report the image to compose-api", publish)).returncode == 0, done.stderr
     assert f"push docker://{builder.package_of(REPOSITORY)}:run-{RUN_ID}" in _log(world)
     assert "login ghcr.io builder-bot github-token" in _log(world)
     assert _called(world, "report")
@@ -287,11 +356,11 @@ def _private_origin(tmp_path: Path, world: dict[str, str]) -> str:
     return _git("-C", str(origin), "rev-parse", "HEAD").stdout.strip()
 
 
-def _private_bundle(commit: str) -> dict[str, Any]:
+def _private_bundle(commit: str, url: str = PRIVATE_URL) -> dict[str, Any]:
     served = _bundle().model_dump()
     served["private"] = {
         "token": SOURCE_TOKEN,
-        "sources": [{"url": PRIVATE_URL, "commit": commit}],
+        "sources": [{"url": url, "commit": commit}],
         "gitconfig": "# fetches the sources from their clones\n",
     }
     return served
@@ -314,6 +383,7 @@ def test_a_private_version_is_cloned_with_its_token_which_is_revoked_and_left_no
     assert _git("-C", str(clone), "rev-parse", "--is-bare-repository").stdout == "true\n"
     assert (fetch / "bundle" / pixi.OCI_GITCONFIG).read_text() == "# fetches the sources from their clones\n"
     assert not (fetch / "bundle.json").exists()
+    assert not (fetch / "bundle" / "git" / "lfs").exists() and not (clone / "lfs").exists()  # no LFS rules, no store
     assert "method DELETE https://api.github.com/installation/token" in _log(world)
     assert f"call https://api.github.com/installation/token Authorization: Bearer {SOURCE_TOKEN}" in _log(world)
     basic = base64.b64encode(f"x-access-token:{SOURCE_TOKEN}".encode())
@@ -396,3 +466,214 @@ def test_a_private_clone_still_serves_its_commit_once_through_the_artifact(
         path.chmod(0o755 if path.is_dir() else 0o644)
     assert fetched.returncode == 0, fetched.stderr
     assert _git("-C", str(target), "show", f"{commit}:model.py").stdout == "PRIVATE = True\n"
+
+
+@contextlib.contextmanager
+def _github(
+    served: Path, objects: dict[str, bytes], authorization: str, lfs_authorization: str | None = None
+) -> Iterator[tuple[str, list[tuple[str, str | None]]]]:
+    """A loopback server that stands in for GitHub, where a repository's git and its Git LFS are one host: the
+    repositories under ``served`` over git's smart HTTP (git's own `http-backend`) and ``objects`` (id -> bytes) over
+    Git LFS, each to a request carrying ``authorization`` (Git LFS's, ``lfs_authorization`` if given) and refused (401)
+    to any other: the URL of its repository lab-org/private-model, and the requests it saw (path, Authorization
+    header)."""
+    seen: list[tuple[str, str | None]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_: object) -> None:
+            pass
+
+        def _answer(self, status: int, body: bytes = b"", headers: tuple[tuple[str, str], ...] = ()) -> None:
+            self.send_response(status)
+            for name, value in headers:
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _serve(self) -> None:
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            given = self.headers.get("Authorization")
+            seen.append((self.path, given))
+            url = urlsplit(self.path)
+            batch, blob = url.path.endswith("/info/lfs/objects/batch"), url.path.startswith("/blob/")
+            if given != ((lfs_authorization or authorization) if batch or blob else authorization):
+                return self._answer(401)
+            if batch:  # the batch API
+                port = cast(ThreadingHTTPServer, self.server).server_port
+                found = [
+                    {
+                        "oid": o["oid"],
+                        "size": o["size"],
+                        "actions": {"download": {"href": f"http://127.0.0.1:{port}/blob/{o['oid']}"}},
+                    }
+                    for o in json.loads(body)["objects"]
+                    if o["oid"] in objects
+                ]
+                kind = (("Content-Type", "application/vnd.git-lfs+json"),)
+                return self._answer(200, json.dumps({"transfer": "basic", "objects": found}).encode(), kind)
+            if blob:  # one object's bytes
+                oid = url.path.rsplit("/", 1)[-1]
+                return self._answer(200, objects[oid]) if oid in objects else self._answer(404)
+            cgi = {
+                "PATH": os.environ["PATH"],
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_PROJECT_ROOT": str(served),
+                "GIT_HTTP_EXPORT_ALL": "1",
+                "REQUEST_METHOD": self.command,
+                "PATH_INFO": url.path,
+                "QUERY_STRING": url.query,
+                "CONTENT_TYPE": self.headers.get("Content-Type", ""),
+                "CONTENT_LENGTH": str(len(body)),
+                "HTTP_CONTENT_ENCODING": self.headers.get("Content-Encoding", ""),
+                "HTTP_GIT_PROTOCOL": self.headers.get("Git-Protocol", ""),
+            }
+            command = ["git", "http-backend"]
+            done = subprocess.run(command, input=body, env=cgi, capture_output=True, check=False)  # noqa: S603
+            head, _, payload = done.stdout.partition(b"\r\n\r\n")
+            status, headers = 200, []
+            for line in filter(None, head.decode().split("\r\n")):
+                name, _, value = line.partition(": ")
+                if name == "Status":
+                    status = int(value.split()[0])
+                else:
+                    headers.append((name, value))
+            return self._answer(status, payload, tuple(headers))
+
+        do_GET = do_POST = _serve
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/lab-org/private-model", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def _lfs_origin(served: Path, content: bytes, lfsconfig: str | None = None) -> tuple[str, str]:
+    """A repository at ``served``/lab-org/private-model that `_github` serves, with one more file than
+    `_private_origin`'s, weights.bin, under Git LFS (and ``lfsconfig``, if given, as its `.lfsconfig`): the commit's id
+    and that file's LFS id."""
+    origin = served / "lab-org" / "private-model"
+    assert _git("init", "-q", str(origin)).returncode == 0
+    assert _git("-C", str(origin), "config", "uploadpack.allowAnySHA1InWant", "true").returncode == 0
+    assert _git("-C", str(origin), "lfs", "install", "--local").returncode == 0
+    assert _git("-C", str(origin), "lfs", "track", "*.bin").returncode == 0
+    (origin / "model.py").write_text("PRIVATE = True\n")
+    (origin / "weights.bin").write_bytes(content)
+    if lfsconfig is not None:
+        (origin / ".lfsconfig").write_text(lfsconfig)
+    assert _git("-C", str(origin), "add", ".").returncode == 0
+    assert _git("-C", str(origin), "commit", "-qm", "model and weights").returncode == 0
+    return _git("-C", str(origin), "rev-parse", "HEAD").stdout.strip(), hashlib.sha256(content).hexdigest()
+
+
+def _basic(token: str) -> str:
+    return "Basic " + base64.b64encode(f"x-access-token:{token}".encode()).decode()
+
+
+def test_a_private_sources_git_lfs_files_reach_the_one_store_the_lock_and_the_build_read(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
+) -> None:
+    """Falsified if, for a private source with a file under Git LFS, the fetch job does not fetch the commit and that
+    file from the source's host with the token it was given (git and Git LFS both), into `bundle/git/lfs` (the store the
+    served gitconfig's `lfs.storage` names), or leaves a second copy in the clone; or if a checkout of the commit from
+    the clone, carried as the artifact carries it, offline, then holds the pointer's few bytes and not the file's (which
+    is the case when the store is not the one read)."""
+    content = bytes(range(256)) * 2000
+    commit, oid = _lfs_origin(tmp_path / "github", content)
+    fetch = tmp_path / "fetch"
+    with _github(tmp_path / "github", {oid: content}, _basic(SOURCE_TOKEN)) as (url, seen):
+        Path(world["STUB_BUNDLE"]).write_text(json.dumps(_private_bundle(commit, url)))
+        done = _runner(workflow, world)("fetch", "Fetch the version's build files from compose-api", fetch)
+    assert done.returncode == 0, done.stderr
+    # every request carried the token the job was given, and nothing else
+    assert any(path.endswith("/info/lfs/objects/batch") for path, _ in seen), seen
+    assert {given for _, given in seen} == {_basic(SOURCE_TOKEN)}, seen
+    stored = fetch / "bundle" / pixi.OCI_SOURCES / "lfs" / "objects" / oid[:2] / oid[2:4] / oid
+    assert stored.read_bytes() == content
+    assert not (fetch / "bundle" / pixi.OCI_SOURCES / "0" / "lfs").exists()
+    carried = tmp_path / "carried"
+    shutil.copytree(fetch / "bundle" / pixi.OCI_SOURCES, carried)
+    served = gitconfig_for([PrivateSource(url, commit)], [])
+    assert f"storage = {BUILD_GIT_MOUNT}/lfs" in served  # the store the gitconfig names is the one the job filled
+
+    def checkout(name: str, storage: Path) -> tuple[subprocess.CompletedProcess[str], Path]:
+        """The commit, fetched by its URL from the carried clone and checked out offline into a folder ``name`` with
+        Git LFS reading ``storage``, as the lock and the build do: the last command's result, and the folder."""
+        gitconfig = tmp_path / f"gitconfig-{name}"
+        gitconfig.write_text(
+            served.replace(f"file://{BUILD_GIT_MOUNT}/", f"file://{carried}/").replace(
+                f"storage = {BUILD_GIT_MOUNT}/lfs", f"storage = {storage}"
+            )
+        )
+        target = tmp_path / name
+        target.mkdir()
+        env = {**os.environ, "HOME": str(tmp_path / "no-home"), "GIT_CONFIG_GLOBAL": str(gitconfig)}
+        for step in (
+            ["init", "-q"],
+            ["lfs", "install", "--local"],
+            ["fetch", "-q", "--depth", "1", url, commit],
+            ["checkout", "-q", "FETCH_HEAD"],
+        ):
+            command = ["git", "-C", str(target), *step]
+            done = subprocess.run(command, capture_output=True, text=True, check=False, env=env)  # noqa: S603
+            if done.returncode != 0:
+                break
+        return done, target
+
+    done, target = checkout("with-the-store", carried / "lfs")
+    assert done.returncode == 0, done.stderr
+    assert (target / "weights.bin").read_bytes() == content
+    empty = tmp_path / "empty-store"
+    empty.mkdir()
+    control, control_target = checkout("without-the-file", empty)  # its store lacks the file: it must not give it
+    assert control.returncode != 0 or (control_target / "weights.bin").read_bytes() != content
+
+
+def test_a_private_source_whose_git_lfs_files_cannot_be_fetched_builds_nothing_and_its_token_is_still_revoked(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
+) -> None:
+    """Falsified if the fetch job goes on after Git LFS refused its token (it would hand the build a clone whose large
+    files are pointers), or if it then leaves its token unrevoked."""
+    content = b"weights" * 1000
+    commit, oid = _lfs_origin(tmp_path / "github", content)
+    fetch = tmp_path / "fetch"
+    with _github(tmp_path / "github", {oid: content}, _basic(SOURCE_TOKEN), _basic("another-token")) as (url, seen):
+        Path(world["STUB_BUNDLE"]).write_text(json.dumps(_private_bundle(commit, url)))
+        done = _runner(workflow, world)("fetch", "Fetch the version's build files from compose-api", fetch)
+    assert done.returncode != 0
+    assert any(path.endswith("/info/lfs/objects/batch") for path, _ in seen), seen  # git was served; Git LFS refused
+    assert not (fetch / "bundle" / pixi.OCI_SOURCES / "lfs").exists()
+    assert "method DELETE https://api.github.com/installation/token" in _log(world)
+
+
+def test_a_private_sources_token_goes_to_the_sources_host_and_to_no_other(
+    workflow: dict[Any, Any], world: dict[str, str], tmp_path: Path
+) -> None:
+    """Falsified if the fetch job sends the token it was given to a host other than the source's own. What a source's
+    commit holds is its author's to choose, and Git LFS takes where the commit's large files are from the commit's
+    `.lfsconfig` once the clone's HEAD names the commit (made so here, as a runner whose git defaults the branch to
+    `source` makes it): a header sent to every host would hand the token to the host that file names, which could read
+    every private repository of the organization until the token expires. The other host here is asked, so the file
+    is read, and no request to it carries the header; the source's own host, asked for git and Git LFS both, is sent
+    it."""
+    home = Path(world["HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / ".gitconfig").write_text("[init]\n\tdefaultBranch = source\n")
+    with _github(tmp_path / "elsewhere", {}, "the token of no one") as (elsewhere, asked):
+        commit, _ = _lfs_origin(tmp_path / "github", b"weights" * 1000, f"[lfs]\n\turl = {elsewhere}/lfs\n")
+        with _github(tmp_path / "github", {}, _basic(SOURCE_TOKEN)) as (url, seen):
+            Path(world["STUB_BUNDLE"]).write_text(json.dumps(_private_bundle(commit, url)))
+            done = _runner(workflow, world)(
+                "fetch", "Fetch the version's build files from compose-api", tmp_path / "fetch"
+            )
+    assert asked, "the commit's .lfsconfig was not read: this proves nothing about where the token goes"
+    assert all(given is None for _, given in asked), asked
+    assert done.returncode != 0  # its large files are not where the source's host has them: nothing is built
+    assert seen and {given for _, given in seen} == {_basic(SOURCE_TOKEN)}, seen
+    assert "method DELETE https://api.github.com/installation/token" in _log(world)

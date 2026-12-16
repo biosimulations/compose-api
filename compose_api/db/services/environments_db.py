@@ -84,6 +84,8 @@ class BuilderBuild:
     installed: str | None
     interfaces: dict[str, Any] | None
     findings: list[dict[str, Any]] | None
+    # a private build's artifact (repository, image_artifact_id, image_sha256, image_bytes), kept in spec["builder"]
+    artifact: dict[str, Any] | None = None
 
 
 class ReportOutcome(StrEnum):
@@ -312,6 +314,16 @@ class EnvironmentsDatabaseService(ABC):
         ever pulled, and never read back, in this cluster (docs/plan-builder-versions.md, B4a). Asked of the
         definition, as the image on disk and the build locks are, not of one simulator: nothing stops a second
         simulator of the same definition."""
+
+    @abstractmethod
+    async def builder_artifact_of(self, container_def_hash: str) -> tuple[int, dict[str, Any]] | None:
+        """The builder version holding an artifact-built image of this definition, with its artifact record (the
+        version's id and ``spec["builder"]["artifact"]``), or None: the record decides the conversion path, never the
+        definition's text (docs/plan-builder-versions.md, step 6)."""
+
+    @abstractmethod
+    async def consume_artifact(self, version_id: int) -> None:
+        """Record that the version's artifact was converted and deleted: its image cannot be made again."""
 
     @abstractmethod
     async def set_state(self, version_id: int, state: VersionState) -> None: ...
@@ -679,6 +691,9 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
             version.simulator_id, version.image = build.simulator_id, build.image
             version.lock, version.lock_sha256 = build.lock, build.lock_sha256
             version.installed, version.interfaces, version.findings = build.installed, build.interfaces, build.findings
+            if build.artifact is not None:
+                builder = {**(version.spec or {}).get("builder", {}), "artifact": build.artifact}
+                version.spec = {**(version.spec or {}), "builder": builder}
             version.state = VersionState.BUILDING.value
             await session.flush()
             return ReportOutcome.TAKEN, version.to_environment_version()
@@ -784,6 +799,42 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                 )
             )
             return (await session.execute(query.limit(1))).first() is not None
+
+    @override
+    async def builder_artifact_of(self, container_def_hash: str) -> tuple[int, dict[str, Any]] | None:
+        async with self.async_session_maker() as session:
+            query = (
+                select(ORMEnvironmentVersion.id, ORMEnvironmentVersion.state, ORMEnvironmentVersion.spec)
+                .join(ORMSimulator, ORMSimulator.id == ORMEnvironmentVersion.simulator_id)
+                .where(
+                    ORMSimulator.container_def_hash == container_def_hash,
+                    ORMEnvironmentVersion.spec.has_key("builder"),
+                )
+                .order_by(ORMEnvironmentVersion.id.desc())
+            )
+            rows = [
+                (version_id, state, (spec or {}).get("builder", {}).get("artifact"))
+                for version_id, state, spec in (await session.execute(query)).all()
+            ]
+        held = [(version_id, artifact) for version_id, _state, artifact in rows if artifact is not None]
+        # the newest version that is not failed or retired first: a retired version's image is kept, but it is not the
+        # one a new run should be made from
+        live = [
+            (version_id, artifact)
+            for version_id, state, artifact in rows
+            if artifact is not None and state not in (VersionState.FAILED.value, VersionState.RETIRED.value)
+        ]
+        chosen = live or held
+        return chosen[0] if chosen else None
+
+    @override
+    async def consume_artifact(self, version_id: int) -> None:
+        async with self.async_session_maker() as session, session.begin():
+            version = await session.get(ORMEnvironmentVersion, version_id, with_for_update=True)
+            if version is None or version.spec is None or "artifact" not in version.spec.get("builder", {}):
+                raise RuntimeError(f"version {version_id} has no artifact to consume")
+            artifact = {**version.spec["builder"]["artifact"], "consumed": True}
+            version.spec = {**version.spec, "builder": {**version.spec["builder"], "artifact": artifact}}
 
     @override
     async def set_state(self, version_id: int, state: VersionState) -> None:

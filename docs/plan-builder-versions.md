@@ -95,9 +95,15 @@ to the repository.
    (`environments/pixi.py`), an OCI image equivalent to `pixi.py`'s Apptainer template (keeping its `%environment` and
    `%runscript`), and the read-back. Uploads the image and the files.
 3. **publish** (trusted, runs no user code, in a GitHub Environment restricted to `main`): pushes the build's image
-   archive to the builder repository's package with `skopeo copy` from `docker-archive:` (nothing is unpacked in the
-   trusted job), takes the digest skopeo reports for what it pushed, then reports it, the lock and the read-back to this
-   service with its OIDC token. It needs nothing from fetch.
+   archive to the builder repository's package with `skopeo copy` from `docker-archive:` (the trusted job unzips only
+   the artifact upload-artifact zipped; nothing in the image is unpacked), takes the digest skopeo reports for what it
+   pushed, then reports it, the lock and the read-back to this service with its OIDC token. It needs nothing from fetch.
+   A private repository's publish pushes nothing: it finds the run's artifact `image` (the build's image.tar, zipped)
+   through the API and reports its id with the size and sha256 it measured of the image.tar it downloaded,
+   `{image_artifact_id, image_sha256, image_bytes, lock, read_back}`. The service takes such a report by making the
+   image in the cluster from that artifact ("How a private build's image comes back", below), which checks it against
+   them; a public repository's report must name a digest. A report over `BUILDER_ARTIFACT_MAX_BYTES` fails the version
+   before anything starts.
 4. **failure** (trusted, runs no user code): when publish did not succeed (a job failed, timed out or was cancelled),
    tells this service with its OIDC token, so the version fails now rather than at its deadline.
 
@@ -119,15 +125,19 @@ builder's claims as text. `simulation/prebuilt.py`'s rule "Only images an admini
 administrator registered, or a builder version's verified report named".
 
 **Turning it on, and back off.**
-- The first run: an administrator who holds the builder role makes the first builder version once the release is
-  deployed. GitHub makes the run's new package private, so its pull fails, saying so. The administrator then makes the
-  package (`ghcr.io/<builder repository>`) public in its settings and asks for the version again; only then is the role
-  given to anyone else.
+- The first run: a builder who is not an environment administrator makes the first builder version once the release
+  is deployed (an administrator's mash-up version is always built in this cluster, never on GitHub:
+  `_builds_on_github_within_cap`). GitHub makes the run's new package private, so its pull fails, saying so. An
+  organization owner then makes the package (`ghcr.io/<builder repository>`) public in its settings, and the builder
+  asks for the version again.
 - The role: give it to a few people until the caps of B8 exist. Each builder version's image is pulled onto HPC
   storage and its compliance cases run there.
-- `BUILDER_ROLE_REPOSITORIES` stays empty until a private build's image can come back to the cluster (step 3's last
-  part): a role's run pushes to its private repository's package, which the cluster cannot pull, so each run would spend
-  its private minutes and then fail.
+- `BUILDER_ROLE_REPOSITORIES` names a role's private repository, and the service starts with it only together with
+  the artifact settings (the Kubernetes backend, `BUILD_K8S_ARTIFACT_IMAGE`, `BUILD_K8S_ACCOUNTS_CONFIGMAP`; the
+  production overlay brings both): a role's run reports an artifact, which only that conversion can turn into an image,
+  so each run would otherwise spend its private minutes and then fail. A repository is made by
+  `create_builder_repository.sh --role` and moved to the new builder commit with `--replace` whenever `assets/builder`
+  changes; the old commit stays approved until no run of it is awaited.
 - Off again: blank `ENVIRONMENT_BUILDER_ROLE` and the `BUILDER_*` settings and deploy, keeping the release. New
   requests are refused and runs' reports are not taken; builds already started fail at their deadline; an environment
   administrator retires the builder versions that are ready. Do not put the image back to the release before: its
@@ -165,7 +175,7 @@ private entries (the clone Secret) do not change.
   other role's entries: the same boundary the access roles already draw. Each new private role adds a repository and
   its App installation.
 - **Superseded: the pull credential.** GitHub's container registry refuses GitHub App tokens, so a private build's image
-  comes back as the run's Actions artifact instead (not built yet), and no registry credential is used. As first
+  comes back as the run's Actions artifact `image` instead (below), and no registry credential is used. As first
   decided: **the pull credential is short-lived and travels on standard input.** For each pull the service mints a token that can
   only read packages, valid for about an hour, and sends it over the SSH connection's standard input into the pull
   command's environment, never in its arguments or a file, so it shows in no process list or log, and a leaked one
@@ -206,7 +216,7 @@ together (default 1,000), all roles counted as one.
 The ceiling counts this service's runs alone, and leaves the rest of the allowance to the organization's other private
 repositories; whether use past the allowance is billed or stopped is the organization's own budget setting.
 Storage is not counted here: artifacts and packages share 500 MB on GitHub Free, billed by the hour past it, so a
-private build's image, which comes back as the run's artifact (not built yet), is compressed and deleted once taken.
+private build's image, which comes back as the run's artifact, is compressed and deleted once converted.
 
 **Private sources.** The run's trusted fetch job clones the version's private sources, and its untrusted build job,
 which runs their code, is given the clones and never a credential.
@@ -226,9 +236,68 @@ which runs their code, is given the clones and never a credential.
   URL of a repository that does not exist, fetched from its clone, and the installed image held no clone and no
   gitconfig.
 - The clones are in the run's `bundle` artifact (a day), in the role's own repository, as its image is.
+- A source's Git LFS files (v2ecoli's ParCa state is one) come with it: the fetch job runs `git lfs fetch` for each
+  source's commit with the same token, into the one store beside the clones (`git/lfs`, the `lfs.storage` the served
+  gitconfig names, as the cluster's own clone step keeps them), leaving no second copy in a clone. A refused LFS fetch
+  fails the job (its token is still revoked) rather than hand the build the few bytes of a pointer file.
 - Known limit: the gitconfig is made before the lock, from the entries' own URLs, so a dependency's git URL that a
   private source's URL is a prefix of (`…/v2ecoli-utils` beside `…/v2ecoli`) is sent to a clone that is not there:
   the lock fails, and nothing is fetched from elsewhere.
+
+**How a private build's image comes back (step 6).** The run's artifact `image` is a zip of the build's image.tar
+(`docker save`), which is the untrusted build's own output. This service takes it, and the cluster makes the image from
+it, in this order:
+1. The API process mints a read token (`actions: read`, for the role's repository alone, from the builder App), checks
+   the artifact against its listing (named `image`, that run's, not expired, within `BUILDER_ARTIFACT_MAX_BYTES` and a
+   zip's overhead), streams the zip to a staging folder on the shared store (`<store>/<namespace>/builder-artifacts/<Job>`,
+   owner-only) no further than the size GitHub listed, and revokes the token. The zip is written there, never opened.
+2. The conversion Job (`build_k8s.artifact_job`) holds no token, and its pod has no network: the production overlay's
+   NetworkPolicy selects its pods by a label and allows nothing, in or out. Its steps run in order. `fence` tries a TCP
+   connection to the cluster's API server and to a public address and fails the Job if either is accepted, so a cluster
+   that does not enforce the policy never reaches the archive. `stage` mounts the shared store read-only and copies the
+   zip, a regular file, to scratch without opening it. `extract` (compose-api's own image, the standard library alone;
+   it mounts scratch alone) writes the zip's one member, `image.tar`, to scratch only if it is exactly the size and
+   sha256 the run's trusted publish job measured of it, and never more bytes than that. `convert` (apptainer,
+   unprivileged, as the service user) removes the zip and runs `apptainer build image.sif docker-archive:image.tar` in
+   scratch. `copy`, the only step that writes the shared store, copies the SIF through a partial file and a rename.
+   The zip is copied rather than its folder mounted by `subPath`: the kubelet resolves a `subPath` as root, which the
+   shared filesystem squashes, so it would need every folder above the zip to be open to others. Every step is the service user with every capability dropped, the runtime's
+   default seccomp profile and a read-only root filesystem; scratch is an emptyDir of four times the size cap.
+3. The staging folder is removed when the conversion ends or fails. A cancelled conversion (a restart is one) leaves
+   it, since its Job may still be reading it, and the service sweeps it: at startup, every watch interval (five
+   minutes by default) and before each conversion, once it has been untouched for longer than a Job's own deadline
+   and an hour. The run's artifact is deleted from GitHub, and
+   the version marked consumed, only once the SIF is on the store; a consumed artifact is never converted again.
+A step's failure is one line in its log, which the version's page shows as the reason (a pod that could reach the
+network says which address it reached).
+
+Why the API downloads and the Job does not: a Job that opens an archive it has not made should hold nothing worth taking
+and reach nothing, and a Job that also downloaded would need a token and a network. The Job's image tag is the API's
+own (a test holds the overlay's tag and the setting equal), so the fence and extract steps are the release's.
+
+**Sizing, measured on v2ecoli's real image (15 Dec 2026).** The workflow's own steps were run on the private source at a
+student branch's commit, in the pinned pixi image: the lock was byte for byte the one the cluster recorded for that
+version, and the Git LFS file arrived with its real 41,647,862 bytes. The image is 3.61 GiB of layers: 3,881,246,720
+bytes as a classic `docker save` writes it (uncompressed layers, what `image_bytes` reports from such a runner), 1.32 GB
+from a Docker whose containerd image store keeps its layers compressed, and 1.29 GB as the artifact zip. The conversion
+Job's real specification, run step by step on Docker with the pod's restrictions, took both archives to the same SIF of
+1.18 GiB (the ParCa file inside it had the LFS object's sha256). The classic archive: `extract` 25 s, `convert` 59 s, the
+scratch volume peaking at 11 GiB, 3.0 times the archive. The compressed one: `extract` 12 s, `convert` 124 s, a peak of
+8.6 GiB, 7 times an archive whose layers apptainer has to decompress. So the cap bounds the archive's bytes, not what it
+unpacks to: an image that compresses much better than v2ecoli's can unpack to more than the scratch volume holds, and the
+pod is then evicted at its limit, with the generic failure reason.
+
+The default cap of 2 GiB would refuse the first private build after its run had spent the minutes: production sets
+`BUILDER_ARTIFACT_MAX_BYTES` to 5 GiB (a test holds it above that image). The scratch volume is four times the cap, 20
+GiB, which is what the builds' pods are limited to (`BUILD_K8S_EPHEMERAL_STORAGE`, 20Gi), and 1.8 times the larger peak
+measured; the service refuses to start with a cap that outgrows the pod's limit, so a larger image means raising both.
+
+**Memory and CPU.** Every step has a memory limit and asks a node for its memory and CPU, and none has a CPU limit (one
+only slows a step). The limits bound what an untrusted archive can make a step take of its node: the `extract` (2 GiB)
+reads a zip's whole central directory, so a zip of millions of entries is stopped there and the Job fails, and the
+`convert` is limited to three times the cap (15 GiB at 5 GiB), which a tree of at most the cap's size does not come
+near. The figures are bounds from the sizes above, not measured peaks: the first private build's pod metrics are the
+check, and an `OOMKilled` step is raised in `ARTIFACT_STEP_RESOURCES` (the convert's, by `CONVERT_MEMORY_FACTOR`).
 
 **Until step 3, a stopgap:** an administrator makes a version of a private entry at a commit on a branch of the
 entry's own repository, built in-cluster as any administrator's version is, for an entry the manifest flags `updates:
