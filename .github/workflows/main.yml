@@ -55,6 +55,20 @@ jobs:
           docker run --rm compose-api:ci bash -c "source .venv/bin/activate && python -c 'import compose_api.api.main'"
           docker run --rm compose-api:ci test -f /app/webapp/.output/public/200.html
 
+      # The private-build conversion Job runs this module in the image with the image's own interpreter
+      # (build_k8s.ARTIFACT_PYTHON); a unit test of that path proves nothing about the image. Given no settings the step
+      # must fail the way a step fails (exit 1, one line the service reads back), not with an import error or a
+      # missing interpreter.
+      - name: The conversion Job's step starts in the image
+        run: |
+          set +e
+          out=$(docker run --rm compose-api:ci /app/.venv/bin/python -m compose_api.environments.artifact_extract extract 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          test "$code" = 1
+          test "$out" = "builder artifact: the step's setting ZIP is missing"
+
   # The web UI (webapp/). Its API types are generated from the committed spec, so a spec change without
   # `make clients` fails here the way a stale Python client fails `make check`.
   webapp:
