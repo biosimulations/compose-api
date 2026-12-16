@@ -288,6 +288,13 @@ The default cap of 2 GiB would refuse the first private build after its run had 
 GiB, which is what the builds' pods are limited to (`BUILD_K8S_EPHEMERAL_STORAGE`, 20Gi), and 1.8 times the larger peak
 measured; the service refuses to start with a cap that outgrows the pod's limit, so a larger image means raising both.
 
+**Memory and CPU.** Every step has a memory limit and asks a node for its memory and CPU, and none has a CPU limit (one
+only slows a step). The limits bound what an untrusted archive can make a step take of its node: the `extract` (2 GiB)
+reads a zip's whole central directory, so a zip of millions of entries is stopped there and the Job fails, and the
+`convert` is limited to three times the cap (15 GiB at 5 GiB), which a tree of at most the cap's size does not come
+near. The figures are bounds from the sizes above, not measured peaks: the first private build's pod metrics are the
+check, and an `OOMKilled` step is raised in `ARTIFACT_STEP_RESOURCES` (the convert's, by `CONVERT_MEMORY_FACTOR`).
+
 **Until step 3, a stopgap:** an administrator makes a version of a private entry at a commit on a branch of the
 entry's own repository, built in-cluster as any administrator's version is, for an entry the manifest flags `updates:
 branches`. It is manual (an administrator, each commit) and goes away once step 3 ships.

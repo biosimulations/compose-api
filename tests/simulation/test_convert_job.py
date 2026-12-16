@@ -227,8 +227,45 @@ def test_each_step_has_an_ephemeral_storage_request_and_limit_when_the_site_sets
     """Falsified if a step could use node disk without a request (no place for the pod) or a limit (no bound)."""
     job = _job(replace(SITE, ephemeral_storage="8Gi"))
     for name, container in _steps(job).items():
-        assert container.resources.requests == {"ephemeral-storage": "8Gi"}, name
-        assert container.resources.limits == {"ephemeral-storage": "8Gi"}, name
+        assert container.resources.requests["ephemeral-storage"] == "8Gi", name
+        assert container.resources.limits["ephemeral-storage"] == "8Gi", name
+    for name, container in _steps(_job()).items():  # a site that sets none: none is asked for
+        assert "ephemeral-storage" not in container.resources.requests, name
+        assert "ephemeral-storage" not in container.resources.limits, name
+
+
+def _bytes(quantity: str) -> float:
+    from kubernetes.utils.quantity import parse_quantity
+
+    return float(parse_quantity(quantity))  # type: ignore[no-untyped-call]
+
+
+def test_every_step_has_a_memory_limit_and_asks_for_its_cpu_and_none_is_limited_on_cpu() -> None:
+    """Falsified if a step could take any amount of its node's memory (the extract reads the whole central directory of
+    an untrusted zip, the convert builds the image of an untrusted tree), if a step asked for more memory than it may
+    use (the cluster refuses such a pod), or if a CPU limit throttled the conversion (a step asks for its CPU and is
+    never limited on it)."""
+    for name, container in _steps(_job()).items():
+        requests, limits = container.resources.requests, container.resources.limits
+        assert "memory" in limits and "cpu" in requests and "cpu" not in limits, name
+        assert _bytes(requests["memory"]) <= _bytes(limits["memory"]), name
+
+
+def _converts_memory_limit(cap: int) -> float:
+    job = artifact_job(
+        "artifact-abc-x", SITE, staging=STAGING, sha256="a" * 64, image_bytes=1000, max_bytes=cap,
+        final=Path("/projects/CRBM/images/abc.sif"), artifact_image=ARTIFACT_IMAGE,
+        accounts_configmap="accounts-16997",
+    )  # fmt: skip
+    return _bytes(_steps(job)["convert"].resources.limits["memory"])
+
+
+def test_the_converts_memory_limit_follows_the_cap_and_leaves_room_above_it() -> None:
+    """Falsified if the convert, which builds the image of an archive of up to the cap, were limited to no more than
+    that size (the tree it unpacks and the caches it builds with need room beyond it: a legitimate image would be
+    killed), or by a figure that does not follow the cap (raising the cap would then leave it killed)."""
+    assert _converts_memory_limit(CAP) > CAP
+    assert _converts_memory_limit(4 * CAP) == 4 * _converts_memory_limit(CAP)
 
 
 def test_the_pod_keeps_the_sites_supplemental_groups() -> None:

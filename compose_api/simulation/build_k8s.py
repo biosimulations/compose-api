@@ -46,7 +46,15 @@ from compose_api.simulation.models import EnvironmentVersion, HpcRun, JobType, S
 from compose_api.simulation.prebuilt import is_archive_definition
 
 if TYPE_CHECKING:
-    from kubernetes.client import V1Container, V1EnvVar, V1Job, V1Secret, V1Volume, V1VolumeMount
+    from kubernetes.client import (
+        V1Container,
+        V1EnvVar,
+        V1Job,
+        V1ResourceRequirements,
+        V1Secret,
+        V1Volume,
+        V1VolumeMount,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -545,6 +553,19 @@ ARTIFACT_MODULE = "compose_api.environments.artifact_extract"
 #: it and allows nothing: the pod has no network, which its first step (`fence`) checks before the archive is opened
 ARTIFACT_NETWORK_LABEL = "compose-api-network"
 ARTIFACT_NETWORK_NONE = "none"
+#: the memory a conversion step may take (limit) and asks a node for (request), and the CPU it asks for. No CPU limit:
+#: one only slows a step, and a step that asks for none is starved by a busy node. The limits bound what an untrusted
+#: archive can make a step take of its node: the extract holds one zip entry's headers and a one-megabyte buffer, but
+#: reads the zip's whole central directory, so a zip of millions of entries is stopped there (the Job fails); the
+#: convert builds the image of a tree no larger than the cap allows, and its limit is `CONVERT_MEMORY_FACTOR` times the
+#: cap. The fence and the copy only wait on a socket and move a file.
+ARTIFACT_STEP_RESOURCES = {
+    "fence": {"memory_request": "32Mi", "memory_limit": "128Mi", "cpu": "50m"},
+    "extract": {"memory_request": "128Mi", "memory_limit": "2Gi", "cpu": "250m"},
+    "convert": {"memory_request": "1Gi", "cpu": "1"},
+    "copy": {"memory_request": "32Mi", "memory_limit": "2Gi", "cpu": "100m"},
+}
+CONVERT_MEMORY_FACTOR = 3
 
 
 def conversion_name(simulator_version: SimulatorVersion, suffix: str) -> str:
@@ -612,22 +633,26 @@ def artifact_job(
     )
     sif = f"{SCRATCH_DIR}/image.sif"
     tar = f"{SCRATCH_DIR}/image.tar"
-    # the scratch volume's limit bounds the node's disk; the ephemeral request places the pod on a node with room
-    ephemeral = (
-        k8s.V1ResourceRequirements(
-            requests={"ephemeral-storage": site.ephemeral_storage},
-            limits={"ephemeral-storage": site.ephemeral_storage},
-        )
-        if site.ephemeral_storage
-        else None
-    )
+
+    def resources(step: str) -> V1ResourceRequirements:
+        """A step's requests and limits: its memory and CPU (``ARTIFACT_STEP_RESOURCES``), and the ephemeral storage of
+        the site, if it sets one (the scratch volume's limit bounds the node's disk; the request places the pod on a
+        node with room)."""
+        wanted = ARTIFACT_STEP_RESOURCES[step]
+        limit = wanted.get("memory_limit", str(CONVERT_MEMORY_FACTOR * max_bytes))
+        requests = {"memory": wanted["memory_request"], "cpu": wanted["cpu"]}
+        limits = {"memory": limit}
+        if site.ephemeral_storage:
+            requests["ephemeral-storage"] = limits["ephemeral-storage"] = site.ephemeral_storage
+        return k8s.V1ResourceRequirements(requests=requests, limits=limits)
+
     step = [ARTIFACT_PYTHON, "-m", ARTIFACT_MODULE]
     fence = k8s.V1Container(
         name="fence",
         image=artifact_image,
         command=[*step, "fence"],
         security_context=security,
-        resources=ephemeral,
+        resources=resources("fence"),
     )
     extract = k8s.V1Container(
         name="extract",
@@ -641,7 +666,7 @@ def artifact_job(
             k8s.V1EnvVar(name="MAX_BYTES", value=str(max_bytes)),
         ],
         security_context=security,
-        resources=ephemeral,
+        resources=resources("extract"),
         volume_mounts=[scratch, staged],
     )
     convert = k8s.V1Container(
@@ -659,7 +684,7 @@ def artifact_job(
             k8s.V1EnvVar(name="APPTAINER_TMPDIR", value=f"{SCRATCH_DIR}/apptainer-tmp"),
         ],
         security_context=security,
-        resources=ephemeral,
+        resources=resources("convert"),
         volume_mounts=[scratch, passwd],
     )
     # a partial file per pod: a restarted conversion must not share one with the Job it replaces. The image must be a
@@ -678,7 +703,7 @@ def artifact_job(
             f"cp {sif} {partial}\nmv {partial} {shlex.quote(str(final))}\n",
         ],
         security_context=security,
-        resources=ephemeral,
+        resources=resources("copy"),
         volume_mounts=[scratch, shared],
     )
     volumes = [
