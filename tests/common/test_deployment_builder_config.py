@@ -44,6 +44,11 @@ PRODUCTION_BUILDER = {
     "BUILDER_AUDIENCE": "https://compose.cam.uchc.edu",
     "BUILDER_APP_ID": "6152041",
 }
+#: v2ecoli's real image as the builder workflow saves it (a classic `docker save`: uncompressed layers), measured on
+#: 15 Dec 2026 by running the workflow's own lock and build steps on the private source at a student branch's commit
+#: (3.61 GiB; 1,321,558,016 bytes in a containerd-store archive, whose layers stay compressed). A cap below it would
+#: refuse the first private build after its run had spent the minutes.
+V2ECOLI_ARCHIVE_BYTES = 3_881_246_720
 V2ECOLI_BUILDER = BuilderRoleRepository(
     role="repo-v2ecoli",
     repository="vivarium-collective/repo-v2ecoli-builder",
@@ -113,6 +118,9 @@ def test_the_production_overlay_starts_the_service_with_public_and_v2ecoli_build
     assert settings.builder_app_id == "6152041"
     assert settings.builder_app_id != settings.github_app_id
     assert settings.builder_role_repositories == [V2ECOLI_BUILDER]
+    assert settings.builder_artifact_max_bytes >= V2ECOLI_ARCHIVE_BYTES, (
+        "the default 2 GiB would refuse v2ecoli's image"
+    )
     assert settings.build_backend == "k8s"
     assert settings.build_k8s_artifact_image.startswith("ghcr.io/biosimulations/compose-api:")
     assert settings.build_k8s_accounts_configmap == "compose-api-accounts"

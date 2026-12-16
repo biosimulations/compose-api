@@ -11,7 +11,7 @@ from typing import Any, cast
 
 import pytest
 
-from compose_api.config import get_settings, override_settings
+from compose_api.config import SCRATCH_CAP_FACTOR, get_settings, override_settings
 from compose_api.environments import artifact_extract
 from compose_api.simulation import build_k8s
 from compose_api.simulation.build_k8s import (
@@ -19,7 +19,6 @@ from compose_api.simulation.build_k8s import (
     ARTIFACT_NETWORK_NONE,
     ARTIFACT_PYTHON,
     ARTIFACT_STAGING_DIR,
-    SCRATCH_CAP_FACTOR,
     SCRATCH_DIR,
     BuildSite,
     K8sBuilds,

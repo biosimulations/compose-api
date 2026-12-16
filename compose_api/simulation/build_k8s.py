@@ -36,7 +36,7 @@ from textwrap import dedent
 from typing import TYPE_CHECKING, Any
 
 from compose_api.common.hpc.models import SlurmJob
-from compose_api.config import Settings, get_settings
+from compose_api.config import SCRATCH_CAP_FACTOR, Settings, get_settings
 from compose_api.db.services.hpc_db import HPCDatabaseService
 from compose_api.environments.artifact_extract import LINE_PREFIX, STAGED_ZIP
 from compose_api.environments.source_credentials import PrivateSource, private_sources, token_for
@@ -545,9 +545,6 @@ ARTIFACT_MODULE = "compose_api.environments.artifact_extract"
 #: it and allows nothing: the pod has no network, which its first step (`fence`) checks before the archive is opened
 ARTIFACT_NETWORK_LABEL = "compose-api-network"
 ARTIFACT_NETWORK_NONE = "none"
-#: scratch holds the archive, apptainer's temporary and cache files and the SIF: this many times the size cap; kubelet
-#: evicts a pod past it (an emptyDir size limit is not a quota)
-SCRATCH_CAP_FACTOR = 4
 
 
 def conversion_name(simulator_version: SimulatorVersion, suffix: str) -> str:

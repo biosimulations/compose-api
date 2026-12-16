@@ -40,6 +40,13 @@ if os.getenv(ENV_SECRET_ENV_FILE) is not None and os.path.exists(str(os.getenv(E
     load_dotenv(os.getenv(ENV_SECRET_ENV_FILE))
 
 
+#: A private build's conversion Job keeps its scratch (the archive, apptainer's temporary and cache files and the SIF)
+#: in an emptyDir of this many times `builder_artifact_max_bytes`; kubelet evicts a pod past it. Measured on 15 Dec 2026
+#: with v2ecoli's real image (3.61 GiB of layers): a peak of 3.0 times a classic `docker save` archive, and 7 times one
+#: whose layers are compressed (docs/plan-builder-versions.md, "Sizing").
+SCRATCH_CAP_FACTOR = 4
+
+
 class BuilderRoleRepository(BaseModel):
     """A private builder repository, for one access role's entries (docs/plan-builder-versions.md, "Private entries"):
     named and identified as `builder_repository` is; its workflow, the approved commits of it, the audience and the
@@ -268,8 +275,10 @@ class Settings(BaseSettings):
     builder_watch_interval_seconds: Annotated[int, Field(gt=0)] = 300
     builder_run_deadline_seconds: Annotated[int, Field(gt=0)] = 24 * 3600
     # The largest image a private build may report (bytes: its image.tar), refused before any download. The
-    # conversion's scratch volume is four times this (build_k8s.SCRATCH_CAP_FACTOR): the archive, apptainer's
-    # temporary and cache files and the SIF. Kubelet evicts a pod that writes past it; it is not a quota.
+    # conversion's scratch volume is SCRATCH_CAP_FACTOR times this: the archive, apptainer's temporary and cache files
+    # and the SIF. Kubelet evicts a pod that writes past it; it is not a quota, and the pod's own ephemeral-storage
+    # limit (build_k8s_ephemeral_storage) must hold it. A role's builds need a cap above their images: v2ecoli's, the
+    # first, is 3.61 GiB, so the deployment sets one (kustomize/overlays/compose-api-rke/artifacts.env).
     builder_artifact_max_bytes: Annotated[int, Field(gt=0)] = 2 * 1024**3
     # The compose-api image, at the tag the API runs, whose standard-library-only module
     # (`python -m compose_api.environments.artifact_extract`) is the artifact Job's fence and extract steps: already
@@ -420,6 +429,24 @@ class Settings(BaseSettings):
             raise ValueError(
                 "BUILDER_ROLE_REPOSITORIES needs BUILD_K8S_ARTIFACT_IMAGE and BUILD_K8S_ACCOUNTS_CONFIGMAP: a role's "
                 "build is converted from its artifact, and cannot be without them"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _artifact_scratch_fits_the_pod(self) -> Self:
+        # Fails at startup rather than promise a scratch volume the pod's own limit would evict first: the cap sizes the
+        # volume, and a pod limited below it is killed at the lower figure, with a generic failure.
+        if not self.builder_role_repositories or not self.build_k8s_ephemeral_storage:
+            return self
+        from kubernetes.utils.quantity import parse_quantity
+
+        scratch = SCRATCH_CAP_FACTOR * self.builder_artifact_max_bytes
+        if scratch > parse_quantity(self.build_k8s_ephemeral_storage):  # type: ignore[no-untyped-call]
+            raise ValueError(
+                f"BUILDER_ARTIFACT_MAX_BYTES ({self.builder_artifact_max_bytes}) times {SCRATCH_CAP_FACTOR}, the"
+                f" conversion's scratch volume ({scratch} bytes), is more than BUILD_K8S_EPHEMERAL_STORAGE"
+                f" ({self.build_k8s_ephemeral_storage}): the pod would be evicted at its own limit first. Lower the"
+                " cap or raise the limit"
             )
         return self
 

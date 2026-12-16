@@ -637,6 +637,38 @@ def test_role_builds_need_the_k8s_backend_at_startup() -> None:
         Settings(**WHOLE, build_backend="slurm", builder_role_repositories=[BuilderRoleRepository(**ROLE_ENTRY)])
 
 
+@pytest.mark.parametrize(
+    ("cap", "ephemeral", "roles", "starts"),
+    [
+        (5 * 1024**3, "20Gi", True, True),  # production: 4 x 5 GiB of scratch is the pod's 20 GiB
+        (6 * 1024**3, "20Gi", True, False),  # a cap that outgrew the pod's limit
+        (6 * 1024**3, "24Gi", True, True),  # raised together
+        (5 * 1024**3, "20G", True, False),  # decimal gigabytes are less than binary ones
+        (6 * 1024**3, "", True, True),  # the pod has no ephemeral-storage limit: nothing to outgrow
+        (100 * 1024**3, "20Gi", False, True),  # no role builds: no conversion Job, so no scratch volume
+    ],
+)
+def test_the_conversion_scratch_must_fit_the_pods_ephemeral_storage(
+    cap: int, ephemeral: str, roles: bool, starts: bool
+) -> None:
+    """Falsified if a cap whose scratch volume (SCRATCH_CAP_FACTOR times it) is larger than the pod's own
+    ephemeral-storage limit started a service that builds for a role: kubelet would evict the pod at the lower limit,
+    whatever the volume's size promises, and the builder would see only a generic failure."""
+    roles_given = {"builder_role_repositories": [BuilderRoleRepository(**ROLE_ENTRY)]} if roles else {}
+    given = {
+        **WHOLE,
+        "build_backend": "k8s",
+        "builder_artifact_max_bytes": cap,
+        "build_k8s_ephemeral_storage": ephemeral,
+        **roles_given,
+    }
+    if starts:
+        assert Settings(**given).builder_artifact_max_bytes == cap
+    else:
+        with pytest.raises(ValidationError, match="BUILD_K8S_EPHEMERAL_STORAGE"):
+            Settings(**given)
+
+
 @pytest.mark.asyncio
 async def test_a_failed_mark_after_the_delete_keeps_the_run_and_logs_it(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture

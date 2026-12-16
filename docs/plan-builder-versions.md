@@ -271,6 +271,23 @@ Why the API downloads and the Job does not: a Job that opens an archive it has n
 and reach nothing, and a Job that also downloaded would need a token and a network. The Job's image tag is the API's
 own (a test holds the overlay's tag and the setting equal), so the fence and extract steps are the release's.
 
+**Sizing, measured on v2ecoli's real image (15 Dec 2026).** The workflow's own steps were run on the private source at a
+student branch's commit, in the pinned pixi image: the lock was byte for byte the one the cluster recorded for that
+version, and the Git LFS file arrived with its real 41,647,862 bytes. The image is 3.61 GiB of layers: 3,881,246,720
+bytes as a classic `docker save` writes it (uncompressed layers, what `image_bytes` reports from such a runner), 1.32 GB
+from a Docker whose containerd image store keeps its layers compressed, and 1.29 GB as the artifact zip. The conversion
+Job's real specification, run step by step on Docker with the pod's restrictions, took both archives to the same SIF of
+1.18 GiB (the ParCa file inside it had the LFS object's sha256). The classic archive: `extract` 25 s, `convert` 59 s, the
+scratch volume peaking at 11 GiB, 3.0 times the archive. The compressed one: `extract` 12 s, `convert` 124 s, a peak of
+8.6 GiB, 7 times an archive whose layers apptainer has to decompress. So the cap bounds the archive's bytes, not what it
+unpacks to: an image that compresses much better than v2ecoli's can unpack to more than the scratch volume holds, and the
+pod is then evicted at its limit, with the generic failure reason.
+
+The default cap of 2 GiB would refuse the first private build after its run had spent the minutes: production sets
+`BUILDER_ARTIFACT_MAX_BYTES` to 5 GiB (a test holds it above that image). The scratch volume is four times the cap, 20
+GiB, which is what the builds' pods are limited to (`BUILD_K8S_EPHEMERAL_STORAGE`, 20Gi), and 1.8 times the larger peak
+measured; the service refuses to start with a cap that outgrows the pod's limit, so a larger image means raising both.
+
 **Until step 3, a stopgap:** an administrator makes a version of a private entry at a commit on a branch of the
 entry's own repository, built in-cluster as any administrator's version is, for an entry the manifest flags `updates:
 branches`. It is manual (an administrator, each commit) and goes away once step 3 ships.
