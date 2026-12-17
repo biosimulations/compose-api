@@ -1,10 +1,17 @@
 # Compose API sandbox discussion handoff
 
-**17 December 2026 · Working context for Claude Code**
+**17 December 2026 · Working context for joint design review**
 
 Read the [background, goals and strategy](background-goals-and-strategy.md) first. Use the
 [conversation starter](CLAUDE_CODE_PROMPT.md) to resume the discussion. The goal is agreement on
 product behavior before implementation planning. Earlier execution plans are historical proposals.
+
+## How to use this handoff
+
+Review the adapter example together. Then ask what a second researcher would need to verify the first
+researcher’s result. Compare reading a selected output, rerunning a fixed version and modifying a copy.
+Record agreements, disagreements and the evidence needed to resolve them in the shared strategy.
+No private notes or access to a sandbox host are needed to participate.
 
 ## Where the discussion stands
 
@@ -16,7 +23,7 @@ themselves. Firecracker is the chosen isolation technology. Dedicated hosts stil
 |---|---|
 | Python execution | Firm boundary. Compose owns the runner. The supported roles are process, step, emitter and composite. Never offer standalone script, module, shell or command execution. A package containing `main()` is not automatically excluded. |
 | Trust | Validate the graph structurally. Evaluate executable components and all dependencies for trust. Scientific correctness is a separate question. |
-| Ownership | Proposed initial policy is authenticated, owner-only use. No sharing, public visibility switch or cross-user execution of private code. |
+| Ownership | Owner-only use is the conservative starting proposal. Named collaboration and public release are separate questions. Neither is approved. |
 | Environment creation | Compose prepares reusable versions on behalf of users. A user need not explicitly initiate a build. |
 | Routing | Automatic isolation is provisional. Explicit sandbox selection for eligible trusted work is reasonable. No override or fallback may put unvetted work on SLURM. |
 | Private catalog | Preferred direction. Treat user components as untrusted, named and versioned private entries. Whether every submission needs registration remains open. |
@@ -73,7 +80,7 @@ The following references are starting points for reading the code, not implement
 | Where does execution begin and end? | [Worker](../../compose_api/simulation/submission_worker.py), [runner](../../compose_api/environments/runner.py), [monitor](../../compose_api/simulation/job_monitor.py), [authorization](../../compose_api/authorization.py) and [results](../../compose_api/api/routers/results.py). |
 
 If available, consult the native `Bare-Metal-Ubuntu-Linux/` tree in the separate UCHHPC/sandbox repository.
-The earlier inspection at `73e79f0` found local launch and guest tooling. It did not establish remote
+An earlier inspection of the native development branch found local launch and guest tooling. It did not establish remote
 orchestration, native qualification or compatibility with arbitrary Compose versions.
 
 ## Boundaries for eventual production review

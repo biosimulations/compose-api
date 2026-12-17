@@ -3,7 +3,7 @@
 Paste the following into Claude Code from the Compose API checkout.
 
 ```text
-Continue our discussion about private sandbox execution in Compose API. We are still deciding
+Facilitate a joint design review of sandbox execution in Compose API. We are still deciding
 product behavior and architectural principles. Keep replies short, conversational and focused
 on one decision at a time. Ask one question, then wait for my answer.
 
@@ -15,7 +15,10 @@ run jobs or contact infrastructure unless I ask.
 
 Firecracker is selected. Only process-bigraph workflows are in scope. Evaluate trust in
 executable components and dependencies, independently of scientific graph validation.
-Assume owner-only access for the first-release discussion. Compose builds reusable
+Treat owner-only access as a proposal. Explore what a collaborator needs to review results,
+rerun a version or edit a copy. Keep public release separate. Use the shared documents as
+the source of context. Do not assume all participants agree or have access to private notes.
+Compose builds reusable
 environments for users. Private catalog entries are a promising proposal. Environment
 derivation is optional. Builder exceptions, accepted source formats and component defaults
 are still open. Leave detailed workload permissions for later.

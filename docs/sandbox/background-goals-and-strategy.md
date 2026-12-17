@@ -6,9 +6,10 @@ A researcher should be able to run their own process-bigraph workflows in a priv
 components they write and third-party dependencies they choose. Compose API should prepare the environment
 and let the researcher reuse it across simulations.
 
-**Proposed first-release policy.** Only the researcher who submits a workflow can run it or reuse its
-sandbox environment. Compose API would keep the code, environment, runs and results private, with no
-option to share them with another user or make them public.
+**Question for joint review.** What should a researcher be able to share with a collaborator?
+The conservative starting proposal keeps code, environments, runs and results owner-only and prevents
+public release. Consider whether a collaborator needs to inspect a result, reproduce the experiment or
+change the component. Each requires different permissions and exposes different data.
 
 This draft describes the product direction and the decisions still open. It does not change current service
 policy or authorize deployment.
@@ -33,6 +34,11 @@ for administrator-vouched people working with commits from a registry entry's ow
 allows these restricted versions on ordinary HPC. Whether to retain this exception, migrate those builds and runs to
 the sandbox, or allow a transition period remains open. Compare isolation, workload requirements and
 operational cost before deciding. The exception cannot cover arbitrary submissions from other users.
+
+The [submission route](../../compose_api/api/routers/simulation.py) can already find a covering
+environment or call `mash_up_for` and schedule a build when none exists. A sandbox policy applied
+only at job dispatch would miss that build. Even a request with no explicit environment needs an
+authorization and trust decision before any build can begin.
 
 The risk begins before a simulation starts. Resolving a dependency, installing a package or importing a
 component to discover its interfaces can execute code. The risk continues after a run ends, when Compose
@@ -167,7 +173,11 @@ of submitted code. Specific permissions and exceptions remain open.
 
 ### Keep access narrow throughout the resource lifecycle
 
-Require sign-in and enforce ownership in the API. A sandbox role alone gives no access to another user's
+Existing [simulation access rules](../../compose_api/authorization.py) allow public runs, and
+[registry roles](../../compose_api/registry/access.py) can restrict who uses a component. Neither
+alone answers whether a colleague may execute code submitted by another researcher.
+
+Under the owner-only proposal, require sign-in and enforce ownership in the API. A sandbox role alone gives no access to another user's
 work. Keep private resources out of other users' listings and reject attempts to read, copy or rerun them
 by ID. Reject requests to set public visibility both at submission and later. Recheck access when queued
 work starts and when results are retrieved.
@@ -178,6 +188,19 @@ Any future sharing would require a separate policy decision and security review.
 
 Limit concurrent builds, compute time and retained storage per user. Give operators the authority to stop
 abusive work without automatically granting access to private research data.
+
+### Evaluate collaboration separately from publication
+
+Suppose a researcher wants a colleague to verify a plot. What is the least access the colleague needs?
+
+| Research goal | Option to evaluate | Risk to address before enabling it |
+|---|---|---|
+| Inspect a result | Share a selected output with a named reader. | Output may contain private inputs or executable content. |
+| Reproduce a run | Permit a named colleague to rerun one pinned version. | The colleague could expose new data to someone else's code. Decide whose data, quota and permissions apply. |
+| Change a component | Allow an explicit copy into the colleague's own catalog. | Check source access and licensing. The copy remains untrusted and changes cannot affect the original. |
+
+These options can be evaluated independently. Permission to read a result should never imply permission
+to run code. Public catalog publication requires a separate decision.
 
 ### Distinguish observability from auditing
 
@@ -211,7 +234,15 @@ flow without custom Python. Its safety properties and isolation requirements wou
 template. Each can test their own Python adapter within a workflow. This lets researchers try custom code
 before Compose supports building environments from third-party packages.
 
-An administrator trial with one known environment and a reference case would establish feasibility.
+**Evidence needed before a pilot.** Ask HPC and security administrators to confirm dedicated KVM hosts,
+network isolation, capacity, private storage, patching and incident ownership before host-dependent work.
+A local VM boot leaves three questions unanswered. Can Compose deliver the exact environment version,
+control the run remotely and recover private results after a failure?
+
+A proposed administrator trial would use one approved host, one disposable VM, one numbered
+`registry_env` and the [COPASI phase-cycle case](../../compose_api/registry/compliance/pbsim-common/copasi-phase-cycle/case.yaml).
+Retrieve the results through the API, compare them with the reference and verify ownership and cleanup.
+Passing would demonstrate feasibility for that environment.
 It would not establish safety for unvetted software or multiple tenants. Opening access requires an
 approved host operating model, independent security review, evidence of isolation and recovery, and a
 way to suspend sandbox admissions while preserving ordinary service.
