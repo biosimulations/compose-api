@@ -212,13 +212,13 @@ entries:
     alternative_to: pbsim-common
     # Pinned past v0.2.2 to the ParameterEstimationStep fix (viva-copasi#45): overwrite-typed PE
     # outputs (so step-outputs-replace passes) + ignore the empty experiment_data that fill() injects
-    # (so a document-driven fit builds a real reference). Repin to the squash-merged main SHA once #45
-    # lands. pbg_copasi, the deprecation shim, is not a module root.
-    source: https://github.com/vivarium-collective/viva-copasi/tree/3263cc38d5d9f341736b49984c922faf71028b59
-    commit: 3263cc38d5d9f341736b49984c922faf71028b59
+    # (so a document-driven fit builds a real reference). #45 is merged; this is its squash-merged main
+    # SHA (18dce9a). pbg_copasi, the deprecation shim, is not a module root.
+    source: https://github.com/vivarium-collective/viva-copasi/tree/18dce9a76e78b27f71bb52998140c68541026227
+    commit: 18dce9a76e78b27f71bb52998140c68541026227
     install:
       git: https://github.com/vivarium-collective/viva-copasi
-      commit: 3263cc38d5d9f341736b49984c922faf71028b59
+      commit: 18dce9a76e78b27f71bb52998140c68541026227
     module_roots:
       - viva_copasi
     # numeric_result and the other types its steps' ports use; the runner registers no package's build_core
@@ -250,7 +250,7 @@ entries:
         compose-api's runner in that environment, both for this group alone and in one set holding all seven
         framework entries.
       - >-
-        The pin moved past v0.2.2 (937ff13) to the PE fix (viva-copasi#45, 3263cc3). A second compliance case,
+        The pin moved past v0.2.2 (937ff13) to the PE fix (viva-copasi#45, merged to main as 18dce9a). A second compliance case,
         registry/compliance/viva-copasi/parameter-estimation-recovery, runs ParameterEstimationStep on the
         repressilator (BIOMD0000000012): it simulates a reference from the model's own n = 2.0, breaks n to 1.0
         via param_overrides, and fits it back. The case passed end to end through a process-bigraph Composite
