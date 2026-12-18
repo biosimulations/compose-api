@@ -1,120 +1,95 @@
-# Compose API sandbox handoff to Claude Opus 5.5
+# Compose API sandbox discussion handoff
 
-Prepared by Astra · 17 December 2026 · Architecture and production planning
+**17 December 2026 · Working context for joint design review**
 
-## Start here
+Read the [background, goals and strategy](background-goals-and-strategy.md) first. Use the
+[conversation starter](CLAUDE_CODE_PROMPT.md) to resume the discussion. The goal is agreement on
+product behavior before implementation planning. Earlier execution plans are historical proposals.
 
-Help maintainers decide how Compose API can safely run **process-bigraph workflows containing user code and third-party dependencies**. Firecracker on dedicated HPC-managed hosts is the selected isolation technology. Keep one Compose API experience for environment discovery, submission, monitoring, cancellation and results.
+## How to use this handoff
 
-Start with a design discussion. Review the proposed product flow, security boundaries and production gates below against the current repositories. Explain tradeoffs and recommend the smallest useful first release. Do not implement, enable services, submit jobs or contact administrators on the strength of this handoff.
+Review the adapter example together. Then ask what a second researcher would need to verify the first
+researcher’s result. Compare reading a selected output, rerunning a fixed version and modifying a copy.
+Record agreements, disagreements and the evidence needed to resolve them in the shared strategy.
+No private notes or access to a sandbox host are needed to participate.
 
-The four answers below are the product owner's latest direction. They take precedence over conflicting proposals in [Astra's detailed integration plan](FIRECRACKER_INTEGRATION_PLAN.md). Everything labeled proposed remains open to review. No production approval or host availability is implied.
+## Where the discussion stands
 
-## 1. Product owner decisions
+A researcher wants to run a process-bigraph experiment using a component they wrote or selected.
+They should be able to repeat it with new data without managing images or rebuilding the environment
+themselves. Firecracker is the chosen isolation technology. Dedicated hosts still require HPC approval.
 
-| Question | Owner's answer | Design consequence |
-|---|---|---|
-| Can users create their own environments? | **Yes.** Users specify components from GitHub, PyPI or supplied code. Compose should build the environment. The exact interaction needs more discussion. | Support personal, private environments. Decide how users describe components, versions, dependencies and source files. Do not assume every source is supported at launch. |
-| Are environments reusable? | **Yes.** A user may never explicitly request a build. The system can build on their behalf. | Resolve or create an immutable environment version and reuse it for many independent runs. A build button or builder role must not be a prerequisite for every future user. |
-| Should routing be automatic? | **Reasonable for now.** Compose decides when isolation is mandatory. Users may also request sandbox execution for trusted workflows. | Treat automatic routing as provisional. Explicit HPC selection can never override mandatory isolation. |
-| Can users run standalone Python? | **Never.** Support process-bigraph and Python used in connection with process-bigraph. | Accept processes, steps and adapters referenced by a workflow. No standalone script endpoint, shell, notebook execution service or user-selected command, including in later phases. |
-
-**Important distinction.** A valid process-bigraph component can perform arbitrary computation when imported or called. Workflow validation enforces the product contract. Firecracker, credential isolation, network controls and resource limits must contain the code even when it is malicious. The sandbox repository's single-file launcher is outside the Compose product.
-
-## 2. Proposed user experience
-
-A researcher submits a process-bigraph document referencing a registered COPASI component, a custom Python adapter and a third-party solver from GitHub. Compose identifies the required components, checks permissions and marks the entire workflow sandbox-only.
-
-1. Resolve the authorized inputs to immutable source identities. For example, resolve a GitHub ref to a full commit and a PyPI requirement to a locked distribution with verified hashes. Treat uploaded source as private content with its own digest.
-2. Look for an authorized, compatible environment version. If none exists and builds are allowed, create one durable build request. Show the simulation as waiting for its environment. Concurrent equivalent requests within the same tenant can join it.
-3. Build and inspect in isolation. If a dependency is unsupported, resolution fails or the build exceeds limits, explain the failure and stop. Do not silently change dependencies or send the work to the ordinary builder.
-4. Run the workflow in a **fresh microVM** using the approved read-only environment. Return validated datasets and a downloadable results archive through Compose API.
-5. A second simulation using the same inputs and environment can reuse the immutable artifact. It receives fresh writable storage, processes and execution identity.
-
-**Recommended starting point for discussion.** Keep small workflow-specific adapters in the submitted archive. Build a reusable version for installed components and dependencies. This avoids rebuilding an entire environment after every adapter edit. If user code must be installed as a package, include its digest in the build identity. Record both the exact environment and the run-local source digests for reproducibility.
-
-## 3. Extend the existing architecture
-
-Inspection baseline in Compose API was branch `feat/sandbox-execution` at `19b6cf0f`, with code matching main `a0450ff7` including PRs #622 and #627. Sandbox was `platform-dirs` at `73e79f0`. Recheck revisions and local instructions before relying on these observations. Paths below are relative to `compose_api/` unless indicated.
-
-| Boundary | Current implementation | Proposed extension |
-|---|---|---|
-| Selection | `api/routers/simulation.py` can infer a mash-up before final validation. `registry/access.py` filters private entries. | Classify all code and dependencies before inference can trigger a build. Recheck the resolved version before admission and dispatch. |
-| Environment lifecycle | `environments/service.py`, `pixi.py` and `lifecycle.py` resolve, build, inspect and launch compliance cases. | Reuse version records and lifecycle concepts. Add isolated resolution, build, inspection, test and retirement paths with separate artifact provenance. |
-| Existing builders | `environments/builder.py` orchestrates restricted GitHub builds. `simulation/build_k8s.py` includes privileged builds and read-back plus constrained private artifact conversion. | Preserve reviewed paths. Never route arbitrary submissions through those workflows, including lock, inspection, export, image adoption and retry paths. |
-| Dispatch | `simulation/handlers.py` stages inputs and records submissions. `submission_worker.py::_advance` currently prepares images and dispatches to SLURM. | Persist backend, owner, build dependency, attempt identity and policy decision. Branch before ordinary image preparation. Fence older workers before accepting sandbox rows. |
-| Monitoring | `simulation/job_monitor.py::register_backend` supports other pollers. HpcRun already carries backend and external ID. | Add a Firecracker client, reconciliation and collection. Keep the public job status nonterminal until publication succeeds. |
-| Retrieval | `observability/` and `api/routers/{results,datasets}.py` expose events, datasets and files. | Reuse authorized routes with a private publication boundary. Never expose raw guest streams or trust guest-generated job records. |
-
-Keep the Compose client and policy in Compose API. Keep the host service, journal, guest, jail and native packaging in `~/sandbox/Bare-Metal-Ubuntu-Linux/`. Local scripts and the in-guest agent already support vsock and disposable VMs. A remote execution service still needs development. Preserve Kubernetes responsibilities for existing workloads. No temporary Kubernetes sandbox backend.
-
-## 4. Routing and environment availability
-
-| Workload | Proposed route |
+| Topic | Current position |
 |---|---|
-| Approved registry workflow | Existing HPC route by default. Permit explicit isolation only for mapped, authorized versions. |
-| Administrator-vouched builder's own restricted version | Existing hosted builder and ordinary HPC exception under current maker, environment-admin, provenance and private-role checks. No automatic extension to unrelated code. |
-| User adapter, uploaded component or unvetted direct or transitive dependency | Entire workflow requires sandbox execution. Build in isolation if needed and authorized. |
-| Missing, contradictory or revoked provenance | Block until resolved. Never reinterpret missing metadata as trusted. |
-| Standalone Python or arbitrary command | Reject regardless of role or backend availability. |
+| Python execution | Firm boundary. Compose owns the runner. The supported roles are process, step, emitter and composite. Never offer standalone script, module, shell or command execution. A package containing `main()` is not automatically excluded. |
+| Trust | Validate the graph structurally. Evaluate executable components and all dependencies for trust. Scientific correctness is a separate question. |
+| Ownership | Owner-only use is the conservative starting proposal. Named collaboration and public release are separate questions. Neither is approved. |
+| Environment creation | Compose prepares reusable versions on behalf of users. A user need not explicitly initiate a build. |
+| Routing | Automatic isolation is provisional. Explicit sandbox selection for eligible trusted work is reasonable. No override or fallback may put unvetted work on SLURM. |
+| Private catalog | Preferred direction. Treat user components as untrusted, named and versioned private entries. Whether every submission needs registration remains open. |
+| Builder versions | Undecided. Compare retaining the vouched-person exception, moving it into isolation or transitioning gradually. Do not assume a migration or permanent exemption. |
+| Permissions | A user-facing, independently enforced workload policy is required. Keep network, external retrieval, filesystem and resource permissions at the level of a placeholder. |
 
-Preserve the proposed production default `sandbox_backend="none"`. Refuse sandbox-required work before durable staging or job creation when disabled. The earlier explicit environment and version requirement remains useful for the pilot. Later automatic selection must pin the exact version before execution. Decide how omitted execution, explicit HPC and explicit sandbox are represented without breaking existing clients.
+## The next design conversation
 
-Model ownership, visibility, trust, build readiness, availability and verification independently. A verified private environment can remain untrusted. A ready version can be quarantined. Passing scientific tests never promotes code. Require maintainer review of source and dependencies plus a fresh trusted build for ordinary HPC eligibility. Preserve the narrow December 3 builder exception in repository-root `docs/strategy.md` decision 3 and `docs/plan-builder-versions.md`.
+Start with a researcher who changes a short adapter frequently. The adapter connects two registered
+components. It initially needs only packages already present in the environment. Later it requires a
+different version of a scientific library.
 
-## 5. Production security requirements
+**Should the adapter become a private catalog entry before its first run?** Compare the consequences
+for the researcher, including the first submission, a one-line edit and a reproducible rerun.
 
-### Identity and resource authorization
+- Explicit registration gives a stable component identity. It adds a step before experimentation.
+- Automatic registration preserves identity with less friction. It can accumulate unwanted versions.
+- Supplying code with a single run may avoid rebuilding. It requires separate source provenance and
+  dependency checks. The code still forces isolation even if the base environment is trusted.
 
-Extend `authorization.py`, `registry/access.py` and `environments/versions.py`. Use Auth0 for verified identity and coarse roles, Compose API for capability checks and PostgreSQL for resource ownership, grants and quotas. Check the action, caller's relationship to the resource, current restrictions and recorded provenance together. Deny by default. Keep individual reads, SQL listings, counts and batch endpoints consistent.
+A catalog entry describes the software and its owner. A pinned commit or content digest identifies the
+exact source. An environment version captures the resolved combination. The run record ties these to
+the inputs and outcome. Preserve these distinctions whichever user experience is chosen.
 
-| Proposed responsibility | Permitted scope |
+**Keep these questions separate.** Registration is a product choice. Deriving a version from an existing
+environment is an optional build optimization. The resolver might prefer an existing lock, update packages
+when constraints require it and try a pristine resolution on conflicts. Each changed environment gets its
+own lock and checks. Never mutate the parent or relax security to recover from a failed build.
+
+## Decisions to revisit one at a time
+
+1. Which sources belong in the first release? Consider GitHub, PyPI and conda-forge. Direct uploads of
+   files, source archives, directories or wheels remain undecided. Clarify how users declare dependencies.
+2. Should users select a catalog entry version, a repository and commit, or a default? Who approves
+   changes to a default? Distinguish a new submission from replaying an earlier run. An upstream change
+   alone is neither catalog approval nor an instruction to change existing versions.
+3. Which current builder workloads require ordinary HPC resources? What would researchers lose if all
+   experimental components ran in isolation?
+4. What should revocation do to queued work, active jobs, cached images and previous results? Who can
+   retain, inspect or delete each resource, including the audit record?
+
+A restricted language for transformations or control flow is a future research topic outside this discussion.
+
+## Repository evidence to check
+
+At the discussion baseline, Compose API code matched main `a0450ff7`. Recheck the current checkout.
+The following references are starting points for reading the code, not implementation assignments.
+
+| Question | Where to look |
 |---|---|
-| Sandbox user | Submit process-bigraph work, use authorized environments, read and cancel own runs. |
-| Sandbox builder | Manage approved personal build requests and versions. System-triggered builds require a separate policy and quota check on behalf of the submitting user. |
-| Reviewer and environment administrator | Review designated evidence and approve promotion through an explicit process. |
-| Operator | Drain hosts, enforce capacity and terminate abusive work without routine access to private content. |
-| Security administrator | Revoke grants, quarantine artifacts and disable admissions. Require audited emergency access for private data. |
+| How do catalog entries become eligible for composition? | [Manifest loading](../../compose_api/registry/manifest.py), [access rules](../../compose_api/registry/access.py) and [composition lifecycle](../../compose_api/environments/lifecycle.py). Listed entries do not automatically qualify. |
+| What happens when no version is supplied? | [Submission](../../compose_api/api/routers/simulation.py), [version selection](../../compose_api/environments/versions.py) and [run creation](../../compose_api/simulation/handlers.py). A named environment uses its designated default, which may differ from the newest. |
+| Where can package code execute? | [Environment resolution](../../compose_api/environments/service.py), [build and inspection](../../compose_api/simulation/build_k8s.py), [hosted builders](../../compose_api/environments/builder.py) and [builder policy](../plan-builder-versions.md). Check resolution, installation and inspection before assuming isolation begins at dispatch. |
+| Where does execution begin and end? | [Worker](../../compose_api/simulation/submission_worker.py), [runner](../../compose_api/environments/runner.py), [monitor](../../compose_api/simulation/job_monitor.py), [authorization](../../compose_api/authorization.py) and [results](../../compose_api/api/routers/results.py). |
 
-These are proposed responsibilities, not finalized Auth0 roles. Extend the existing `/auth/me` capability pattern. Enforce permissions server-side on every operation. Never grant sandbox execution solely through the default user role.
+If available, consult the native `Bare-Metal-Ubuntu-Linux/` tree in the separate UCHHPC/sandbox repository.
+An earlier inspection of the native development branch found local launch and guest tooling. It did not establish remote
+orchestration, native qualification or compatibility with arbitrary Compose versions.
 
-- Start signed-in, private-only and individual tenant per verified issuer and subject. Give service-owned compliance runs an explicit restricted identity. Avoid existing ownerless cancellation and public visibility defaults for sandbox work.
-- Separate discovery, execution, build, sharing, image download, artifact download, cancellation and retirement. Require all applicable private-source roles even for administrators. Treat arbitrary code execution inside an environment as potential read access to every installed dependency. Defer private-source sharing.
-- Reauthorize queued work, artifact access and retries. Define revocation behavior for running jobs, blocked builds and retained results. Audit decisions, grants, downloads and interventions without logging credentials or private payloads.
+## Boundaries for eventual production review
 
-### Containment, artifacts and availability
+Preserve existing eligible runs while sandbox admission is off. Require isolation throughout build,
+inspection, testing and execution. Reuse authorized immutable artifacts and start a fresh VM for each
+run. Protect availability with quotas, suspension and revocation. Treat guest output as untrusted
+and publish success only after validated results are retrievable.
 
-- Separate build and run VMs. No guest credentials, shared host filesystem, host mounting of guest-written filesystems or run networking. Prefer approved offline dependencies first. Private sources and networked acquisition require separate designs.
-- Use restricted mutual TLS from Compose to approved hosts and bounded vsock transfer to guests. Bind each request to tenant, attempt, permitted operation, artifact digest and expiry. No host access to the production registry or shared store.
-- Keep trusted images, quarantine images, staging and results in independently protected storage. Authorize cache hits. Verify digests and provenance before reuse. Reserve capacity before writes and evict only idle artifacts.
-- Validate names, types, counts, sizes, schemas and event provenance before publication. Compose owns job identity, status, datasets and ZIP construction. Reject forged job events and unsafe files. Serve only accepted content.
-- Persist inputs until confirmed handoff. Retain bounded host output after VM teardown until acknowledgment or expiry. Make retries and collection idempotent. Recover after a crash between storage and database commit. Never mark a timeout, cancellation or partial result successful.
-- Enforce per-run CPU, memory, time, disk and output ceilings, per-tenant build and execution concurrency, queue, compute and storage budgets, and independent host-wide limits. Count retained outputs separately. Set actual limits using measured workloads and administrator-approved capacity.
-- Provide emergency controls for tenant suspension, environment quarantine, host drain and global admission shutdown. Continue safe reconciliation and cleanup after disabling new work.
-
-## 6. Delivery sequence and production gates
-
-| Stage | Outcome and evidence required |
-|---|---|
-| 1. Policy and disconnected preparation | Define authorized workflow inputs, trust decisions, ownership and version reuse. Test with a future fake, including cross-tenant denial, disabled mode, malicious outputs, quota races, revocation and zero calls to forbidden paths. Preserve ordinary and vouched-builder behavior. |
-| 2. HPC decision and qualification | Seek a written D17 decision in parallel with planning. Require dedicated x86_64 KVM hosts outside SLURM, named operators, network and storage approvals, patching and incident ownership. If delayed or denied, stay disabled. |
-| 3. First connected feasibility test | After approval and native qualification, use one host, one disposable VM, one mapped numbered `registry_env` and only the `pbsim-common/copasi-phase-cycle` compliance case. Retrieve results through the API, compare scientific reference output, prove isolation, acknowledgment and cleanup. |
-| 4. Administrator pilot | Exercise prepared environments first. Verify cancellation, checkpoints, host loss, restarts, failure recovery, real authorization, CLI and browser behavior. Add workflow-bound Python adapters after profile review. |
-| 5. System-managed builds | Add isolated third-party builds, dependency provenance, private reusable versions, concurrent build deduplication and compliance testing. Prove that untrusted artifacts cannot reach privileged infrastructure. |
-| 6. Controlled tenant expansion | Require independent security review, two-tenant isolation tests, abuse controls, operational drills and approved resource budgets. Expand gradually. Defer public sharing until separately approved. |
-
-The native runner copy matched Compose at inspection, but the pinned engine and schema versions differed. Native package closure and final root and environment image hashes remain unqualified. Require a matched workload drive and full native suite and audit evidence. A successful boot alone cannot clear this gate.
-
-## 7. What Claude should address first
-
-Walk through one user's first submission, a repeat submission with a different input, and a dependency revocation while jobs are queued. Identify every decision that creates a build, grants access, reuses an artifact or stops work.
-
-Recommend answers to these open design questions without reopening the prohibition on standalone Python.
-
-1. Should users declare components inside the workflow archive, through a separate personal environment specification, or through both interfaces? How does Compose distinguish data, run-local glue and installable packages?
-2. Which sources and build operations should the first self-service release allow? How should users see proposed dependencies, expected resource cost and build failures before expensive work starts?
-3. How should Compose identify reusable versions, handle concurrent first submissions, and rebuild after dependency or runner changes? What happens when a build fails or an artifact expires?
-4. How should automatic routing interact with existing clients, private repositories, explicit HPC requests and the vouched-builder exception?
-5. Which rights survive role withdrawal, and which events require immediate termination, quarantine or denial of access to existing results?
-
-Return a high-level recommendation, the smallest safe production scope, key tradeoffs and remaining owner decisions. Keep proposed implementation work separate from observed repository behavior and completed verification.
+Separate user progress and diagnostics from independently generated security audit records. Operators
+need to investigate or stop a job without routine access to private research data. A successful reference
+case would demonstrate feasibility. Multi-user access requires separate isolation and recovery evidence.
