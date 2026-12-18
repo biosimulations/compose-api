@@ -1,0 +1,21 @@
+description: >-
+  viva-cpm's CPMProcess advances a two-cell Cellular Potts world (Graner-Glazier
+  volume-constrained Metropolis dynamics in the wrapped Rust engine). Two type-1
+  cells are each seeded as a ~96-site block with target_volume 150 and
+  lambda_volume 5 on a 40x40 no-flux lattice, then 40 Monte Carlo sweeps are run.
+  The volume constraint pulls each cell to its target: a correct engine leaves two
+  surviving type-1 cells whose volumes sit at ~150, while a broken constraint would
+  let a cell vanish or fill the lattice. The checks are seed-robust bands, not exact
+  values (CPM is stochastic): across seeds the cell volumes observed were 148-150.
+document: document.pbg
+interval: 1
+expect:
+  - {kind: rows, emitter: emitter, min: 1}
+  # both cells survive and keep their type tag (index 0 is the medium); if a cell
+  # vanished these paths would not resolve
+  - {kind: scalar, emitter: emitter, field: "types.1", expected: 1.0, abs: 0.1}
+  - {kind: scalar, emitter: emitter, field: "types.2", expected: 1.0, abs: 0.1}
+  # each cell relaxes to its target volume of 150 (generous band; a failed volume
+  # constraint lands far outside it)
+  - {kind: scalar, emitter: emitter, field: "volumes.1", expected: 150.0, abs: 40.0}
+  - {kind: scalar, emitter: emitter, field: "volumes.2", expected: 150.0, abs: 40.0}
