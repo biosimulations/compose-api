@@ -210,15 +210,17 @@ entries:
     # the service runs; pbsim-common's UTC steps take this one's output_times, selections, tolerances and model_in.
     # Until the two are reconciled.
     alternative_to: pbsim-common
-    # Pinned past v0.2.2 to the ParameterEstimationStep fix (viva-copasi#45): overwrite-typed PE
-    # outputs (so step-outputs-replace passes) + ignore the empty experiment_data that fill() injects
-    # (so a document-driven fit builds a real reference). #45 is merged; this is its squash-merged main
-    # SHA (18dce9a). pbg_copasi, the deprecation shim, is not a module root.
-    source: https://github.com/vivarium-collective/viva-copasi/tree/18dce9a76e78b27f71bb52998140c68541026227
-    commit: 18dce9a76e78b27f71bb52998140c68541026227
+    # Pinned to v0.3.0 on PyPI, the first release to carry the ParameterEstimationStep fix
+    # (viva-copasi#45): overwrite-typed PE outputs (so step-outputs-replace passes) + ignore the
+    # empty experiment_data that fill() injects (so a document-driven fit builds a real reference).
+    # 0.3.0 also replaces viva-copasi's own git dependency on engine-core with the PyPI release
+    # viva-engine-core, so the composed environment resolves entirely from PyPI with no git source.
+    # pbg_copasi, the deprecation shim, is not a module root.
+    source: https://pypi.org/project/viva-copasi/0.3.0/
+    version: "0.3.0"
     install:
-      git: https://github.com/vivarium-collective/viva-copasi
-      commit: 18dce9a76e78b27f71bb52998140c68541026227
+      pypi: viva-copasi
+      version: "0.3.0"
     module_roots:
       - viva_copasi
     # numeric_result and the other types its steps' ports use; the runner registers no package's build_core
@@ -258,6 +260,11 @@ entries:
         ~ 4e-13, re-simulation RMSD ~ 4e-8, recovered Values[n] ~ 2.0. At the previous pin the step could not be
         certified: its outputs were bare float/map[float] (refused by step-outputs-replace), and bigraph-schema's
         fill() of an absent experiment_data to {} made a document-driven fit build an empty reference; #45 fixes both.
+      - >-
+        The pin moved from the git commit 18dce9a to the PyPI release viva-copasi 0.3.0 (same code; 0.3.0 is 18dce9a
+        plus the version bump and the engine-core -> viva-engine-core PyPI repin). The install is now `pypi` + exact
+        `version`, so the composed environment resolves from PyPI with no git source: viva-copasi 0.3.0 pulls
+        viva-engine-core 0.2.0 (the UTC/steady-state contract, formerly a git engine-core dependency) from PyPI.
     package: viva-tellurium
     # an alternative to pbsim-common, whose TelluriumUTCStep and siblings (the same class names) are the standard set
     # the service runs; pbsim-common's UTC steps take this one's output_times, selections, tolerances and model_in.
