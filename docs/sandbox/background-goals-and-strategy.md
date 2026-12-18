@@ -1,6 +1,10 @@
 # Sandbox execution for process-bigraph workflows
 
-**Discussion draft · 17 December 2026**
+**Discussion draft · 17 December 2026 · updated 18 December 2026**
+
+The 18 December update records the answers Jim Schaff and Novrus Shehaj reached together on the open questions,
+marked *Decided (Jim, Novrus, 2026-12-18)*. Alex and Eran: please comment where you disagree. Where an answer
+replaces an earlier proposal, the earlier text is struck through rather than deleted.
 
 A researcher should be able to run their own process-bigraph workflows in a private sandbox using Python
 components they write and third-party dependencies they choose. Compose API should prepare the environment
@@ -31,9 +35,13 @@ They also give us a foundation for supporting experimental work.
 The limitation is where code can safely execute. The ordinary SLURM path relies on controls over admitted
 software and users. The [builder-version workflow](../plan-builder-versions.md) makes a narrow exception
 for administrator-vouched people working with commits from a registry entry's own repository. The design
-allows these restricted versions on ordinary HPC. Whether to retain this exception, migrate those builds and runs to
+allows these restricted versions on ordinary HPC. ~~Whether to retain this exception, migrate those builds and runs to
 the sandbox, or allow a transition period remains open. Compare isolation, workload requirements and
-operational cost before deciding. The exception cannot cover arbitrary submissions from other users.
+operational cost before deciding.~~ *Decided (Jim, Novrus, 2026-12-18):* builder versions are a practical workaround for the
+missing sandbox. Their current route stays until the sandbox exists. It will then likely become a named group tracked
+in the database, such as a lab, within which untrusted objects can be shared. A role like `repo-v2ecoli` would become
+membership in such a group. The group grants access and sharing, never trust: its members' code runs only in the
+sandbox. The exception cannot cover arbitrary submissions from other users.
 
 The [submission route](../../compose_api/api/routers/simulation.py) can already find a covering
 environment or call `mash_up_for` and schedule a build when none exists. A sandbox policy applied
@@ -63,7 +71,11 @@ The [existing goals](../goals.md) leave three questions for maintainers.
 
 | Status | Decision |
 |---|---|
-| Decided | Researchers choose components. Compose prepares the environment on their behalf. Supported sources and submission formats remain open. |
+| Decided | Researchers choose components. Compose prepares the environment on their behalf. ~~Supported sources and submission formats remain open.~~ |
+| Decided (Jim, Novrus, 2026-12-18) | **Trust belongs to code, not to people.** Vouching for a person or a lab cannot make their code trusted: a dependency, or code written with an AI assistant, can bring in something nobody reviewed, innocently. Untrusted code runs in the sandbox as the standard way of working, not as an exception granted to vetted people. |
+| Decided (Jim, Novrus, 2026-12-18) | Sources: GitHub repositories, PyPI and conda-forge packages, and uploads. An upload is identified by its content digest. Installing one can run its build code, so it happens in the sandbox. |
+| Decided (Jim, Novrus, 2026-12-18) | An untrusted build needs no administrator's confirmation when it builds and runs in the sandbox; quotas limit it. Administrators approve trusted environments and registry entries, and manage the versions of code promoted to trusted. Nothing built on the untrusted path runs outside the sandbox. |
+| Decided (Jim, Novrus, 2026-12-18) | Private only, for now. Sharing with named users or groups may come later and is not designed in now. |
 | Decided | Environment versions are reusable. A researcher can run many simulations without explicitly requesting a build for each one. |
 | Decided | Compose controls the process-bigraph runner. User code participates through a process, step, emitter or composite. Users cannot invoke standalone scripts, modules, arbitrary commands or shells. |
 | Decided | Firecracker is the isolation technology. Dedicated host availability and operating arrangements still require HPC approval. |
@@ -115,8 +127,10 @@ service-wide manifest. Decide whether to register components explicitly, create 
 on submission or permit small adapters to travel with one run. Ordinary supporting libraries can appear
 in the dependency lock without each becoming a user-managed component.
 
-Candidate sources include GitHub repositories, PyPI and conda-forge packages. Support for single Python
-files, directory archives, source distributions and wheels remains open. The source format never grants
+~~Candidate sources include GitHub repositories, PyPI and conda-forge packages. Support for single Python
+files, directory archives, source distributions and wheels remains open.~~ *Decided (Jim, Novrus, 2026-12-18):* GitHub
+repositories, PyPI and conda-forge packages, and uploads are all accepted. Which upload formats come first (single
+Python files, directory archives, source distributions, wheels) is still open. The source format never grants
 permission to run a standalone program.
 
 ### Separate what a researcher requests from what actually runs
@@ -130,6 +144,10 @@ and commit, or use a defined default. If the client offers “latest”, specify
 latest approved catalog version or the current upstream revision. Record the actual environment version, resolved component revisions,
 dependency lock, runner identity and input digests in the run manifest. A reproducible rerun uses the
 recorded selection, subject to current access and revocation checks.
+
+*Decided (Jim, Novrus, 2026-12-18):* administrators set the defaults of trusted environments and registry entries, as today.
+**The owner sets and moves the defaults of their own private entries and environments**, the same way. Every run
+records the exact version it used, and a rerun uses that record, not the current default.
 
 Consider a registered COPASI component, a private adapter and a third-party solver.
 
@@ -159,6 +177,20 @@ Compose should own authorization, environment versions, job history and publicat
 Firecracker service should own local admission, disposable microVMs, resource enforcement and cleanup on
 dedicated hosts outside ordinary SLURM scheduling.
 
+*Decided (Jim, Novrus, 2026-12-18), operations:*
+- **Capacity:** sandbox jobs likely get their own SLURM partition or QOS. Capacity is the SLURM queue for now, and
+  fair scheduling in the application later.
+- **Patching:** UCHHPC administrators patch the hosts. The application developers patch the sandbox's configuration:
+  Firecracker, its guest and the launch tooling.
+- **Stopping work:** the application developers own the switch that stops sandbox admissions. UCHHPC administrators
+  don't administer applications, and the sandbox is part of the application. Any SLURM administrator can still cancel
+  jobs and drain nodes, and some actions are available to compose-api administrators through the CLI or web app.
+- **Incidents:** ownership is undecided. Coordination can go through Slack, GitHub issues or private security
+  notices.
+
+Still to settle: whether a dedicated SLURM partition counts as "outside ordinary SLURM scheduling", and what it asks
+of UCHHPC. Its nodes would need KVM and Firecracker's production host settings, and a root-owned launch helper.
+
 Use separate isolation for building and running. Start with prepared environments to establish the execution
 boundary. Supporting arbitrary dependencies also requires an approved way to obtain, install and inspect
 packages without exposing production credentials or privileged builders. Keep unsupported sources disabled.
@@ -171,14 +203,20 @@ listening for connections, disk writes and resource limits. Address how to preve
 supplying different code after review. The sandbox must enforce it independently
 of submitted code. Specific permissions and exceptions remain open.
 
+*Decided (Jim, Novrus, 2026-12-18):* enforce the restrictions in depth, at three layers: the sandbox, the host, and the
+Linux account the work runs as. Builds and jobs run today as a single service account. Untrusted work may get its
+own, less privileged account. The exact limits are not decided. The sandbox must be configurable, and the contract
+of what a run gets is published for users.
+
 ### Keep access narrow throughout the resource lifecycle
 
 Existing [simulation access rules](../../compose_api/authorization.py) allow public runs, and
 [registry roles](../../compose_api/registry/access.py) can restrict who uses a component. Neither
 alone answers whether a colleague may execute code submitted by another researcher.
 
-Under the owner-only proposal, require sign-in and enforce ownership in the API. A sandbox role alone gives no access to another user's
-work. Keep private resources out of other users' listings and reject attempts to read, copy or rerun them
+~~Under the owner-only proposal,~~ *Decided (Jim, Novrus, 2026-12-18): private only, for now.* Require sign-in and enforce
+ownership in the API. ~~A sandbox role alone gives no access to another user's work.~~ Keep private resources out
+of other users' listings and reject attempts to read, copy or rerun them
 by ID. Reject requests to set public visibility both at submission and later. Recheck access when queued
 work starts and when results are retrieved.
 
@@ -188,6 +226,21 @@ Any future sharing would require a separate policy decision and security review.
 
 Limit concurrent builds, compute time and retained storage per user. Give operators the authority to stop
 abusive work without automatically granting access to private research data.
+
+**Permissions and identities.** *Decided (Jim, Novrus, 2026-12-18):* people need separate permissions for five actions.
+The service checks each one.
+
+| Permission | What it allows |
+|---|---|
+| look | read a run and its results |
+| run trusted | run approved environments |
+| submit untrusted code | run in the sandbox |
+| build trusted | propose versions and pin moves |
+| administer | approve those, set trusted defaults, quarantine |
+
+There is no user-facing "sandbox role". Whether a run is isolated follows from the code it runs, never from a role
+its caller holds. The identities the service uses to reach the sandbox hosts and the build runners are service or
+workload identities, not user roles.
 
 ### Evaluate collaboration separately from publication
 
@@ -201,6 +254,43 @@ Suppose a researcher wants a colleague to verify a plot. What is the least acces
 
 These options can be evaluated independently. Permission to read a result should never imply permission
 to run code. Public catalog publication requires a separate decision.
+
+*Decided (Jim, Novrus, 2026-12-18):* not designed in now. When sharing comes, it will likely be through named groups that
+grant access, not trust (see builder versions in the background). A group would need to own objects, not only be
+granted access to them, so that a member's shared objects survive the member's departure.
+
+### Define the trusted tier for registry entries
+
+The sandbox's boundary is only as real as the trusted tier it protects. *Decided (Jim, Novrus, 2026-12-18):*
+
+- **What a trusted pin may point at:** a reviewed source, meaning a tagged release or a protected branch. Never a
+  working branch: that code belongs in the sandbox, or on the builder-version route until the sandbox exists.
+- **Who approves a pin move:** one administrator, who may be its author.
+- **Third-party dependencies:** an allowlist of well-known PyPI and conda-forge packages, trusted when pinned exactly.
+  A package new to the allowlist needs an administrator's review before a version containing it reaches ordinary
+  HPC. Every trusted version's lock is also scanned automatically (OSV, GitHub dependency review or Snyk, for
+  example), because those tools learn of new problems sooner than we would. The gate blocks critical, high and
+  known-malicious findings and records the rest. This is acceptable because trusted components change rarely.
+- **The sandbox tier** has no allowlist. Isolation is what protects everyone there.
+
+With one administrator approving, the trusted tier rests on administrators' judgement, on "a release, not a working
+branch", on the allowlist and the scans, and on the security of the administrators' accounts.
+
+### Park revocation, keeping what it will need
+
+Revocation means withdrawing access or trust after work already exists: a person leaves, or a component turns out to
+be bad. It is distinct from cancelling one job and from retention schedules. *Decided (Jim, Novrus, 2026-12-18):* most of it
+waits until groups and sharing exist. Only these are settled now:
+
+- **A quarantined component is considered bad.** Runs using it are stopped, sandboxed ones included. Environment
+  versions containing it cannot be built from, run or made a default. Past results are labelled, not deleted.
+- **A revoked person's shared objects stay with the group,** unless the revocation is for cause (suspected malice).
+  For that case, quarantining their shared objects and anything built on them, pending an administrator's review, is
+  a reasonable default. It is not decided.
+- **Three properties are kept from the start**, because revocation is impossible without them:
+  - a run records its owner and its exact environment version and lock;
+  - access is checked again when queued work starts and when results are retrieved;
+  - a version can be put in a state that blocks its use, as `retired` already does.
 
 ### Distinguish observability from auditing
 
@@ -252,17 +342,20 @@ decisions and review of the user experience can continue independently.
 
 ## Decisions to settle before writing an implementation plan
 
-| Decision | Starting proposal | What could change it? |
-|---|---|---|
-| How do researchers specify components? | Let a workflow reference one of the owner's existing versions or include a dependency declaration. | A researcher may want to reuse one dependency set across several workflows. |
-| When may Compose start a build automatically? | Reuse an eligible version automatically. Show source revisions, expected cost and any approval needed for a new build. | Expensive builds or scarce capacity may justify explicit confirmation or a spending allowance. |
-| Which source types belong in the first self-service release? | Choose a representative adapter and compare package-based and upload-based delivery. | A representative research workflow may require an installable dependency from day one. |
-| How should automatic routing appear in existing clients? | Explain the selected route and allow an explicit request for isolation. | A change in runtime, cost or supported features may require confirmation before submission. |
-| What happens after revocation? | Stop new use immediately. Distinguish access withdrawal from suspected compromise. | Security and research-data owners must agree on active jobs, retained results, review and deletion. |
-| How should private catalog entries be created? | Compare explicit registration, automatic registration and run-local code. | Frequency of edits, build cost and the need for a reusable identity may favor different approaches. |
-| What should happen to builder versions? | Evaluate retaining, migrating or phasing out the exception. | Compare real builder workloads with sandbox capacity and access requirements. |
-| How do component defaults work? | Preserve explicit pins and record the resolved selection. | Decide who sets defaults and how fresh submissions differ from reruns across Compose API. |
-| Who operates the service? | HPC owns dedicated host availability and maintenance. Compose and sandbox maintainers own their respective services. | Administrators must confirm capacity, responsibilities, incident response and the conditions for accepting user workloads. |
+| Decision | Starting proposal | What could change it? | Status (2026-12-18) |
+|---|---|---|---|
+| How do researchers specify components? | Let a workflow reference one of the owner's existing versions or include a dependency declaration. | A researcher may want to reuse one dependency set across several workflows. | Open: follows the adapter question below |
+| When may Compose start a build automatically? | Reuse an eligible version automatically. Show source revisions, expected cost and any approval needed for a new build. | Expensive builds or scarce capacity may justify explicit confirmation or a spending allowance. | **Decided (Jim, Novrus):** untrusted builds in the sandbox need no confirmation; quotas limit them. Trusted ones are approved by administrators |
+| Which source types belong in the first self-service release? | Choose a representative adapter and compare package-based and upload-based delivery. | A representative research workflow may require an installable dependency from day one. | **Decided (Jim, Novrus):** GitHub, PyPI, conda-forge and uploads. Upload formats still open |
+| How should automatic routing appear in existing clients? | Explain the selected route and allow an explicit request for isolation. | A change in runtime, cost or supported features may require confirmation before submission. | Open |
+| What happens after revocation? | Stop new use immediately. Distinguish access withdrawal from suspected compromise. | Security and research-data owners must agree on active jobs, retained results, review and deletion. | **Parked (Jim, Novrus)**, except a quarantine stops runs and three properties are kept (see "Park revocation") |
+| How should private catalog entries be created? | Compare explicit registration, automatic registration and run-local code. | Frequency of edits, build cost and the need for a reusable identity may favor different approaches. | Open: the next discussion |
+| What should happen to builder versions? | Evaluate retaining, migrating or phasing out the exception. | Compare real builder workloads with sandbox capacity and access requirements. | **Decided (Jim, Novrus):** keep the current route until the sandbox exists, then a database-tracked group for sharing, not trust |
+| How do component defaults work? | Preserve explicit pins and record the resolved selection. | Decide who sets defaults and how fresh submissions differ from reruns across Compose API. | **Decided (Jim, Novrus):** administrators for trusted code, owners for their own private code; runs record exact versions |
+| Who operates the service? | HPC owns dedicated host availability and maintenance. Compose and sandbox maintainers own their respective services. | Administrators must confirm capacity, responsibilities, incident response and the conditions for accepting user workloads. | **Decided (Jim, Novrus):** see "Reuse environments while isolating every execution"; incident ownership open |
+| What makes a registry entry trusted? | (new) | | **Decided (Jim, Novrus):** see "Define the trusted tier for registry entries" |
+| Which permissions do people hold? | (new) | | **Decided (Jim, Novrus):** five permissions, no user-facing sandbox role (see "Keep access narrow") |
+| Is the sandbox a tier behind the same API, or a second service (G7)? | (new) | | Open |
 
 **Suggested first discussion.** A researcher edits a small adapter between two registered components.
 Should Compose register each edit automatically, ask the researcher to register it or keep it with the run?
