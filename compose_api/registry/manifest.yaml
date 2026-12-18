@@ -265,6 +265,8 @@ entries:
         plus the version bump and the engine-core -> viva-engine-core PyPI repin). The install is now `pypi` + exact
         `version`, so the composed environment resolves from PyPI with no git source: viva-copasi 0.3.0 pulls
         viva-engine-core 0.2.0 (the UTC/steady-state contract, formerly a git engine-core dependency) from PyPI.
+
+  - id: viva-tellurium
     package: viva-tellurium
     # an alternative to pbsim-common, whose TelluriumUTCStep and siblings (the same class names) are the standard set
     # the service runs; pbsim-common's UTC steps take this one's output_times, selections, tolerances and model_in.
