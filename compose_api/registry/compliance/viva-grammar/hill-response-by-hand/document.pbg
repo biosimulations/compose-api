@@ -1,0 +1,163 @@
+{
+  "state": {
+    "types": {
+      "1": "A",
+      "2": "A",
+      "3": "A"
+    },
+    "positions": {
+      "1": [
+        0.0,
+        0.0
+      ],
+      "2": [
+        1.0,
+        0.0
+      ],
+      "3": [
+        2.0,
+        0.0
+      ]
+    },
+    "sizes": {
+      "1": 1.0,
+      "2": 1.0,
+      "3": 1.0
+    },
+    "neighbors": {
+      "1": [],
+      "2": [],
+      "3": []
+    },
+    "alive": {
+      "1": true,
+      "2": true,
+      "3": true
+    },
+    "pressure": {
+      "1": 4.0,
+      "2": 2.0,
+      "3": 0.0
+    },
+    "grammar": {
+      "_type": "process",
+      "address": "local:viva_grammar.steps.grammar_process.GrammarRulesProcess",
+      "config": {
+        "rules": [
+          {
+            "cell_type": "A",
+            "signal": "pressure",
+            "direction": "increases",
+            "behavior": "migration speed",
+            "saturated_value": 1.0,
+            "half_max": 2.0,
+            "hill_power": 2,
+            "applies_to_dead": 0
+          }
+        ],
+        "cell_definitions": {
+          "A": {
+            "migration speed": {
+              "base": 0.2
+            }
+          }
+        },
+        "seed": 0
+      },
+      "inputs": {
+        "types": [
+          "types"
+        ],
+        "positions": [
+          "positions"
+        ],
+        "sizes": [
+          "sizes"
+        ],
+        "neighbors": [
+          "neighbors"
+        ],
+        "alive": [
+          "alive"
+        ],
+        "pressure": [
+          "pressure"
+        ]
+      },
+      "outputs": {
+        "scalar": [
+          "scalar"
+        ]
+      }
+    },
+    "emitter": {
+      "_type": "step",
+      "address": "local:RAMEmitter",
+      "config": {
+        "emit": {
+          "scalar": "node",
+          "blueprint_scalar": "node"
+        }
+      },
+      "inputs": {
+        "scalar": [
+          "scalar"
+        ],
+        "blueprint_scalar": [
+          "blueprint_scalar"
+        ]
+      }
+    },
+    "blueprint_grammar": {
+      "_type": "process",
+      "address": "local:viva_grammar.steps.adapters.blueprint.BlueprintGrammarProcess",
+      "config": {
+        "rules": [
+          {
+            "cell_type": "A",
+            "signal": "pressure",
+            "direction": "increases",
+            "behavior": "migration speed",
+            "saturated_value": 1.0,
+            "half_max": 2.0,
+            "hill_power": 2,
+            "applies_to_dead": 0
+          }
+        ],
+        "cell_definitions": {
+          "A": {
+            "migration speed": {
+              "base": 0.2
+            }
+          }
+        },
+        "seed": 0
+      },
+      "inputs": {
+        "types": [
+          "types"
+        ],
+        "positions": [
+          "positions"
+        ],
+        "sizes": [
+          "sizes"
+        ],
+        "neighbors": [
+          "neighbors"
+        ],
+        "alive": [
+          "alive"
+        ],
+        "pressure": [
+          "pressure"
+        ]
+      },
+      "outputs": {
+        "scalar": [
+          "blueprint_scalar"
+        ]
+      }
+    }
+  }
+}
