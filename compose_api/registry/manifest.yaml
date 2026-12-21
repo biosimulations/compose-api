@@ -253,13 +253,15 @@ entries:
     # the service runs; pbsim-common's UTC steps take this one's output_times, selections, tolerances and model_in.
     # Until the two are reconciled.
     alternative_to: pbsim-common
-    # v0.2.3 on main (viva-tellurium#37, confirmed with gh). pbg_tellurium, the deprecation shim, is not a module root.
+    # Tag 0.2.4 (df97a7c; the tag has no `v`), on main's history (6 commits behind its tip). It adds the public `load_roadrunner`
+    # and an opt-in `rate_rules_port` output; viva-multicell-blueprint-sim requires >=0.2.4. pbg_tellurium, the
+    # deprecation shim, is not a module root.
     # Its types module registers nothing, so no `types`.
-    source: https://github.com/vivarium-collective/viva-tellurium/tree/846f87c57058a6bfa383619c9ae7587f0d81453c
-    commit: 846f87c57058a6bfa383619c9ae7587f0d81453c
+    source: https://github.com/vivarium-collective/viva-tellurium/tree/df97a7cb0ec49da14d0974e9d588cc2aab9f616c
+    commit: df97a7cb0ec49da14d0974e9d588cc2aab9f616c
     install:
       git: https://github.com/vivarium-collective/viva-tellurium
-      commit: 846f87c57058a6bfa383619c9ae7587f0d81453c
+      commit: df97a7cb0ec49da14d0974e9d588cc2aab9f616c
     module_roots:
       - viva_tellurium
     # one tellurium pin beside pbsim-common's in a mash-up
@@ -301,6 +303,30 @@ entries:
         installed it; and both compliance cases passed through compose-api's runner in that environment. That held for
         this group alone, for it with viva-maboss, viva-basic-processes and viva-pde-particle (the set
         viva-multiscale-nfkb's composite runs in), and for one set holding all seven framework entries.
+      - >-
+        The pin moved from v0.2.3 (846f87c) to tag 0.2.4 (df97a7c) on 2026-12-21, because viva-multicell-blueprint-sim
+        requires viva-tellurium>=0.2.4 (a new pin starts again at listed). Between the two tags viva_tellurium/ changed in
+        two files: processes.py adds `load_roadrunner`, a public wrapper over the internal loader, and a `rate_rules_port`
+        config option, default False, that adds a `rate_rules` output (`overwrite[array[(m),float]]`, so it replaces and does
+        not accumulate) when set; __init__.py exports the wrapper. pyproject.toml changes only its version, and the rest of
+        the diff is workspace files outside the wheel. Existing documents, which do not set the option, are unaffected.
+      - >-
+        Raised to tested again on 2026-12-21, for df97a7c, on composed-environment evidence: its entry set locked and
+        installed `--frozen` in the closure of viva-multicell-blueprint-sim (that entry's evidence describes the lock), and
+        both cases passed through compose-api's runner.py there, twice with byte-identical results and `evaluate`
+        accepting both: phase-cycle-copasi-report (43 expectations) and stimulus-through-port (91).
+      - >-
+        The older sets were locked again at the new pins on 2026-12-21 (same path, each `pixi install --frozen`ed, every git
+        source `?rev=` pinned). The set viva-multiscale-nfkb's composite runs in (this entry, viva-maboss,
+        viva-basic-processes, viva-pde-particle and what they require): seven cases pass, twice each with byte-identical
+        results (tellurium 43 and 91, maboss 3, basic-processes 5 and 10, pde-particle 9 and 7). The set of all seven framework
+        entries (viva-copasi, this entry, viva-cobra, viva-maboss, viva-nfsim, viva-smoldyn, viva-fenics): eight of its nine
+        cases pass, seven with byte-identical results (tellurium 43 and 91, maboss 3, cobra 3 and 3, smoldyn 9, fenics 2) and
+        viva-nfsim's (11) with values identical between its two runs and file bytes that differ. viva-copasi's
+        case does not run: the runner fails building the composite, in bigraph-schema's `append_link_path` ("'str' object
+        does not support item assignment"). That is not this pin: it fails the same way at the previous pins (846f87c,
+        a57c21a) with the same lock date, and with viva-copasi's entry set alone, so a fresh lock of viva-copasi
+        today does not run its case, whatever the pins here.
 
   # --- FBA ---
   - id: viva-cobra
@@ -356,14 +382,15 @@ entries:
   # --- Boolean ---
   - id: viva-maboss
     package: viva-maboss
-    # v0.1.2 (tag; viva-maboss#1's merge, a57c21a): the carried joint state is drawn in a canonical order. Its ports
+    # Tag 0.1.3 (91fef49; no `v`), on main's history (8 commits behind its tip); viva-multicell-blueprint-sim requires >=0.1.3.
+    # v0.1.2 (a57c21a) drew the carried joint state in a canonical order. Its ports
     # are map[float] and integer, so no `types`. Runtime
     # dependencies: process-bigraph>=1.9.1, bigraph-schema>=1.8.1, cmaboss==1.0.0b34, numpy, typer, rich.
-    source: https://github.com/vivarium-collective/viva-maboss/tree/a57c21a1c7ca8f5aa27252d3d4c696d70153019f
-    commit: a57c21a1c7ca8f5aa27252d3d4c696d70153019f
+    source: https://github.com/vivarium-collective/viva-maboss/tree/91fef49635c6de8d2ec2064f6ff7c45986fa0ea2
+    commit: 91fef49635c6de8d2ec2064f6ff7c45986fa0ea2
     install:
       git: https://github.com/vivarium-collective/viva-maboss
-      commit: a57c21a1c7ca8f5aa27252d3d4c696d70153019f
+      commit: 91fef49635c6de8d2ec2064f6ff7c45986fa0ea2
     module_roots:
       - viva_maboss
     level: tested
@@ -390,6 +417,20 @@ entries:
         listing reordered and the draws checked against the distribution. Its runtime dependencies did not change.
         Its compliance case passed through compose-api's runner (process-bigraph 1.9.1, cmaboss 1.0.0b34) at this
         commit. Existing versions keep 3fdccd7; a new version of an environment that holds this entry picks it up.
+      - >-
+        The pin moved from v0.1.2 (a57c21a) to tag 0.1.3 (91fef49) on 2026-12-21, because viva-multicell-blueprint-sim
+        requires viva-maboss>=0.1.3 (a new pin starts again at listed). Between the tags viva_maboss/ changed in two files:
+        processes.py renames the private `_engine_for` to the public `engine_for` (the smallest cmaboss build, by node
+        capacity, that fits a network) with a docstring, and its one caller follows; __init__.py exports it. pyproject.toml
+        changes only its version; runtime dependencies are unchanged.
+      - >-
+        Raised to tested again on 2026-12-21, for 91fef49, on composed-environment evidence: its entry set locked and
+        installed `--frozen` in the closure of viva-multicell-blueprint-sim (that entry's evidence describes the lock), and
+        its case switching-analytic-oracle passed through compose-api's runner.py there, twice with byte-identical results
+        (3 expectations).
+      - >-
+        The same two older sets were locked again at this pin (see viva-tellurium's evidence for the sets and results):
+        the case switching-analytic-oracle passed in both, twice each with byte-identical results.
 
   # --- Rule-based ---
   - id: viva-nfsim
@@ -591,6 +632,216 @@ entries:
         (sbml/vectorized.py). At 0.1.2 a rule's variable may also be `d_<species>`, a state variable's rate of change from
         the model's own right-hand side; a name that is neither a state variable nor `d_` of one raises KeyError, and the
         rules are still never evaluated.
+
+  # --- Multicellular mechanics: viva-multicell-blueprint-sim and the engines it runs on ---
+  - id: viva-cpm
+    package: viva-cpm
+    # v0.1.4 on PyPI (tag v0.1.4, babcd38, on main). A maturin package: its cp312 manylinux2014 wheel ships the compiled
+    # Rust engine (viva_cpm.cpm_core), so a composed environment installs it without a Rust toolchain, where a git pin
+    # would build it from source on the privileged builder. CPMProcess's ports are standard bigraph-schema types
+    # (overwrite[list], overwrite[map[..]], map[integer], tree), so no `types`.
+    source: https://pypi.org/project/viva-cpm/0.1.4/
+    version: "0.1.4"
+    install:
+      pypi: viva-cpm
+      version: "0.1.4"
+    # the one class a case exercises; the subcellular models (viva_cpm.subcellular) are not addressed by documents here
+    module_roots:
+      - viva_cpm.processes
+    level: tested
+    evidence:
+      - >-
+        Raised to tested on 2026-12-21 on composed-environment evidence, with the case of #641 (registry/compliance/
+        viva-cpm/two-cell-volume-relaxation): CPMProcess on a 40x40 no-flux lattice, two
+        type-1 cells seeded as ~96-site blocks with target_volume 150 and lambda_volume 5, 40 sweeps; the volume constraint
+        must leave both cells alive, still type 1, with volume 150 +- 40 (a seed-robust band: CPM is stochastic, and a
+        broken constraint lands far outside it). Its entry set (with the closure of viva-multicell-blueprint-sim below)
+        locked through compose-api's own path in the pinned pixi image for linux-64, resolving viva-cpm to the 0.1.4
+        wheel (viva_cpm-0.1.4-cp312-cp312-manylinux2014_x86_64), and `pixi install --frozen` installed it. The case passed
+        through compose-api's runner.py in that environment, twice with byte-identical results, and `evaluate` accepts
+        both (5 expectations).
+      - >-
+        Not covered: the privileged build, a run on the service, a mash-up created there. The subcellular classes under
+        viva_cpm.subcellular (AdaptiveReceptorSubcell, BooleanSubcell, ReceptorSubcell, SBMLSubcell) are outside
+        `module_roots` until a case exercises them.
+
+  - id: viva-munk
+    package: viva-munk
+    # the tip of main on 2026-12-21 (011b3c1), not a release. Tag 0.1.0 (annotated, 615db81, 43833759 of 2026-11-27) is on a
+    # commit that is not in main's history (the two have diverged), and the last PyPI release is v0.0.8. The 94d9585 pin of
+    # #492 is superseded.
+    source: https://github.com/vivarium-collective/viva-munk/tree/011b3c1e644b32da21d8435099429a158c463076
+    commit: 011b3c1e644b32da21d8435099429a158c463076
+    install:
+      git: https://github.com/vivarium-collective/viva-munk
+      commit: 011b3c1e644b32da21d8435099429a158c463076
+    # only what the case exercises: the multibody and cell classes have ports typed `map[pymunk_agent]`, which no
+    # document can build on the runner's core (below)
+    module_roots:
+      - viva_munk.processes.field_decay
+      - viva_munk.processes.diffusion_advection
+    level: tested
+    evidence:
+      - >-
+        Raised to tested on 2026-12-21 on composed-environment evidence, with the case of #492 (registry/compliance/
+        viva-munk/field-decay-and-diffusion: FieldDecay and DiffusionAdvection on a 4 by 4 grid; the case says which
+        expected values are computed by hand, 2*exp(-1) for the decayed field, and which are the package's own output).
+        The closure of viva-multicell-blueprint-sim (below) locked through compose-api's own path, with viva-munk at this
+        commit (hatchling build backend; its dependencies include viva-emitters 0.4.8 from PyPI), and `pixi install
+        --frozen` installed it. The case passed through compose-api's runner.py in that environment, twice with
+        byte-identical results (10 expectations).
+      - >-
+        The multibody limit recorded in #492 still holds at this commit, so `module_roots` stop at the two modules the case
+        proves. On a plain discovering core of that environment `core.access("pymunk_agent")` resolves but
+        `map[pymunk_agent]` does not ("unable to parse type"); viva_munk has `core_import` and no `register_types` hook.
+        PymunkProcess, GrowDivide, Pressure and the others use that type in their ports, so a document naming one fails on
+        the runner. viva-multicell-blueprint-sim's MunkBackend runs PymunkProcess inside its own core and is not affected;
+        its case below passes without `types`. A table or hook in viva-munk that registers `pymunk_agent` would allow
+        naming it in `types` and widening these roots.
+      - >-
+        Provenance: vivarium-collective owns it (public, default branch main); this commit was main's tip on 2026-12-21, and
+        its recent authors on main are one account. `git grep` at this commit over the two modules for
+        `import_module|__import__|subprocess|os.system|pickle|urlopen|requests|eval(|exec(` finds nothing.
+      - >-
+        Import-time code: importing either root runs viva_munk/__init__.py first, and bigraph-schema's discovery imports it in
+        every environment holding it, whether or not a document names it (viva-munk requires bigraph-schema). At this commit
+        that module registers the pymunk_agent dispatches; imports the composites, `bigraph_viz`, SQLiteEmitter and the
+        visualization classes; and installs one process-wide change to bigraph-schema, an `apply` dispatch for
+        (List, list, tuple) that adds element-wise when the lengths match and the state is numeric (concatenation, the default,
+        raised on that pair). A second patch, of Composite.apply_updates, returns at once on a core that has
+        `Composite._realize_structural_subtrees`, which process-bigraph 1.11.2 has. No file, network or process access.
+
+  - id: viva-grammar
+    package: viva-grammar
+    # main's tip on 2026-12-21 (99cd3f9), after the tag 0.1.0 (afca163): #5 lifted a `bigraph-schema<1.8.4` cap that the
+    # composed environment's core (bigraph-schema 1.8.4) would otherwise violate. Its ports are standard types.
+    source: https://github.com/vivarium-collective/viva-grammar/tree/99cd3f9544c0a25c50c977fcae2515e29afa82a8
+    commit: 99cd3f9544c0a25c50c977fcae2515e29afa82a8
+    install:
+      git: https://github.com/vivarium-collective/viva-grammar
+      commit: 99cd3f9544c0a25c50c977fcae2515e29afa82a8
+    # GrammarRulesProcess and its subclass BlueprintGrammarProcess (the rules slot viva-multicell-blueprint-sim addresses);
+    # viva_grammar.reference (a reference substrate) is not exercised
+    module_roots:
+      - viva_grammar.steps
+    level: tested
+    evidence:
+      - >-
+        Raised to tested on 2026-12-21 on composed-environment evidence. Its case (registry/compliance/viva-grammar/
+        hill-response-by-hand) evaluates one rule, "pressure increases migration speed" (saturated value 1, half-max 2,
+        Hill power 2, base 0.2), for three cells at pressure 4, 2 and 0, with GrammarRulesProcess and with
+        BlueprintGrammarProcess. The expected values are the grammar's own eq. 1 (Johnson et al., Cell 2025) worked by
+        hand, b = b0 + (bM - b0) t/(1+t) with t = (p/h)^n: 0.84, 0.6, 0.2. They were written down before the package was
+        run, and it agreed to float precision. Both classes pass (7 expectations); the check fails when each expected
+        value is raised by 1%. It passed through compose-api's runner.py in the composed environment, twice with
+        byte-identical results.
+      - >-
+        The closure of viva-multicell-blueprint-sim (below) locked through compose-api's own path and `pixi install
+        --frozen` installed it. Provenance: vivarium-collective owns it (public, default branch main), this commit was main's
+        tip on 2026-12-21, its recent authors on main are one account, the build backend is hatchling, and its runtime
+        dependencies are bigraph-schema, process-bigraph, numpy and pyyaml. `git grep` at this commit over
+        viva_grammar/steps for `import_module|__import__|subprocess|os.system|pickle|urlopen|requests|eval(|exec(` finds
+        nothing.
+
+  - id: viva-multicell-blueprint-sim
+    package: viva-multicell-blueprint-sim
+    # tag 0.2.3 (the squash merge of viva-multicell-blueprint-sim#21, 50a995c, on main): its compiled composites address
+    # processes as local:<module>.<Class>, the form the registry admits (0.2.2 emitted short names, which are refused);
+    # it declares bigraph-schema, which bigraph-schema's discovery needs to register the package's classes; and its
+    # [tool.uv.sources] no longer send viva-cpm to a moving branch or leave tyssue unpinned, both of which a composed
+    # lock follows. Its tyssue source (vivatyssue 29671f1) must equal vivarium-tyssue's: two URLs for one package fail a
+    # lock, so the two entries' pins move together. The `particles` (Smoldyn) extra is not installed.
+    source: https://github.com/vivarium-collective/viva-multicell-blueprint-sim/tree/50a995ce90d78b59e6b73dc7c5bca203ab3477f4
+    commit: 50a995ce90d78b59e6b73dc7c5bca203ab3477f4
+    install:
+      git: https://github.com/vivarium-collective/viva-multicell-blueprint-sim
+      commit: 50a995ce90d78b59e6b73dc7c5bca203ab3477f4
+    # The modules that hold classes a compiled composite addresses. Left out: plugin.py (a workbench plugin that needs
+    # fastapi), cli, actors, viz, compile (the abstract MechanicsBackend), backends.fake_backend (a test double), and the
+    # Smoldyn modules (mechanism.bounded_particles, particle_confinement, fateful_tissue), whose bridge needs smoldyn.
+    module_roots:
+      - viva_multicell_blueprint.backends.cpm_backend
+      - viva_multicell_blueprint.backends.vertex_backend
+      - viva_multicell_blueprint.backends.munk_backend
+      - viva_multicell_blueprint.backends.tri_munk
+      - viva_multicell_blueprint.mechanism.actuation
+      - viva_multicell_blueprint.mechanism.counts
+      - viva_multicell_blueprint.mechanism.divergence_render
+      - viva_multicell_blueprint.mechanism.fate_dynamics
+      - viva_multicell_blueprint.mechanism.fields
+      - viva_multicell_blueprint.mechanism.heterotypic_regions
+      - viva_multicell_blueprint.mechanism.immune
+      - viva_multicell_blueprint.mechanism.rules
+      - viva_multicell_blueprint.mechanism.subcellular
+      - viva_multicell_blueprint.mechanism.systemic_ode
+      - viva_multicell_blueprint.mechanism.tri_consensus
+      - viva_multicell_blueprint.mechanism.tri_cpm_follower
+      - viva_multicell_blueprint.mechanism.tri_render
+      - viva_multicell_blueprint.model_format.compile
+      - viva_multicell_blueprint.recording
+    # the engines it imports: the other entries pin them, so a lock takes them at their commits
+    requires:
+      - viva-cpm
+      - viva-munk
+      - viva-grammar
+      - vivarium-tyssue
+      - viva-tellurium
+      - viva-maboss
+    level: tested
+    evidence:
+      - >-
+        Raised to tested on 2026-12-21 on composed-environment evidence. Its entry set (with its `requires`: viva-cpm,
+        viva-munk, viva-grammar, vivarium-tyssue, viva-tellurium, viva-maboss; the tellurium library arrives through
+        viva-tellurium) locked through compose-api's own
+        path (Manifest.with_requirements, ComposedSpec.of, pixi_toml with exclude-newer 2026-12-21T18:34:53Z, then
+        `pixi lock` in the pinned pixi image for linux-64, process-bigraph 1.11.2, bigraph-schema 1.8.4): 131 PyPI packages;
+        seven git sources, each at a commit (this entry, viva-munk, viva-grammar, viva-tellurium, viva-maboss, vivarium-tyssue
+        and the tyssue fork 29671f1; the guide's grep for a git source pinned to no commit finds none); viva-cpm from the
+        0.1.4 wheel; and none of viva-superpowers, pbg-superpowers, vivarium-workbench or viva-discovery-engine. `pixi
+        install --frozen` installed it. Locking the previous commit (0.2.2) failed on `tyssue` (two URLs) and, once that
+        was pinned, took viva-cpm from git `branch=main`; both are fixed in 0.2.3.
+      - >-
+        Three cases ran through compose-api's runner.py in that environment, each twice with byte-identical results, and
+        `evaluate` accepts all. munk-secretion-series (5 expectations; no `types`): a blueprint compiled onto the
+        center-based backend through the qualified addresses, whose field value after step n is the geometric series
+        r(1-(1-k)^(n-1))/k worked by hand (0, 1, 1.9 and 8.784233454 at steps 1, 2, 3, 21; the field reads the positions
+        store before the backend has written it, so step 1 deposits nothing, a prediction first made wrongly as n and
+        corrected against the measured rows 0, 1, 1.9). It fails when each expected value is raised by 1%.
+        cpm-blueprint-compiles-and-steps and vertex-blueprint-compiles-and-steps (3 expectations each): the same blueprint on the other
+        two backends, 20 steps; both cells stay alive and within 6 of the target size 9. These are generous bands, not analytic
+        values: the case says so, and what they prove is that the compiled document loads, resolves every address and
+        steps on that backend (including viva-cpm's Rust engine and tyssue). The grammar rules slot is covered by
+        viva-grammar's case.
+      - >-
+        The read-back of that environment (the pinned describe script over these roots and the other entries') lists 68
+        components, 0 `step-outputs-replace` findings, and two `module-imports` findings, neither under a root of this
+        entry: viva_multicell_blueprint.plugin (needs fastapi) and viva_tellurium.visualizations (needs viva_superpowers,
+        as before). The package's own suite at 50a995c, on process-bigraph 1.11.2 and bigraph-schema 1.8.4 with viva-cpm
+        0.1.4 from PyPI (macOS, Python 3.12): 398 passed, 25 skipped. The test that checks every emitted address is
+        qualified and names a class in its defining module fails on 0.2.2.
+      - >-
+        Provenance: vivarium-collective owns it (public, default branch main), the commit is main's squash merge of #21 and
+        carries tag 0.2.3, its recent authors on main are two accounts, the build backend is hatchling, and none of its
+        `[project.dependencies]` is a git reference. Its `[tool.uv.sources]` name git sources: viva-maboss (tag 0.1.3),
+        viva-tellurium (tag 0.2.4) and tyssue (rev 29671f1) are pinned, and viva-munk, viva-grammar (`branch = "main"`) and
+        vivarium-tyssue (`branch = "master"`) are not, so a resolver that followed them would take a branch tip. The lock does
+        not: its direct requirements are these entries' commit pins, and every one of its git sources carries `?rev=` (viva-munk
+        011b3c1, viva-grammar 99cd3f9, vivarium-tyssue ae2c5b0, tyssue 29671f1), the same commits as those branches' tips on
+        2026-12-21. A change in what the manifest pins, or in how pixi treats a package's own sources, would change that, so a
+        new lock is checked for `?rev=`. Run-time code paths over the roots at
+        this commit (`git grep` for `import_module|__import__|subprocess|os.system|pickle|urlopen|requests|eval(|exec(`):
+        mechanism/rate_expr.py's `_eval`, which walks an `ast.parse` tree whose node types and functions are whitelisted by
+        `_check` and calls no builtin eval; a docstring that says "subprocess bridge"; and nothing else. core.py's
+        `_chain_installed_module_cores` imports the packages a `workspace.yaml` in the working directory names, but only
+        `build_core()` calls it, which no document or runner does. The Smoldyn bridge (particles/runner.py) starts
+        `$SMOLDYN_PYTHON` or one fixed path with fixed arguments and is reachable only from the excluded particle modules and
+        from SceneModelProcess's particle adapter; no document value reaches the command, and a composed environment
+        declares no `run_environment` prefix that could set the variable.
+      - >-
+        Not covered: the privileged build, a run on the service, a mash-up created there, and every class a case does not
+        run (the Tri* composites' steps, FateDynamics, immune recruitment, subcellular and systemic-ODE processes,
+        SceneModelProcess, SpatialVideoStep: they are covered by the package's own suite and the read-back, not by a
+        compliance case). Smoldyn-backed studies (bounded particles) do not run here.
 
   # --- core: classes of the engine every composed environment installs (environments.yaml `composition.core`) -------
   # Provided by every composed version and mash-up without being listed or installed, and by the prebuilt images its

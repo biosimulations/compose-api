@@ -216,6 +216,12 @@ def test_pbsim_commons_cases_are_complete() -> None:
         ("viva-pde-particle", "region-mean-closed-form"),
         ("v2ecoli", "single-cell-growth"),
         ("viva-biogears", "hemorrhage-10s"),
+        ("viva-cpm", "two-cell-volume-relaxation"),
+        ("viva-munk", "field-decay-and-diffusion"),
+        ("viva-grammar", "hill-response-by-hand"),
+        ("viva-multicell-blueprint-sim", "munk-secretion-series"),
+        ("viva-multicell-blueprint-sim", "cpm-blueprint-compiles-and-steps"),
+        ("viva-multicell-blueprint-sim", "vertex-blueprint-compiles-and-steps"),
     ],
 )
 def test_onboarded_cases_load_and_their_files_exist(entry: str, case: str) -> None:
@@ -226,6 +232,35 @@ def test_onboarded_cases_load_and_their_files_exist(entry: str, case: str) -> No
 
 
 BIOGEARS_RUN = Path(__file__).parents[1] / "fixtures" / "resources" / "viva-biogears-hemorrhage-10s.pber"
+
+MULTICELL_RUNS = Path(__file__).parents[1] / "fixtures" / "resources" / "multicell"
+
+
+@pytest.mark.parametrize(
+    ("entry", "case"),
+    [
+        ("viva-grammar", "hill-response-by-hand"),
+        ("viva-multicell-blueprint-sim", "munk-secretion-series"),
+    ],
+)
+def test_analytic_multicell_cases_hold_their_run_and_fail_a_change(entry: str, case: str) -> None:
+    """These two cases' expected values are worked by hand (the grammar's Hill equation; a geometric series of the
+    field engine's scheme), not read from a run. Their results are a run through runner.py in the locked composed
+    environment (process-bigraph 1.11.2, bigraph-schema 1.8.4, 2026-12-21; byte-identical twice): they pass. Each
+    nonzero expected value raised by 1 % fails, and so does a run one row short, so the case discriminates."""
+    (found,) = [c for c in load_cases(entry) if c.name == case]
+    results = compliance.results_of((MULTICELL_RUNS / f"{entry}-{case}.pber").read_text())
+    assert evaluate(found, results).passed
+    checked = 0
+    for index, expectation in enumerate(found.expect):
+        if expectation.kind != "scalar" or not expectation.expected:
+            continue
+        changed = found.model_copy(deep=True)
+        changed.expect[index].expected = expectation.expected * 1.01
+        assert not evaluate(changed, results).passed, f"{expectation.field} row {expectation.row} is not checked"
+        checked += 1
+    assert checked
+    assert not evaluate(found, {"emitter": results["emitter"][:1]}).passed
 
 
 @pytest.mark.parametrize(
