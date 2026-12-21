@@ -1,0 +1,245 @@
+{
+  "state": {
+    "positions": {},
+    "sizes": {},
+    "types": {},
+    "shared_surface_by_type": {},
+    "neighbors": {},
+    "alive": {},
+    "field_grid": {},
+    "fates": {},
+    "scalar": {},
+    "divisions": [],
+    "deaths": [],
+    "activations": {},
+    "field": {
+      "_type": "process",
+      "address": "local:viva_multicell_blueprint.mechanism.fields.FieldProcess",
+      "config": {
+        "grid_shape": [
+          28,
+          16
+        ],
+        "fields": [
+          {
+            "name": "signal",
+            "d": 0.1,
+            "decay": 0.1,
+            "secretion": [
+              {
+                "type": "A",
+                "rate": 1.0
+              }
+            ],
+            "uptake": [],
+            "dynamics": {}
+          }
+        ],
+        "boundary": "noflux"
+      },
+      "inputs": {
+        "positions": [
+          "positions"
+        ],
+        "types": [
+          "types"
+        ]
+      },
+      "outputs": {
+        "field_grid": [
+          "field_grid"
+        ]
+      }
+    },
+    "rules": {
+      "_type": "process",
+      "address": "local:viva_multicell_blueprint.mechanism.rules.RulesProcess",
+      "config": {
+        "rules": [],
+        "const": {},
+        "seed": 0
+      },
+      "inputs": {
+        "positions": [
+          "positions"
+        ],
+        "sizes": [
+          "sizes"
+        ],
+        "types": [
+          "types"
+        ],
+        "shared_surface_by_type": [
+          "shared_surface_by_type"
+        ],
+        "neighbors": [
+          "neighbors"
+        ],
+        "alive": [
+          "alive"
+        ],
+        "field_grid": [
+          "field_grid"
+        ]
+      },
+      "outputs": {
+        "fates": [
+          "fates"
+        ],
+        "scalar": [
+          "scalar"
+        ],
+        "divisions": [
+          "divisions"
+        ],
+        "deaths": [
+          "deaths"
+        ]
+      }
+    },
+    "mechanics": {
+      "_type": "process",
+      "address": "local:viva_multicell_blueprint.backends.cpm_backend.CPMBackend",
+      "config": {
+        "initial_state": [
+          {
+            "id": 1,
+            "type": "A",
+            "centroid": [
+              8.0,
+              8.0
+            ],
+            "size": 9.0
+          },
+          {
+            "id": 2,
+            "type": "B",
+            "centroid": [
+              20.0,
+              8.0
+            ],
+            "size": 9.0
+          }
+        ],
+        "cell_types": [
+          {
+            "name": "A",
+            "target_size": 9.0
+          },
+          {
+            "name": "B",
+            "target_size": 9.0
+          }
+        ],
+        "adhesion": [
+          {
+            "a": "A",
+            "b": "B",
+            "strength": 1.0
+          }
+        ],
+        "domain": {
+          "extent_um": [
+            28,
+            16
+          ],
+          "grid_resolution_um": 1.0
+        },
+        "backend_params": {
+          "mcs_per_update": 2,
+          "type_ids": {
+            "medium": 0,
+            "A": 1,
+            "B": 2
+          },
+          "fields": [
+            {
+              "name": "signal",
+              "chemotaxis": []
+            }
+          ],
+          "potts": {
+            "seed": 0
+          },
+          "contact": [
+            {
+              "a": 1,
+              "b": 2,
+              "j": 1.0
+            }
+          ]
+        }
+      },
+      "inputs": {
+        "fates": [
+          "fates"
+        ],
+        "field_grid": [
+          "field_grid"
+        ],
+        "divisions": [
+          "divisions"
+        ],
+        "deaths": [
+          "deaths"
+        ],
+        "activations": [
+          "activations"
+        ],
+        "target_size": [
+          "target_size"
+        ],
+        "motility": [
+          "motility"
+        ],
+        "adhesion": [
+          "adhesion"
+        ]
+      },
+      "outputs": {
+        "positions": [
+          "positions"
+        ],
+        "sizes": [
+          "sizes"
+        ],
+        "types": [
+          "types"
+        ],
+        "shared_surface_by_type": [
+          "shared_surface_by_type"
+        ],
+        "neighbors": [
+          "neighbors"
+        ],
+        "alive": [
+          "alive"
+        ],
+        "footprints": [
+          "footprints"
+        ],
+        "lineage": [
+          "lineage"
+        ]
+      }
+    },
+    "emitter": {
+      "_type": "step",
+      "address": "local:RAMEmitter",
+      "config": {
+        "emit": {
+          "sizes": "node",
+          "types": "node"
+        }
+      },
+      "inputs": {
+        "sizes": [
+          "sizes"
+        ],
+        "types": [
+          "types"
+        ]
+      }
+    }
+  }
+}

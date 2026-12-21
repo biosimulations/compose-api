@@ -1,0 +1,22 @@
+description: >-
+  viva-grammar's GrammarRulesProcess evaluates one rule of the cell-behavior hypothesis grammar for three type-A
+  cells whose host-provided `pressure` is 4, 2 and 0. The rule is "pressure increases migration speed", saturated
+  value 1.0, half-max 2, Hill power 2, and the cell definition gives the behavior a base value of 0.2. The
+  grammar's single-rule equation (Johnson et al., Cell 2025, eq 1) is b = b0 + (bM - b0) R(s) with R = t/(1+t) and
+  t = (s/h)^n, so by hand: pressure 4 gives t = 4, R = 0.8, b = 0.2 + 0.8 x 0.8 = 0.84; pressure 2 (the half-max) gives
+  t = 1, R = 0.5, b = 0.6; pressure 0 gives R = 0, b = 0.2. The expected values are these, computed from the equation
+  and not read from the package's output (which agreed to float precision when they were first compared). A rule
+  read as the wrong direction, a wrong half-max or exponent, or a base that is dropped, changes at least one of them.
+  The result is deterministic: a continuous behavior draws no random number. The same rule is evaluated by
+  GrammarRulesProcess and by BlueprintGrammarProcess (its subclass, the drop-in rules slot that
+  viva-multicell-blueprint-sim addresses), each on the same three cells, and both must give these values.
+document: document.pbg
+interval: 1
+expect:
+  - {kind: rows, emitter: emitter, min: 2}
+  - {kind: scalar, emitter: emitter, field: "scalar.1.migration speed", expected: 0.84, rel: 1.0e-9}
+  - {kind: scalar, emitter: emitter, field: "scalar.2.migration speed", expected: 0.6, rel: 1.0e-9}
+  - {kind: scalar, emitter: emitter, field: "scalar.3.migration speed", expected: 0.2, rel: 1.0e-9}
+  - {kind: scalar, emitter: emitter, field: "blueprint_scalar.1.migration speed", expected: 0.84, rel: 1.0e-9}
+  - {kind: scalar, emitter: emitter, field: "blueprint_scalar.2.migration speed", expected: 0.6, rel: 1.0e-9}
+  - {kind: scalar, emitter: emitter, field: "blueprint_scalar.3.migration speed", expected: 0.2, rel: 1.0e-9}

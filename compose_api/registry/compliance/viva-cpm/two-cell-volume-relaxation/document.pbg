@@ -1,0 +1,46 @@
+{
+    "state": {
+        "cpm": {
+            "_type": "process",
+            "address": "local:viva_cpm.processes.cpm_process.CPMProcess",
+            "config": {
+                "spec": {
+                    "potts": {
+                        "dims": [40, 40, 1],
+                        "boundary": "noflux",
+                        "neighbor_order": 2,
+                        "temperature": 10.0,
+                        "seed": 42
+                    },
+                    "cells": [
+                        {"type": 1, "target_volume": 150.0, "lambda_volume": 5.0,
+                         "target_surface": 0.0, "lambda_surface": 0.0,
+                         "seed_block": [6, 14, 0, 14, 26, 1]},
+                        {"type": 1, "target_volume": 150.0, "lambda_volume": 5.0,
+                         "target_surface": 0.0, "lambda_surface": 0.0,
+                         "seed_block": [26, 14, 0, 34, 26, 1]}
+                    ],
+                    "contact": [
+                        {"a": 0, "b": 1, "j": 16.0},
+                        {"a": 1, "b": 1, "j": 16.0}
+                    ]
+                },
+                "mcs_per_update": 40
+            },
+            "inputs": {"fates": ["fates"]},
+            "outputs": {
+                "volumes": ["volumes"],
+                "types": ["types"],
+                "positions": ["positions"],
+                "field_at_cell": ["field_at_cell"],
+                "neighbor_secretory": ["neighbor_secretory"]
+            }
+        },
+        "emitter": {
+            "_type": "step",
+            "address": "local:RAMEmitter",
+            "config": {"emit": {"volumes": "list", "types": "list"}},
+            "inputs": {"volumes": ["volumes"], "types": ["types"]}
+        }
+    }
+}
