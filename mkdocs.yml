@@ -13,6 +13,7 @@ copyright: Maintained by <a href="https://biosimulations.com">Florian</a>.
 # runs `gh-deploy`, so without this list the next release would publish all of it.
 # Verify with: uv run mkdocs build -s -d /tmp/site && find /tmp/site -name index.html
 exclude_docs: |
+  sandbox/
   README.md
   goals.md
   strategy.md
