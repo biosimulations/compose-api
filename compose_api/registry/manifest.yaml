@@ -322,11 +322,13 @@ entries:
         results (tellurium 43 and 91, maboss 3, basic-processes 5 and 10, pde-particle 9 and 7). The set of all seven framework
         entries (viva-copasi, this entry, viva-cobra, viva-maboss, viva-nfsim, viva-smoldyn, viva-fenics): eight of its nine
         cases pass, seven with byte-identical results (tellurium 43 and 91, maboss 3, cobra 3 and 3, smoldyn 9, fenics 2) and
-        viva-nfsim's (11) with values identical between its two runs and file bytes that differ. viva-copasi's
-        case does not run: the runner fails building the composite, in bigraph-schema's `append_link_path` ("'str' object
-        does not support item assignment"). That is not this pin: it fails the same way at the previous pins (846f87c,
-        a57c21a) with the same lock date, and with viva-copasi's entry set alone, so a fresh lock of viva-copasi
-        today does not run its case, whatever the pins here.
+        viva-nfsim's (11) with values identical between its two runs and file bytes that differ. viva-copasi's case did
+        not run in that check, and the check was wrong, not the entry: the harness ran runner.py without
+        COMPOSE_RUNNER_TYPES, so the entry's declared `types` (viva_copasi.types:standard_types, which registers
+        `numeric_result`) were not registered and bigraph-schema's `append_link_path` failed on the bare type name ("'str'
+        object does not support item assignment", biosimulations/compose-api#644, retracted). With the variable set, as the
+        service sets it from each entry's `types`, the case's composite builds and runs (a plain environment on
+        process-bigraph 1.11.2, bigraph-schema 1.8.4, viva-copasi 937ff13); that was not repeated in the composed set.
 
   # --- FBA ---
   - id: viva-cobra
