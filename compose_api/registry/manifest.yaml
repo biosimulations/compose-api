@@ -745,17 +745,21 @@ entries:
 
   - id: viva-multicell-blueprint-sim
     package: viva-multicell-blueprint-sim
-    # tag 0.2.3 (the squash merge of viva-multicell-blueprint-sim#21, 50a995c, on main): its compiled composites address
-    # processes as local:<module>.<Class>, the form the registry admits (0.2.2 emitted short names, which are refused);
-    # it declares bigraph-schema, which bigraph-schema's discovery needs to register the package's classes; and its
-    # [tool.uv.sources] no longer send viva-cpm to a moving branch or leave tyssue unpinned, both of which a composed
-    # lock follows. Its tyssue source (vivatyssue 29671f1) must equal vivarium-tyssue's: two URLs for one package fail a
-    # lock, so the two entries' pins move together. The `particles` (Smoldyn) extra is not installed.
-    source: https://github.com/vivarium-collective/viva-multicell-blueprint-sim/tree/50a995ce90d78b59e6b73dc7c5bca203ab3477f4
-    commit: 50a995ce90d78b59e6b73dc7c5bca203ab3477f4
+    # tag 0.2.4 (the squash merge of viva-multicell-blueprint-sim#22, 62a03df, on main). 0.2.3 made its compiled composites
+    # address processes as local:<module>.<Class>, the form the registry admits (0.2.2 emitted short names, which are
+    # refused), declared bigraph-schema (which bigraph-schema's discovery needs to register the package's classes) and
+    # fixed its [tool.uv.sources] (no moving viva-cpm branch, tyssue pinned), which a composed lock follows. 0.2.4 makes a
+    # scene composite an exportable document (Scene, Registry and field are plain data, not live objects) and confines
+    # every renderer's output path to workspace/reports/assets, because a submitted document supplies it. Reads are not
+    # confined (a config may still name a blueprint, cell table or model file): a run's container binds only its own
+    # experiment directory. Its tyssue source (vivatyssue 29671f1) must equal vivarium-tyssue's: two URLs for one package
+    # fail a lock, so the two entries' pins move together. The `particles` (Smoldyn) extra is not installed, so the
+    # modules that need it (mechanism.bounded_particles, particle_confinement, fateful_tissue) are not in the roots.
+    source: https://github.com/vivarium-collective/viva-multicell-blueprint-sim/tree/62a03df45a96212e8c505d45e428319d4456f206
+    commit: 62a03df45a96212e8c505d45e428319d4456f206
     install:
       git: https://github.com/vivarium-collective/viva-multicell-blueprint-sim
-      commit: 50a995ce90d78b59e6b73dc7c5bca203ab3477f4
+      commit: 62a03df45a96212e8c505d45e428319d4456f206
     # The modules that hold classes a compiled composite addresses. Left out: plugin.py (a workbench plugin that needs
     # fastapi), cli, actors, viz, compile (the abstract MechanicsBackend), backends.fake_backend (a test double), and the
     # Smoldyn modules (mechanism.bounded_particles, particle_confinement, fateful_tissue), whose bridge needs smoldyn.
@@ -790,7 +794,10 @@ entries:
     level: tested
     evidence:
       - >-
-        Raised to tested on 2026-12-21 on composed-environment evidence. Its entry set (with its `requires`: viva-cpm,
+        Raised to tested on 2026-12-21 on composed-environment evidence, and re-proved the same day at 0.2.4 (62a03df): the
+        same entry set locked again (131 PyPI packages; seven git sources, each at a commit, the tyssue fork among them; none
+        unpinned; `pixi install --frozen` installed it), and every case below passed again at that pin. The proof first
+        made at 0.2.3 (50a995c) read: its entry set (with its `requires`: viva-cpm,
         viva-munk, viva-grammar, vivarium-tyssue, viva-tellurium, viva-maboss; the tellurium library arrives through
         viva-tellurium) locked through compose-api's own
         path (Manifest.with_requirements, ComposedSpec.of, pixi_toml with exclude-newer 2026-12-21T18:34:53Z, then
@@ -811,17 +818,26 @@ entries:
         two backends, 20 steps; both cells stay alive and within 6 of the target size 9. These are generous bands, not analytic
         values: the case says so, and what they prove is that the compiled document loads, resolves every address and
         steps on that backend (including viva-cpm's Rust engine and tyssue). The grammar rules slot is covered by
-        viva-grammar's case.
+        viva-grammar's case. At 0.2.4, with the entries' own cases (viva-cpm, viva-munk, viva-grammar, viva-tellurium
+        twice, viva-maboss) the nine cases of this set each ran twice through runner.py, results files byte-identical, and
+        `evaluate` accepts all.
       - >-
-        The read-back of that environment (the pinned describe script over these roots and the other entries') lists 68
-        components, 0 `step-outputs-replace` findings, and two `module-imports` findings, neither under a root of this
-        entry: viva_multicell_blueprint.plugin (needs fastapi) and viva_tellurium.visualizations (needs viva_superpowers,
-        as before). The package's own suite at 50a995c, on process-bigraph 1.11.2 and bigraph-schema 1.8.4 with viva-cpm
-        0.1.4 from PyPI (macOS, Python 3.12): 398 passed, 25 skipped. The test that checks every emitted address is
-        qualified and names a class in its defining module fails on 0.2.2.
+        The read-back of the 0.2.4 environment (the pinned describe script over the roots of this entry and the others in
+        the set) lists 44 components and one import error, outside this entry's roots:
+        viva_tellurium.visualizations (needs viva_superpowers, as before). The package's own suite at 62a03df, on
+        process-bigraph 1.11.2 and bigraph-schema 1.8.4 with viva-cpm 0.1.4 from PyPI (macOS, Python 3.12): 453 passed, 25
+        skipped (one physics test, test_munk_contact_between_overlapping_discs, failed once in three full runs and passed
+        alone and on the other two; its test file and backends/munk_backend.py are unchanged between 50a995c and 62a03df). The test that checks every emitted address is qualified and
+        names a class in its defining module fails on 0.2.2. The scene composites (coupled_fate_oscillator,
+        coupled_triple_cell, scene_model) export as JSON at 0.2.4 and their one address, the SceneModelProcess in
+        model_format.compile, resolves to this entry (see the run above); at 0.2.3 they held live Scene objects and could not be exported. The
+        document-controlled writes in already-admitted classes (a renderer's out_path or overlay_out) are confined to
+        workspace/reports/assets by 0.2.4; file reads a config names (a blueprint, cell table, label image, model file)
+        are not, and the run's container binds only its own experiment directory.
       - >-
-        Provenance: vivarium-collective owns it (public, default branch main), the commit is main's squash merge of #21 and
-        carries tag 0.2.3, its recent authors on main are two accounts, the build backend is hatchling, and none of its
+        Provenance: vivarium-collective owns it (public, default branch main), the commit is main's squash merge of #22 and
+        carries tag 0.2.4 (main's tip, 2026-12-21; the tag also holds #19 and #20, the field-actor work, whose new code is
+        in actors/ and compile/, outside the roots), its recent authors on main are two accounts, the build backend is hatchling, and none of its
         `[project.dependencies]` is a git reference. Its `[tool.uv.sources]` name git sources: viva-maboss (tag 0.1.3),
         viva-tellurium (tag 0.2.4) and tyssue (rev 29671f1) are pinned, and viva-munk, viva-grammar (`branch = "main"`) and
         vivarium-tyssue (`branch = "master"`) are not, so a resolver that followed them would take a branch tip. The lock does
@@ -829,19 +845,28 @@ entries:
         011b3c1, viva-grammar 99cd3f9, vivarium-tyssue ae2c5b0, tyssue 29671f1), the same commits as those branches' tips on
         2026-12-21. A change in what the manifest pins, or in how pixi treats a package's own sources, would change that, so a
         new lock is checked for `?rev=`. Run-time code paths over the roots at
-        this commit (`git grep` for `import_module|__import__|subprocess|os.system|pickle|urlopen|requests|eval(|exec(`):
+        this commit, 62a03df (`git grep` for `import_module|__import__|subprocess|os.system|pickle|urlopen|requests|eval(|exec(`):
         mechanism/rate_expr.py's `_eval`, which walks an `ast.parse` tree whose node types and functions are whitelisted by
-        `_check` and calls no builtin eval; a docstring that says "subprocess bridge"; and nothing else. core.py's
+        `_check` and calls no builtin eval; a docstring that says "subprocess bridge"; two comments; and nothing else. Every
+        file the roots write goes to a renderer's `_out`, which 0.2.4 confines to workspace/reports/assets. core.py's
         `_chain_installed_module_cores` imports the packages a `workspace.yaml` in the working directory names, but only
         `build_core()` calls it, which no document or runner does. The Smoldyn bridge (particles/runner.py) starts
         `$SMOLDYN_PYTHON` or one fixed path with fixed arguments and is reachable only from the excluded particle modules and
         from SceneModelProcess's particle adapter; no document value reaches the command, and a composed environment
-        declares no `run_environment` prefix that could set the variable.
+        declares no `run_environment` prefix that could set the variable. A document now also supplies the Scene, registry
+        and field SceneModelProcess builds, among them FieldExtracellular's grid shape and species list, so it sets the
+        size of the arrays allocated (the existing FieldProcess's `grid_shape` has always been document-set in the same
+        way); a run is bounded by its job's memory and time limit, not by the class.
+      - >-
+        SceneModelProcess ran in this environment: coupled_fate_oscillator (4 cells), coupled_triple_cell (2) and
+        scene_model (5) compiled from the package's own composites, exported as JSON documents (plain-data scenes, which
+        0.2.3 could not export), each with an emitter added, ran 5 steps through runner.py, twice, with identical results
+        files. That is a run and a determinism check, not a compliance case: there is no oracle for the molecule counts.
       - >-
         Not covered: the privileged build, a run on the service, a mash-up created there, and every class a case does not
         run (the Tri* composites' steps, FateDynamics, immune recruitment, subcellular and systemic-ODE processes,
-        SceneModelProcess, SpatialVideoStep: they are covered by the package's own suite and the read-back, not by a
-        compliance case). Smoldyn-backed studies (bounded particles) do not run here.
+        SpatialVideoStep, and SceneModelProcess beyond the run above: they are covered by the package's own suite and the
+        read-back, not by a compliance case). Smoldyn-backed studies (bounded particles) do not run here.
 
   # --- core: classes of the engine every composed environment installs (environments.yaml `composition.core`) -------
   # Provided by every composed version and mash-up without being listed or installed, and by the prebuilt images its
