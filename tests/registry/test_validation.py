@@ -468,3 +468,13 @@ def test_json_in_a_string_that_names_no_code_is_accepted(tmp_path: Path, state: 
     path = tmp_path / "doc.pbg"
     path.write_text(json.dumps({"state": state}))
     assert find_violations(path, SimulationFileType.PBG, load_manifest()) == []
+
+
+def test_an_archive_zipfile_cannot_extract_is_refused_not_raised(tmp_path: Path) -> None:
+    path = tmp_path / "experiment.omex"
+    member = zipfile.ZipInfo("a.pbg")
+    member.extract_version = 77  # a version zipfile lacks: reading the member raises NotImplementedError
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(member, document(COPASI))
+    with pytest.raises(SubmissionRejectedError):
+        validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)

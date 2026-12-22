@@ -41,6 +41,9 @@ _IMPORT_BY_PATH = re.compile(r"local:![A-Za-z_]")
 _OBJECT_TYPE = re.compile(r"\bobject\s*\[")
 # The deepest a document may nest, and the most times a string may hold JSON that holds a string that holds JSON.
 _MAX_DEPTH = 100
+# What reading an upload can raise besides SubmissionRejectedError: ValueError covers bad JSON, a repeated key, a huge
+# number and a bad member name (UnicodeDecodeError); NotImplementedError a zip version zipfile lacks.
+_READ_FAILURES = (ValueError, OverflowError, NotImplementedError, EOFError, OSError, RuntimeError, RecursionError)
 _MAX_DECODE_LEVELS = 8
 # Keys from which the engine's `function` and `object` types import a module and call into it, with no `address`.
 _CODE_KEYS = (("_class",), ("module", "attribute"), ("builder", "source_field"))
@@ -199,7 +202,8 @@ def _decoded_roots(node: JsonValue, level: int = 0) -> Iterator[JsonValue]:
             yield decoded
             yield from _decoded_roots(decoded, level + 1)
     elif isinstance(node, dict):
-        for value in node.values():
+        for key, value in node.items():  # the engine realizes a map's keys too, a tuple-typed one from JSON text
+            yield from _decoded_roots(key, level)
             yield from _decoded_roots(value, level)
     elif isinstance(node, list):
         for item in node:
@@ -231,6 +235,7 @@ def _code_reasons(node: JsonValue) -> Iterator[tuple[str, str]]:
                 named = ", ".join(f"`{key}`" for key in keys)
                 yield str({key: node[key] for key in keys}), f"{named} imports arbitrary code and is never accepted"
         for key, value in node.items():
+            yield from _text_reasons(key)
             if not (key == "address" and isinstance(value, str)):  # an address string is check_address's to report
                 yield from _code_reasons(value)
     elif isinstance(node, list):
@@ -375,7 +380,7 @@ def _documents(path: Path, file_type: SimulationFileType) -> list[tuple[str, Any
         ]
     except SubmissionRejectedError:
         raise
-    except (ValueError, OverflowError, NotImplementedError, EOFError, OSError, RuntimeError, RecursionError) as e:
+    except _READ_FAILURES as e:
         raise SubmissionRejectedError(f"{path.name} could not be checked ({type(e).__name__}) and is refused") from e
 
 
@@ -471,11 +476,14 @@ def find_unsafe_files(path: Path, file_type: SimulationFileType) -> list[str]:
     cannot be read."""
     if file_type != SimulationFileType.OMEX:
         return []
-    return [
-        f"{member}: {hazard}"
-        for member, content in _archive_members(path.read_bytes(), path.name)
-        for hazard in uploads.hdf5_hazards(content)
-    ]
+    try:
+        return [
+            f"{member}: {hazard}"
+            for member, content in _archive_members(path.read_bytes(), path.name)
+            for hazard in uploads.hdf5_hazards(content)
+        ]
+    except _READ_FAILURES as e:
+        raise SubmissionRejectedError(f"{path.name} could not be checked ({type(e).__name__}) and is refused") from e
 
 
 def validate_submission(

@@ -94,6 +94,27 @@ TYPE_AND_STRING_FORMS: list[Any] = [
         id="function-in-json-list-string",
     ),
     pytest.param(_wrapped(_EDGE), id="escaped-address-in-json-string"),
+    pytest.param(
+        {
+            "schema": {"a": "map[tuple[function],string]"},
+            "state": {"a": {json.dumps([_FUNCTION]): "x"}},
+        },
+        id="function-in-a-map-key",
+    ),
+    pytest.param(
+        {
+            "schema": {"a": "map[tuple[object],string]"},
+            "state": {"a": {json.dumps([_OBJECT]): "x"}},
+        },
+        id="object-in-a-map-key",
+    ),
+    pytest.param(
+        {
+            "schema": {"a": "map[tuple[function],string]"},
+            "state": {"a": json.dumps({json.dumps([_FUNCTION]): "y"})},
+        },
+        id="function-in-a-map-key-inside-a-json-string",
+    ),
 ]
 
 
