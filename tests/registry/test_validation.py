@@ -2,7 +2,9 @@
 
 import io
 import json
+import struct
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -297,3 +299,126 @@ def test_a_composed_version_runs_only_its_own_entries(tmp_path: Path) -> None:
     composed = Standing(label="mash-1@1", members=frozenset({"biosim-toolkit"}))
     (reason,) = _violations(tmp_path, composed, COPASI)
     assert reason == "registry entry `pbsim-common` is not part of mash-1@1"
+
+
+@pytest.mark.parametrize(
+    "member",
+    ["a.pbg/.", "a.pbg/..", "a.pbg/./.", "sub//a.pbg", "../a.pbg", "/a.pbg", '",', 'a".xml', "a\\b.xml", "a\nb.xml"],
+)
+def test_a_member_name_that_is_not_a_plain_path_is_refused(tmp_path: Path, member: str) -> None:
+    path = omex(tmp_path, {"model.pbg": document(COPASI), member: document("local:!os.system")})
+    with pytest.raises(SubmissionRejectedError, match="not a plain path"):
+        validate_submission(path, SimulationFileType.OMEX, AddressPolicy.ENFORCE, registry=False)
+
+
+def test_a_member_name_that_is_not_a_plain_path_is_refused_in_a_nested_archive(tmp_path: Path) -> None:
+    path = omex(tmp_path, {"inner.omex": omex_bytes({"a.pbg/.": document(COPASI)})})
+    with pytest.raises(SubmissionRejectedError, match="not a plain path"):
+        find_violations(path, SimulationFileType.OMEX, load_manifest())
+
+
+def test_a_leading_dot_slash_and_directory_entries_are_accepted(tmp_path: Path) -> None:
+    path = omex(tmp_path, {"./": b"", "./data/": b"", "./model.pbg": document(COPASI), "./data/m.xml": b"<sbml/>"})
+    assert find_violations(path, SimulationFileType.OMEX, load_manifest()) == []
+
+
+@pytest.mark.parametrize("text", ["local:!os.system", "step{address:string{local:!os.system}}"])
+def test_import_by_path_text_is_refused_outside_addresses(tmp_path: Path, text: str) -> None:
+    doc = composite(COPASI)
+    doc["composition"] = {"step_0": {"address": {"_type": "string", "_default": text}}}
+    path = tmp_path / "doc.pbg"
+    path.write_text(json.dumps(doc))
+    violations = find_violations(path, SimulationFileType.PBG, load_manifest())
+    assert [(v.address, v.always_rejected) for v in violations] == [(text, True)]
+
+
+def test_an_address_without_a_protocol_is_checked_against_the_registry(tmp_path: Path) -> None:
+    path = tmp_path / "doc.pbg"
+    path.write_bytes(document({"data": "numpy.linalg.Solver"}))
+    (violation,) = find_violations(path, SimulationFileType.PBG, load_manifest())
+    assert "not provided by any registered simulator" in violation.reason
+
+
+@pytest.mark.parametrize(
+    "content",
+    [omex_bytes({"a.pbg": document(COPASI)}), b"<sbml/>" + omex_bytes({"a.pbg": b"{}"}), b'{"state": {}}'],
+)
+def test_an_sbml_upload_that_is_not_an_xml_model_is_refused(tmp_path: Path, content: bytes) -> None:
+    path = tmp_path / "model.sbml"
+    path.write_bytes(content)
+    with pytest.raises(SubmissionRejectedError, match="not an SBML"):
+        validate_submission(path, SimulationFileType.SBML, AddressPolicy.ENFORCE)
+
+
+def test_every_repository_document_passes_the_checks_that_no_policy_relaxes() -> None:
+    root = Path(__file__).parent.parent.parent
+    paths = [*COMPLIANCE_DIR.rglob("*.pbg"), *root.glob("examples/**/*.pbg"), *root.glob("examples/**/*.omex")]
+    assert paths, "no documents found"
+    for path in paths:
+        file_type = SimulationFileType.get_file_type(path.suffix)
+        unsafe = [v for v in find_violations(path, file_type, load_manifest()) if v.always_rejected]
+        assert unsafe == [], path
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"o": {"_type": "object", "_class": "os.PathLike"}},
+        {"o": {"_class": "os.PathLike", "fields": {}}},
+        {"f": {"_type": "function", "module": "os", "attribute": "system"}},
+        {"f": {"module": "os", "attribute": "system"}},
+        {"m": {"_type": "map[function]", "k": {"module": "os", "attribute": "system"}}},
+        {"d": {"source_field": "s", "builder": "os.system"}},
+        {"address": {"_class": "os.PathLike"}},
+    ],
+)
+def test_a_value_the_engine_would_import_code_for_is_refused(tmp_path: Path, state: dict[str, Any]) -> None:
+    path = tmp_path / "doc.pbg"
+    path.write_text(json.dumps({"state": state}))
+    with pytest.raises(SubmissionRejectedError) as rejected:
+        validate_submission(path, SimulationFileType.PBG, AddressPolicy.WARN, registry=False)
+    assert "imports arbitrary code" in rejected.value.violations[0].reason
+
+
+@pytest.mark.parametrize("extra", [{}, {"protocol": "local"}])
+def test_edges_under_a_store_named_address_are_checked(tmp_path: Path, extra: dict[str, str]) -> None:
+    edge = {"_type": "step", "address": "local:!os.system"}
+    path = tmp_path / "doc.pbg"
+    path.write_text(json.dumps({"state": {"address": {"data": COPASI.removeprefix("local:"), "e": edge, **extra}}}))
+    violations = find_violations(path, SimulationFileType.PBG, load_manifest())
+    assert [(v.address, v.always_rejected) for v in violations] == [("local:!os.system", True)]
+
+
+def test_a_repeated_key_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "doc.pbg"
+    edge = f'"addres\\u0073": "local:!os.system", "address": "{COPASI}"'
+    path.write_text('{"state": {"e": {' + edge + "}}}")
+    with pytest.raises(SubmissionRejectedError, match="not a valid JSON composite document"):
+        find_violations(path, SimulationFileType.PBG, load_manifest())
+
+
+def test_a_member_renamed_by_an_extra_field_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "experiment.omex"
+    member = zipfile.ZipInfo("a.pbg")
+    other = b"notes.txt"
+    member.extra = struct.pack("<HHBL", 0x7075, 5 + len(other), 1, zlib.crc32(b"a.pbg")) + other
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(member, document(COPASI))
+        archive.writestr("z.pbg", document(COPASI))
+    with pytest.raises(SubmissionRejectedError, match="not a plain path"):
+        find_violations(path, SimulationFileType.OMEX, load_manifest())
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"cell": {"address": {"data": [1.0, 2.0]}}},
+        {"note": "the local:! form is not accepted here"},
+        {"filter": "!obs.excluded"},
+        {"m": {"module": "a name alone"}},
+    ],
+)
+def test_data_that_only_resembles_code_is_accepted(tmp_path: Path, state: dict[str, Any]) -> None:
+    path = tmp_path / "doc.pbg"
+    path.write_text(json.dumps({"state": state}))
+    assert find_violations(path, SimulationFileType.PBG, load_manifest()) == []

@@ -4,12 +4,16 @@ The container resolves process addresses itself, and will import any module it i
 place a submission is checked. It reads every composite document in the upload -- in an OMEX archive, including
 archives nested in a batch bundle -- and checks every process address against the manifest. It also refuses a file in
 the upload that a simulator would unpickle (``uploads.py``), whatever the addresses.
+
+The check holds only if the runner reads the upload the same way, so anything it could read differently is refused:
+an archive member whose name is not the plain path it unpacks to, and an SBML upload that is not an XML model.
 """
 
 import enum
 import io
 import json
 import logging
+import re
 import zipfile
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
@@ -28,6 +32,13 @@ _DOCUMENT_SUFFIXES = (".pbg", ".json")
 _NESTED_ARCHIVE_SUFFIX = ".omex"
 # A bundle nests archives one level deep; anything deeper is not something a client produces.
 _MAX_NESTING = 3
+# Quotes, backslashes and control characters. The runner writes member paths into the document's JSON text before
+# parsing it (environments/runner.py), so a name holding one could change what the document says.
+_UNSAFE_NAME_CHARS = re.compile(r'["\\\x00-\x1f\x7f]')
+# A `local:!module.Name` import target written inside a string, such as a type expression or a schema default.
+_IMPORT_BY_PATH = re.compile(r"local:![A-Za-z_]")
+# Keys from which the engine's `function` and `object` types import a module and call into it, with no `address`.
+_CODE_KEYS = (("_class",), ("module", "attribute"), ("builder", "source_field"))
 
 
 #: A process address as a document writes it: `local:<module>.<Class>`, or `{"protocol": ..., "data": ...}`.
@@ -68,6 +79,20 @@ class SubmissionRejectedError(Exception):
         self.violations = violations or []
 
 
+def _is_plain_member_name(member: zipfile.ZipInfo) -> bool:
+    """Whether a member unpacks to the path its name says. ``extractall`` drops empty, ``.`` and ``..`` parts, so
+    ``a.pbg/.`` is checked as no document and unpacked as ``a.pbg``. A leading ``./``, which some tools write, is
+    harmless."""
+    name = member.filename.removeprefix("./")
+    if member.is_dir():
+        name = name.removesuffix("/")
+        if not name:
+            return True
+    if member.filename != member.orig_filename:  # an extra field renames it, which not every Python applies
+        return False
+    return not _UNSAFE_NAME_CHARS.search(name) and all(part not in ("", ".", "..") for part in name.split("/"))
+
+
 def _archive_members(data: bytes, name: str, depth: int = 0) -> Iterator[tuple[str, bytes]]:
     """Every file in an archive, by name, with the files of nested archives in place of the archives. A member that
     cannot be read (a bad checksum, encryption, a compression method zipfile lacks) is refused: the run could not read
@@ -80,6 +105,9 @@ def _archive_members(data: bytes, name: str, depth: int = 0) -> Iterator[tuple[s
         raise SubmissionRejectedError(f"{name} is not a valid OMEX (zip) archive") from e
     with archive:
         for member in archive.infolist():
+            if not _is_plain_member_name(member):
+                why = f"a member name that is not a plain path: {member.filename!r}"
+                raise SubmissionRejectedError(f"{name} holds {why}")
             if member.is_dir():
                 continue
             member_name = f"{name}/{member.filename}"
@@ -99,36 +127,74 @@ def _documents_in_archive(data: bytes, name: str) -> Iterator[tuple[str, Any]]:
             yield member_name, _parse_document(content, member_name)
 
 
+class _DuplicateKeyError(ValueError):
+    pass
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Refuse a repeated key: only the last one is checked, and the runner's file-name substitution can rename it."""
+    mapping = dict(pairs)
+    if len(mapping) != len(pairs):
+        raise _DuplicateKeyError("a key is repeated")
+    return mapping
+
+
 def _parse_document(data: bytes, name: str) -> JsonValue:
     try:
-        document: JsonValue = json.loads(data)
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        document: JsonValue = json.loads(data, object_pairs_hook=_unique_keys)
+    except (UnicodeDecodeError, json.JSONDecodeError, _DuplicateKeyError) as e:
         raise SubmissionRejectedError(f"{name} is not a valid JSON composite document") from e
     return document
+
+
+def _is_address(value: JsonValue) -> bool:
+    """Whether the engine would resolve this value of an `address` key. A mapping needs only `data`: the engine takes
+    a missing `protocol` to be `local`."""
+    if isinstance(value, dict):
+        return "protocol" in value or isinstance(value.get("data"), str)
+    return isinstance(value, str)
+
+
+def _code_reasons(node: JsonValue) -> Iterator[tuple[str, str]]:
+    """(text, why) for everything besides an edge's address that would make the engine import code."""
+    if isinstance(node, str):
+        if _IMPORT_BY_PATH.search(node):
+            yield node, "the `local:!` form imports arbitrary modules and is never accepted"
+    elif isinstance(node, dict):
+        for keys in _CODE_KEYS:
+            if all(key in node for key in keys):
+                named = ", ".join(f"`{key}`" for key in keys)
+                yield str({key: node[key] for key in keys}), f"{named} imports arbitrary code and is never accepted"
+        for key, value in node.items():
+            if not (key == "address" and isinstance(value, str)):  # an address string is check_address's to report
+                yield from _code_reasons(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _code_reasons(item)
 
 
 def _addresses(node: JsonValue) -> Iterator[Address]:
     """Every process address in a document, in string or {protocol, data} form.
 
-    A dict under an `address` key without a `protocol` is a type declaration, such as a quoted default, not an
-    address the container will resolve, so it is not collected.
+    A dict under an `address` key is searched further, address or not: the key may also just name a store that holds
+    edges of its own.
     """
     if isinstance(node, dict):
         for key, value in node.items():
-            if key == "address" and (isinstance(value, str) or (isinstance(value, dict) and "protocol" in value)):
+            if key == "address" and isinstance(value, str | dict) and _is_address(value):
                 yield value
-            else:
-                yield from _addresses(value)
+            yield from _addresses(value)
     elif isinstance(node, list):
         for item in node:
             yield from _addresses(item)
 
 
 def _split_address(address: Address) -> tuple[str, str | None]:
-    """(protocol, target) for an address in string or {protocol, data} form; a bare string defaults to `local`."""
+    """(protocol, target) for an address in string or {protocol, data} form; the protocol defaults to `local`, as in
+    the engine."""
     if isinstance(address, dict):
         target = address.get("data")
-        return str(address.get("protocol")), target if isinstance(target, str) else None
+        return str(address.get("protocol", "local")), target if isinstance(target, str) else None
     if ":" in address:
         protocol, target = address.split(":", 1)
         return protocol, target
@@ -244,7 +310,10 @@ def _documents(path: Path, file_type: SimulationFileType) -> list[tuple[str, Any
         case SimulationFileType.PBG:
             return [(path.name, _parse_document(data, path.name))]
         case SimulationFileType.SBML:
-            # A bare model carries no process addresses; the service chooses the simulator.
+            # A bare model carries no process addresses; the service chooses the simulator. It must be one: a runner
+            # that tried it as an archive would run documents this check never read.
+            if not data.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<") or zipfile.is_zipfile(path):
+                raise SubmissionRejectedError(f"{path.name} is not an SBML (XML) model")
             return []
 
 
@@ -303,12 +372,17 @@ def find_violations(
 ) -> list[AddressViolation]:
     """Check every address in a submitted file against what ``environment`` provides. Raises SubmissionRejectedError
     if the file cannot be read."""
-    return [
-        violation
-        for name, document in _documents(path, file_type)
-        for address in _addresses(document)
-        if (violation := check_address(address, name, manifest, standing, environment)) is not None
-    ]
+    violations = []
+    for name, document in _documents(path, file_type):
+        for address in _addresses(document):
+            violation = check_address(address, name, manifest, standing, environment)
+            if violation is not None:
+                violations.append(violation)
+        violations.extend(
+            AddressViolation(document=name, address=text, reason=why, always_rejected=True)
+            for text, why in _code_reasons(document)
+        )
+    return violations
 
 
 def find_unsafe_files(path: Path, file_type: SimulationFileType) -> list[str]:
