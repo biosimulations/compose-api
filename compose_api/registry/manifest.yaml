@@ -758,8 +758,9 @@ entries:
 
   - id: viva-multicell-blueprint-sim
     package: viva-multicell-blueprint-sim
-    # tag 0.2.6 (the squash merge of viva-multicell-blueprint-sim#24, e4778fa, on main). 0.2.5 and 0.2.6 make Smoldyn and
-    # munk runs reproducible: the particle seed no longer uses Python's per-process hash(cell_id), and MunkBackend passes
+    # tag 0.2.7 (the squash merge of viva-multicell-blueprint-sim#25, 6cc3267, on main). 0.2.7 sums the consensus and drift
+    # metrics over cells in sorted id order (their last digit followed per-process set order). 0.2.6 was #24 (e4778fa).
+    # 0.2.5 and 0.2.6 make Smoldyn and munk runs reproducible: the particle seed no longer uses Python's per-process hash(cell_id), and MunkBackend passes
     # its mechanics_seed to viva-munk (>= 0.1.2). 0.2.4 was the squash merge of #22 (62a03df). 0.2.3 made its compiled composites
     # address processes as local:<module>.<Class>, the form the registry admits (0.2.2 emitted short names, which are
     # refused), declared bigraph-schema (which bigraph-schema's discovery needs to register the package's classes) and
@@ -770,11 +771,11 @@ entries:
     # experiment directory. Its tyssue source (vivatyssue 29671f1) must equal vivarium-tyssue's: two URLs for one package
     # fail a lock, so the two entries' pins move together. The `particles` (Smoldyn) extra is not installed, so the
     # modules that need it (mechanism.bounded_particles, particle_confinement, fateful_tissue) are not in the roots.
-    source: https://github.com/vivarium-collective/viva-multicell-blueprint-sim/tree/e4778fa27dac41a6158250d3908bef6b1f6e81a0
-    commit: e4778fa27dac41a6158250d3908bef6b1f6e81a0
+    source: https://github.com/vivarium-collective/viva-multicell-blueprint-sim/tree/6cc3267627bc5eff82f246bbbf1b6d4781638ddf
+    commit: 6cc3267627bc5eff82f246bbbf1b6d4781638ddf
     install:
       git: https://github.com/vivarium-collective/viva-multicell-blueprint-sim
-      commit: e4778fa27dac41a6158250d3908bef6b1f6e81a0
+      commit: 6cc3267627bc5eff82f246bbbf1b6d4781638ddf
     # The modules that hold classes a compiled composite addresses. Left out: plugin.py (a workbench plugin that needs
     # fastapi), cli, actors, viz, compile (the abstract MechanicsBackend), backends.fake_backend (a test double), and the
     # Smoldyn modules (mechanism.bounded_particles, particle_confinement, fateful_tissue), whose bridge needs smoldyn.
@@ -868,8 +869,23 @@ entries:
         its expectations nor its byte-identical runs can show the noise, so nothing in compose-api's own path (runner.py,
         the locked environment) proves reproducibility; it rests on the packages' own tests above.
       - >-
-        Provenance: vivarium-collective owns it (public, default branch main), the commit is main's squash merge of #24 and
-        carries tag 0.2.6 (main's tip, 2026-12-21; since 62a03df main also holds #23, the Smoldyn seed, outside the roots;
+        Moved to 0.2.7 (6cc3267) on 2026-12-22, after two identical runs of tri-coupled-consensus, fateful-consensus and
+        mibitof-tricoupled-consensus on the service differed in consensus_spread alone, by at most 4.4e-16, every position
+        identical: TriMetricsStep and DivergenceMetricsStep took a mean over a `set` of string cell ids, and
+        TriConsensusStep built its map in set order, so the sum's last digit followed the per-process hash order. The three
+        loops now use the package's own sorted_cell_ids. The diff in the roots (mechanism/tri_consensus.py,
+        mechanism/divergence_render.py) is the sort and one import of compile.base.sorted_cell_ids; nothing else. The same
+        entry set locked again (131 PyPI packages; seven git sources, each at a commit, this entry 6cc3267 and viva-munk
+        d222670 among them; none unpinned; none of the viva-superpowers, pbg-superpowers, vivarium-workbench or
+        viva-discovery-engine packages installed; `pixi install --frozen` installed it), and all ten cases of the set ran twice
+        through runner.py with byte-identical results files (the tellurium cases' saved state differs only in a temp-directory
+        path), `evaluate` accepting all; this entry's three produce the same result files as at 0.2.6 (they do not exercise these metrics). The run-time code-path grep over the package finds the same
+        28 hits at 6cc3267 as at e4778fa. The package's own suite at 6cc3267 against viva-munk d222670 (macOS, Python 3.12,
+        Smoldyn installed): 472 passed, 14 skipped. tests/test_consensus_determinism.py (30 position sets of 40 cells, five
+        processes with different hash seeds) is red on e4778fa and fails when any one of the three loops is reverted.
+      - >-
+        Provenance: vivarium-collective owns it (public, default branch main), the commit is main's squash merge of #25 and
+        carries tag 0.2.7 (main's tip, 2026-12-22; since 62a03df main also holds #23, the Smoldyn seed, outside the roots, and #24;
         the 0.2.4 tag held #19 and #20, the field-actor work, whose new code is
         in actors/ and compile/, outside the roots), its recent authors on main are two accounts, the build backend is hatchling, and none of its
         `[project.dependencies]` is a git reference. Its `[tool.uv.sources]` name git sources: viva-maboss (tag 0.1.3),
@@ -879,7 +895,7 @@ entries:
         d222670, viva-grammar 99cd3f9, vivarium-tyssue ae2c5b0, tyssue 29671f1), the same commits as those branches' tips on
         2026-12-21. A change in what the manifest pins, or in how pixi treats a package's own sources, would change that, so a
         new lock is checked for `?rev=`. Run-time code paths over the roots at
-        this commit, e4778fa (the same 28 hits as at 62a03df; `git grep` for `import_module|__import__|subprocess|os.system|pickle|urlopen|requests|eval(|exec(`):
+        this commit, 6cc3267 (the same 28 hits as at 62a03df and e4778fa; `git grep` for `import_module|__import__|subprocess|os.system|pickle|urlopen|requests|eval(|exec(`):
         mechanism/rate_expr.py's `_eval`, which walks an `ast.parse` tree whose node types and functions are whitelisted by
         `_check` and calls no builtin eval; a docstring that says "subprocess bridge"; two comments; and nothing else. Every
         file the roots write goes to a renderer's `_out`, which 0.2.4 confines to workspace/reports/assets. core.py's
