@@ -37,6 +37,11 @@ _MAX_NESTING = 3
 _UNSAFE_NAME_CHARS = re.compile(r'["\\\x00-\x1f\x7f]')
 # A `local:!module.Name` import target written inside a string, such as a type expression or a schema default.
 _IMPORT_BY_PATH = re.compile(r"local:![A-Za-z_]")
+# An `object[module.Class]` type, which makes the engine import the class it names (bigraph-schema's realize).
+_OBJECT_TYPE = re.compile(r"\bobject\s*\[")
+# The deepest a document may nest, and the most times a string may hold JSON that holds a string that holds JSON.
+_MAX_DEPTH = 100
+_MAX_DECODE_LEVELS = 8
 # Keys from which the engine's `function` and `object` types import a module and call into it, with no `address`.
 _CODE_KEYS = (("_class",), ("module", "attribute"), ("builder", "source_field"))
 
@@ -139,12 +144,66 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return mapping
 
 
+def _too_deep(node: JsonValue, limit: int = _MAX_DEPTH) -> bool:
+    """Whether a document nests deeper than `limit` (iterative, so a deep one cannot exhaust the stack here)."""
+    stack = [(node, 1)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > limit:
+            return True
+        if isinstance(current, dict):
+            stack.extend((value, depth + 1) for value in current.values())
+        elif isinstance(current, list):
+            stack.extend((value, depth + 1) for value in current)
+    return False
+
+
 def _parse_document(data: bytes, name: str) -> JsonValue:
     try:
         document: JsonValue = json.loads(data, object_pairs_hook=_unique_keys)
-    except (UnicodeDecodeError, json.JSONDecodeError, _DuplicateKeyError) as e:
+    except (UnicodeDecodeError, ValueError, RecursionError) as e:  # ValueError: bad JSON, a repeat key, a huge number
         raise SubmissionRejectedError(f"{name} is not a valid JSON composite document") from e
+    if _too_deep(document):
+        raise SubmissionRejectedError(f"{name} nests more than {_MAX_DEPTH} levels deep")
     return document
+
+
+def _decode_like_engine(text: str) -> JsonValue | None:
+    """What the engine makes of a string value: bigraph-schema's realize decodes one that starts with `{` or `[` as
+    JSON, and one that starts with `(` as a JSON list of what is inside the parentheses (Map, List, Tuple, Node and
+    plain mappings all do). None if it is not JSON, when the engine keeps the string."""
+    text = text.lstrip()  # the engine does not strip; reading a little more than it does only refuses more
+    decoded: JsonValue
+    try:
+        if text.startswith(("{", "[")):
+            decoded = json.loads(text, object_pairs_hook=_unique_keys)
+            return decoded
+        if text.startswith("("):
+            decoded = json.loads("[" + text[1:-1] + "]", object_pairs_hook=_unique_keys)
+            return decoded
+    except json.JSONDecodeError:
+        return None
+    except (ValueError, RecursionError) as e:  # a repeat key, a huge number, too deep: the engine would read it
+        raise SubmissionRejectedError("a string value holds JSON this check cannot read safely") from e
+    return None
+
+
+def _decoded_roots(node: JsonValue, level: int = 0) -> Iterator[JsonValue]:
+    """Every structure the engine builds by decoding a string value of the document, and those inside them in turn.
+    The engine decodes them as it realizes a value, so a form the check refuses must be refused there too."""
+    if isinstance(node, str):
+        decoded = _decode_like_engine(node)
+        if decoded is not None:
+            if level >= _MAX_DECODE_LEVELS or _too_deep(decoded):
+                raise SubmissionRejectedError("a string value holds JSON nested too deeply to check")
+            yield decoded
+            yield from _decoded_roots(decoded, level + 1)
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from _decoded_roots(value, level)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _decoded_roots(item, level)
 
 
 def _is_address(value: JsonValue) -> bool:
@@ -155,11 +214,17 @@ def _is_address(value: JsonValue) -> bool:
     return isinstance(value, str)
 
 
+def _text_reasons(text: str) -> Iterator[tuple[str, str]]:
+    if _IMPORT_BY_PATH.search(text):
+        yield text, "the `local:!` form imports arbitrary modules and is never accepted"
+    if _OBJECT_TYPE.search(text):
+        yield text, "an `object[...]` type imports the class it names and is never accepted"
+
+
 def _code_reasons(node: JsonValue) -> Iterator[tuple[str, str]]:
     """(text, why) for everything besides an edge's address that would make the engine import code."""
     if isinstance(node, str):
-        if _IMPORT_BY_PATH.search(node):
-            yield node, "the `local:!` form imports arbitrary modules and is never accepted"
+        yield from _text_reasons(node)
     elif isinstance(node, dict):
         for keys in _CODE_KEYS:
             if all(key in node for key in keys):
@@ -299,7 +364,22 @@ def check_address(
 
 
 def _documents(path: Path, file_type: SimulationFileType) -> list[tuple[str, Any]]:
-    """Every composite document in a submitted file, by name. Raises SubmissionRejectedError if it cannot be read."""
+    """Every composite document in a submitted file, by name, and after each the structures the engine decodes out of
+    its string values, under the same name. Raises SubmissionRejectedError if it cannot be read: a check that cannot
+    read an upload refuses it, whatever way reading fails."""
+    try:
+        return [
+            (name, root)
+            for name, document in _read_documents(path, file_type)
+            for root in (document, *_decoded_roots(document))
+        ]
+    except SubmissionRejectedError:
+        raise
+    except (ValueError, OverflowError, NotImplementedError, EOFError, OSError, RuntimeError, RecursionError) as e:
+        raise SubmissionRejectedError(f"{path.name} could not be checked ({type(e).__name__}) and is refused") from e
+
+
+def _read_documents(path: Path, file_type: SimulationFileType) -> list[tuple[str, Any]]:
     data = path.read_bytes()
     match file_type:
         case SimulationFileType.OMEX:

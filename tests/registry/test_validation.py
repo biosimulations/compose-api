@@ -422,3 +422,49 @@ def test_data_that_only_resembles_code_is_accepted(tmp_path: Path, state: dict[s
     path = tmp_path / "doc.pbg"
     path.write_text(json.dumps({"state": state}))
     assert find_violations(path, SimulationFileType.PBG, load_manifest()) == []
+
+
+def _nested(depth: int) -> str:
+    return "[" * depth + "]" * depth
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        _nested(5000),
+        '{"state": {"n": ' + "1" * 5000 + "}}",
+        '{"state": {"m": {"_type": "map[map[function]]", "k": ' + json.dumps(_nested(5000)) + "}}}",
+    ],
+    ids=["deep-document", "huge-number", "deep-json-in-string"],
+)
+def test_a_document_the_check_cannot_read_is_refused_not_raised(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "doc.pbg"
+    path.write_text(text)
+    with pytest.raises(SubmissionRejectedError):
+        validate_submission(path, SimulationFileType.PBG, AddressPolicy.WARN, registry=False)
+
+
+def test_json_the_engine_decodes_from_a_string_is_read_to_any_depth_it_allows(tmp_path: Path) -> None:
+    inner = json.dumps({"x": {"module": "os", "attribute": "system"}})
+    value: Any = inner
+    for _ in range(3):  # a string holding JSON that holds a string holding JSON ...
+        value = json.dumps({"k": value})
+    path = tmp_path / "doc.pbg"
+    path.write_text(json.dumps({"state": {"m": {"_type": "map[map[map[map[function]]]]", "outer": value}}}))
+    with pytest.raises(SubmissionRejectedError):
+        validate_submission(path, SimulationFileType.PBG, AddressPolicy.WARN, registry=False)
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {"params": '{"test": "test4"}'},
+        {"values": "[1, 2, 3]"},
+        {"label": "(a note in parentheses)"},
+        {"cfg": '{"module": "a name alone"}'},
+    ],
+)
+def test_json_in_a_string_that_names_no_code_is_accepted(tmp_path: Path, state: dict[str, Any]) -> None:
+    path = tmp_path / "doc.pbg"
+    path.write_text(json.dumps({"state": state}))
+    assert find_violations(path, SimulationFileType.PBG, load_manifest()) == []

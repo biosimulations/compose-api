@@ -63,3 +63,48 @@ def test_an_address_the_engine_imports_is_refused(tmp_path: Path, address: Any, 
 
     assert engine_imports(document), f"{address!r} no longer makes the engine import: this form tests nothing"
     assert violations, f"the engine imports a module for {address!r}, and the validator accepts it"
+
+
+def _wrapped(inner: str) -> dict[str, Any]:
+    """A value the engine decodes from a string: `outer` is typed `map[map[...]]`, so its JSON text is realized."""
+    return {"state": {"m": {"_type": "map[map[process]]", "outer": inner}}}
+
+
+_FUNCTION = {"module": MODULE, "attribute": "Probe"}
+_OBJECT = {"_class": f"{MODULE}.Probe", "_schema": {}, "fields": {}}
+# the address is written `local:\u0021...` in the inner JSON text, which the engine decodes to `local:!...`
+_EDGE = (
+    '{"p": {"_type": "process", "address": "local:\\u0021' + MODULE + '.Probe",'
+    ' "config": {}, "inputs": {}, "outputs": {}}}'
+)
+
+TYPE_AND_STRING_FORMS: list[Any] = [
+    pytest.param({"state": {"o": {"_type": f"object[{MODULE}.Probe]"}}}, id="object-type-string"),
+    pytest.param({"schema": {"o": f"object[{MODULE}.Probe]"}, "state": {"o": {}}}, id="object-type-in-schema"),
+    pytest.param(
+        {"state": {"m": {"_type": "map[map[function]]", "outer": json.dumps({"inner": _FUNCTION})}}},
+        id="function-in-json-string",
+    ),
+    pytest.param(
+        {"state": {"m": {"_type": "map[map[object]]", "outer": json.dumps({"inner": _OBJECT})}}},
+        id="object-in-json-string",
+    ),
+    pytest.param(
+        {"state": {"m": {"_type": "map[list[function]]", "outer": json.dumps([_FUNCTION])}}},
+        id="function-in-json-list-string",
+    ),
+    pytest.param(_wrapped(_EDGE), id="escaped-address-in-json-string"),
+]
+
+
+@pytest.mark.usefixtures("probe")
+@pytest.mark.parametrize("document", TYPE_AND_STRING_FORMS)
+def test_a_form_the_engine_imports_through_a_type_or_a_string_is_refused(
+    tmp_path: Path, document: dict[str, Any]
+) -> None:
+    path = tmp_path / "document.pbg"
+    path.write_text(json.dumps(document))
+    violations = find_violations(path, SimulationFileType.PBG, load_manifest())
+
+    assert engine_imports(document), "the engine no longer imports for this form: it tests nothing"
+    assert violations, "the engine imports a module for this document, and the validator accepts it"
