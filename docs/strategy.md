@@ -192,6 +192,13 @@ now over people. An administrator vouches for each person, and every step that r
 GitHub-hosted runners, never in this service's cluster. Their runs execute on HPC like any other, and isolate nothing.
 The sandbox remains the route for code from people nobody vetted, and for that the trigger stands as written.
 
+**Update 2026-12-20 (Novrus; for Jim's review): the sandbox is in scope ([design §2](sandbox/first-release-design.md#2-decisions-this-design-rests-on)).**
+It is one service on one backend: a dedicated SLURM partition behind this API, not a second service or a second
+execution backend. Untrusted code runs only there, in a Firecracker microVM, and is refused when the sandbox is
+unavailable. Builder versions keep the route described above until the sandbox exists; after that, their code runs
+only in the sandbox too (decided 2026-12-18 by Jim and Novrus). The first release ships switched off, so deploying
+it changes nothing for users until it is turned on.
+
 ---
 
 ## 5. Decision 4 — converge the two hosted backends
@@ -423,7 +430,9 @@ phase A. (Done 2026-09-23: phase A enforces it at submission, #184.)
 - **The repository's name.** Once it holds the service, the toolkit, the local runner and the client, `compose-api`
   names one of four things. A broader name is reasonable. A rename touches the container image, the published client
   name, the production host, the citation file and the Zenodo concept DOI, so it is a separate, deliberate change.
-- **The untrusted runtime.** Parked with its trigger in decision 3.
+- **The untrusted runtime.** ~~Parked with its trigger in decision 3.~~ *2026-12-20:* no longer parked. It is a
+  Firecracker microVM on a dedicated SLURM partition; see the update in decision 3 and the
+  [first-release design](sandbox/first-release-design.md).
 - **The manifest schema.** Decision 5 says what the curation record holds; the exact schema is its own document.
 - **Which wrappers reach *curated* first**, beyond the Year 3 targets named in the tracker.
 - **Which backend survives convergence.** Decision 4 sets the goal and the first steps, not the answer.

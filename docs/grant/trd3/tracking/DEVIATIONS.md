@@ -86,3 +86,20 @@ accepted on 2026-09-09.
   promoting to a named artifact rather than starting from scratch. Two wrappers that exist are not yet trustworthy:
   `viva-mem3dg` has no validation case and no CI, and `viva-compucell3d` has smoke tests only.
 - Agreed by: Jim Schaff, 2026-09-09
+
+## D4. PROPOSED: Untrusted user code moves into scope, in a sandbox inside this service
+- Date: 2026-12-22 (drafted; the design decisions are from 2026-12-20 and 2026-12-21)
+- Commitments: none directly. Goal G6 in [goals.md](../../../goals.md), which traces to A3.4.docker; related row
+  A3.4.oci, which the tracker marks as not a grant commitment.
+- Grant said: the tracker records no commitment to run code nobody reviewed. This entry exists because goals.md §6 asks
+  for a change to a goal to be recorded here. G6 says that in this funding year composites execute only registered
+  simulators, and that running arbitrary user-supplied code is a later goal with a trigger.
+- We are doing: designing and building a first sandbox release now. A signed-in researcher with permission may submit a
+  workflow with their own adapter modules. It runs only in a Firecracker microVM on a dedicated SLURM partition, behind
+  the same API ([design](../../../sandbox/first-release-design.md)). It ships switched off, so G6 holds as written until
+  it is turned on.
+- Why: G6's trigger is a composite that carries a process a collaborator wrote rather than one we registered, and
+  run-local adapters are that case. Researchers need to try an adapter before they can supply evidence that it works.
+- Still owed: review by Jim Schaff; UCHHPC's agreement to host it and an independent security review before a pilot;
+  then rewording G6 and the first non-goal in goals.md §5 when the sandbox is turned on.
+- Agreed by:
