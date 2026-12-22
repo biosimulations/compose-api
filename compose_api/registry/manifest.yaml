@@ -669,14 +669,15 @@ entries:
 
   - id: viva-munk
     package: viva-munk
-    # the tip of main on 2026-12-21 (011b3c1), not a release. Tag 0.1.0 (annotated, 615db81, 43833759 of 2026-11-27) is on a
+    # the tip of main on 2026-12-21 (d222670, version 0.1.2), not a release. 011b3c1, the pin before it, is superseded: 0.1.1
+    # gives PymunkProcess its own seeded noise stream and 0.1.2 removes dead agents in insertion order. Tag 0.1.0 (annotated, 615db81, 43833759 of 2026-11-27) is on a
     # commit that is not in main's history (the two have diverged), and the last PyPI release is v0.0.8. The 94d9585 pin of
     # #492 is superseded.
-    source: https://github.com/vivarium-collective/viva-munk/tree/011b3c1e644b32da21d8435099429a158c463076
-    commit: 011b3c1e644b32da21d8435099429a158c463076
+    source: https://github.com/vivarium-collective/viva-munk/tree/d2226709f44d2e8bee682ed036fc98e9913ee435
+    commit: d2226709f44d2e8bee682ed036fc98e9913ee435
     install:
       git: https://github.com/vivarium-collective/viva-munk
-      commit: 011b3c1e644b32da21d8435099429a158c463076
+      commit: d2226709f44d2e8bee682ed036fc98e9913ee435
     # only what the case exercises: the multibody and cell classes have ports typed `map[pymunk_agent]`, which no
     # document can build on the runner's core (below)
     module_roots:
@@ -702,8 +703,18 @@ entries:
         naming it in `types` and widening these roots.
       - >-
         Provenance: vivarium-collective owns it (public, default branch main); this commit was main's tip on 2026-12-21, and
-        its recent authors on main are one account. `git grep` at this commit over the two modules for
+        its recent authors on main are two accounts: Eran Agmon, and A.P., the registry maintainer's own account, who wrote
+        0.1.1 and 0.1.2 (#49, #50; an adversarial review of the pin move, not a second maintainer, checked them). `git grep` at this commit over the two modules for
         `import_module|__import__|subprocess|os.system|pickle|urlopen|requests|eval(|exec(` finds nothing.
+      - >-
+        Moved to d222670 (0.1.2) on 2026-12-21 from 011b3c1. The diff is viva_munk/processes/multibody.py, the version and
+        a test file: neither root nor viva_munk/__init__.py changes, so the roots' grep result above holds. multibody.py is
+        itself import-time code (viva_munk/__init__.py imports PymunkProcess from it); the diff adds a config key, a
+        per-instance `random.Random` and loop-order changes inside methods: no import, patch or file, network or process
+        access, so the import-time paragraph below holds as well. multibody.py gives PymunkProcess a `seed` (its own random stream for the jitter and
+        Brownian kicks, in place of the process-global `random`) and removes dead agents in insertion order, not in set
+        order (0.1.2). The case ran again in the locked closure of viva-multicell-blueprint-sim at the new pins, twice,
+        byte-identical results, `evaluate` accepting both (10 expectations).
       - >-
         Import-time code: importing either root runs viva_munk/__init__.py first, and bigraph-schema's discovery imports it in
         every environment holding it, whether or not a document names it (viva-munk requires bigraph-schema). At this commit
@@ -747,7 +758,9 @@ entries:
 
   - id: viva-multicell-blueprint-sim
     package: viva-multicell-blueprint-sim
-    # tag 0.2.4 (the squash merge of viva-multicell-blueprint-sim#22, 62a03df, on main). 0.2.3 made its compiled composites
+    # tag 0.2.6 (the squash merge of viva-multicell-blueprint-sim#24, e4778fa, on main). 0.2.5 and 0.2.6 make Smoldyn and
+    # munk runs reproducible: the particle seed no longer uses Python's per-process hash(cell_id), and MunkBackend passes
+    # its mechanics_seed to viva-munk (>= 0.1.2). 0.2.4 was the squash merge of #22 (62a03df). 0.2.3 made its compiled composites
     # address processes as local:<module>.<Class>, the form the registry admits (0.2.2 emitted short names, which are
     # refused), declared bigraph-schema (which bigraph-schema's discovery needs to register the package's classes) and
     # fixed its [tool.uv.sources] (no moving viva-cpm branch, tyssue pinned), which a composed lock follows. 0.2.4 makes a
@@ -757,11 +770,11 @@ entries:
     # experiment directory. Its tyssue source (vivatyssue 29671f1) must equal vivarium-tyssue's: two URLs for one package
     # fail a lock, so the two entries' pins move together. The `particles` (Smoldyn) extra is not installed, so the
     # modules that need it (mechanism.bounded_particles, particle_confinement, fateful_tissue) are not in the roots.
-    source: https://github.com/vivarium-collective/viva-multicell-blueprint-sim/tree/62a03df45a96212e8c505d45e428319d4456f206
-    commit: 62a03df45a96212e8c505d45e428319d4456f206
+    source: https://github.com/vivarium-collective/viva-multicell-blueprint-sim/tree/e4778fa27dac41a6158250d3908bef6b1f6e81a0
+    commit: e4778fa27dac41a6158250d3908bef6b1f6e81a0
     install:
       git: https://github.com/vivarium-collective/viva-multicell-blueprint-sim
-      commit: 62a03df45a96212e8c505d45e428319d4456f206
+      commit: e4778fa27dac41a6158250d3908bef6b1f6e81a0
     # The modules that hold classes a compiled composite addresses. Left out: plugin.py (a workbench plugin that needs
     # fastapi), cli, actors, viz, compile (the abstract MechanicsBackend), backends.fake_backend (a test double), and the
     # Smoldyn modules (mechanism.bounded_particles, particle_confinement, fateful_tissue), whose bridge needs smoldyn.
@@ -837,17 +850,36 @@ entries:
         workspace/reports/assets by 0.2.4; file reads a config names (a blueprint, cell table, label image, model file)
         are not, and the run's container binds only its own experiment directory.
       - >-
-        Provenance: vivarium-collective owns it (public, default branch main), the commit is main's squash merge of #22 and
-        carries tag 0.2.4 (main's tip, 2026-12-21; the tag also holds #19 and #20, the field-actor work, whose new code is
+        Moved to 0.2.6 (e4778fa) with viva-munk 0.1.2 (d222670) on 2026-12-21, so that Smoldyn and center-based (munk) runs
+        are reproducible. Since 62a03df: MunkBackend passes its `mechanics_seed` to PymunkProcess (`seed`); the sim requires
+        viva-munk >= 0.1.2; and the Smoldyn seed no longer uses Python's per-process hash(cell_id) (particles/, outside the
+        roots). The same entry set locked again through compose-api's path (131 PyPI packages; seven git sources, each at a
+        commit, this entry e4778fa and viva-munk d222670 among them; none unpinned; none of viva-superpowers,
+        pbg-superpowers, vivarium-workbench or viva-discovery-engine among the installed packages; `pixi install --frozen`
+        installed it), and all ten cases of the set (the cases of viva-cpm, viva-munk, viva-grammar, vivarium-tyssue,
+        viva-tellurium (two), viva-maboss and this entry's three) ran twice through runner.py with byte-identical results,
+        `evaluate` accepting all. The run-time code-path grep below finds the same 28 hits over the package at e4778fa as at
+        62a03df. The package's own suite at e4778fa against viva-munk d222670 (macOS, Python 3.12, Smoldyn installed): 471
+        passed, 14 skipped. What that proves about reproducibility are the package's own tests, not a compliance case: a
+        munk-backed run from one seed gives the same positions in separate backends, with the global `random` disturbed, and
+        in processes with different hash seeds with two cells dying in one step (red on the previous viva-munk). The
+        compliance cases are unchanged. munk-secretion-series runs the backend with jitter and `mechanics_seed` 0, so the
+        seed now reaches PymunkProcess there, but it emits only a one-site field that does not depend on positions: neither
+        its expectations nor its byte-identical runs can show the noise, so nothing in compose-api's own path (runner.py,
+        the locked environment) proves reproducibility; it rests on the packages' own tests above.
+      - >-
+        Provenance: vivarium-collective owns it (public, default branch main), the commit is main's squash merge of #24 and
+        carries tag 0.2.6 (main's tip, 2026-12-21; since 62a03df main also holds #23, the Smoldyn seed, outside the roots;
+        the 0.2.4 tag held #19 and #20, the field-actor work, whose new code is
         in actors/ and compile/, outside the roots), its recent authors on main are two accounts, the build backend is hatchling, and none of its
         `[project.dependencies]` is a git reference. Its `[tool.uv.sources]` name git sources: viva-maboss (tag 0.1.3),
         viva-tellurium (tag 0.2.4) and tyssue (rev 29671f1) are pinned, and viva-munk, viva-grammar (`branch = "main"`) and
         vivarium-tyssue (`branch = "master"`) are not, so a resolver that followed them would take a branch tip. The lock does
         not: its direct requirements are these entries' commit pins, and every one of its git sources carries `?rev=` (viva-munk
-        011b3c1, viva-grammar 99cd3f9, vivarium-tyssue ae2c5b0, tyssue 29671f1), the same commits as those branches' tips on
+        d222670, viva-grammar 99cd3f9, vivarium-tyssue ae2c5b0, tyssue 29671f1), the same commits as those branches' tips on
         2026-12-21. A change in what the manifest pins, or in how pixi treats a package's own sources, would change that, so a
         new lock is checked for `?rev=`. Run-time code paths over the roots at
-        this commit, 62a03df (`git grep` for `import_module|__import__|subprocess|os.system|pickle|urlopen|requests|eval(|exec(`):
+        this commit, e4778fa (the same 28 hits as at 62a03df; `git grep` for `import_module|__import__|subprocess|os.system|pickle|urlopen|requests|eval(|exec(`):
         mechanism/rate_expr.py's `_eval`, which walks an `ast.parse` tree whose node types and functions are whitelisted by
         `_check` and calls no builtin eval; a docstring that says "subprocess bridge"; two comments; and nothing else. Every
         file the roots write goes to a renderer's `_out`, which 0.2.4 confines to workspace/reports/assets. core.py's
