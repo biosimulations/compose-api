@@ -1,6 +1,6 @@
 # Sandbox first release: design
 
-**Design · 20 December 2026 · updated 22 December 2026 · Novrus Shehaj, with Claude Code**
+**Design · 20 December 2026 · updated 23 December 2026 · Novrus Shehaj, with Claude Code**
 
 This document turns [background, goals and strategy](background-goals-and-strategy.md) into a design that an
 implementation plan can be written from. The strategy's decisions are binding here. Where this design and the
@@ -220,6 +220,11 @@ The rest of today's validation is unchanged: registered addresses must still pas
 against the chosen version's standing; `local:!` and other protocols are refused on every route; unsafe HDF5 is
 refused on every route.
 
+**Upload size.** Compose's existing limits (release 0.7.141) apply to sandbox runs too. An archive can be at most 64 MiB,
+both as uploaded and unpacked, and an archive inside it counts twice: once for itself and once for its files. Its
+composite documents can total at most 16 MiB. The researcher's data files travel in the same archive, so they count as
+well. Reading the upload comes first, so one that is too large is refused with 400 before any check in the table below.
+
 Refusals, in the order they are checked (Proposed status codes, following the earlier plans where they agree):
 
 | Condition | Response |
@@ -249,7 +254,7 @@ conditions. That is how the administrator trial (§8) is submitted.
 - Glue modules live in a top-level `glue/` folder of the submitted archive as single `.py` files. No sub-packages, no
   compiled extensions, no other file types under `glue/` (Proposed).
 - Module names match `[a-z_][a-z0-9_]*`; the address is `local:glue.<module>.<Class>`.
-- Proposed limits: at most 32 modules, 256 KiB each, 1 MiB in total.
+- Proposed limits: at most 32 modules, 256 KiB each, 1 MiB in total. They count towards the 64 MiB upload limit (§6.2).
 - The API never imports, executes or parses glue code beyond reading its bytes and hashing them; only the runner
   inside the VM imports it. The API does not check that the class exists; a missing class fails inside the VM.
 - Each glue file's SHA-256 is recorded on the run (Proposed: in the submission request record and as an

@@ -42,6 +42,9 @@ plan argues from it and cites its sections as §n.
 - Tests never branch on `slurm_backend.kind`; backend differences are fields on `SlurmBackend`.
 - `override_settings` skips validators; validator tests construct `Settings(...)` directly.
 - mypy `--strict`, ruff (line length 120). `git add` new files before `make check`.
+- Upload limits that already apply to every route (`registry/validation.py`, #657): an archive ≤ 64 MiB, both as
+  uploaded and unpacked; its composite documents ≤ 16 MiB in total; members stored or deflated only. Sandbox code reads
+  an upload only through `validation._archive_members` and `_documents`, never with `zipfile` directly.
 - Proposed limits (§6.3, §6.8): glue ≤ 32 modules, ≤ 256 KiB each, ≤ 1 MiB total; output archive ≤ 512 MiB, ≤ 128 MiB
   per file, ≤ 10,000 members; raw sandbox run directory kept 7 days after a failed or rejected collection.
 - **Commits:** each task ends with a commit step. Under this repository's rules a commit needs the user's explicit
@@ -98,6 +101,7 @@ Modified: `config.py`, `authorization.py`, `simulation/models.py`, `registry/val
 **Status (2026-12-22):** written and committed on branch `docs/sandbox-launch-helper-contract`; waiting for review on its
 pull request (step 4b). The review happens there, so step 5 comes before it. Tasks 2, 4, 6, 11 to 13 and 16 to 21 were
 updated the same day to match the contract. Where this plan and the contract still differ, the contract is right.
+Tasks 7, 9 and 21 were updated on 2026-12-23 for the upload limits that release 0.7.141 (#657) added.
 
 **Files:**
 - Modify: `docs/sandbox/background-goals-and-strategy.md` (the "Decisions to settle" table rows G7, private catalog,
@@ -401,7 +405,8 @@ body `{"open": false, "reason": null}`.
   - `@dataclass(frozen=True) GlueScan(modules: tuple[GlueModule, ...], addresses: frozenset[str], problems: tuple[str, ...])`,
     with property `present -> bool` (modules or addresses) and `digests() -> dict[str, str]` (name → sha256).
   - `def scan_glue(path: Path, file_type: SimulationFileType) -> GlueScan`. `addresses` holds the targets
-    `glue.<module>.<Class>` named by `local:` addresses, in string or dict form.
+    `glue.<module>.<Class>` named by `local:` addresses, in string or dict form. It raises `SubmissionRejectedError` for
+    an upload that is over the upload limits or can't be read, as `validate_submission` does.
 - Modifies: `validate_submission`, `find_violations`, `check_address`, `class_targets`, `unregistered_violations` and
   `unprovided_violations` each gain a keyword `glue: frozenset[str] = frozenset()`. A target in `glue` is skipped by
   the registry checks only; `_unsafe_reason` still runs first, so `local:!glue.x.Y` stays `always_rejected`.
@@ -437,6 +442,12 @@ def test_an_address_naming_a_missing_module_is_a_problem(tmp_path: Path) -> None
 def test_limits(tmp_path: Path) -> None:
     members = {f"glue/m{i}.py": b"" for i in range(33)}
     assert "at most 32 glue modules" in scan_glue(_omex(tmp_path, {"doc.pbg": _doc(), **members}), SimulationFileType.OMEX).problems[0]
+
+@pytest.mark.parametrize("member", ["glue/units.py", "data.csv"])
+def test_an_archive_that_unpacks_past_the_upload_limit_is_refused(tmp_path: Path, member: str) -> None:
+    omex = _omex(tmp_path, {"doc.pbg": _doc(), member: b"#" * (65 * 1024**2)})  # deflated: about 64 KiB on disk
+    with pytest.raises(SubmissionRejectedError, match="64 MiB"):
+        scan_glue(omex, SimulationFileType.OMEX)
 ```
 
 In `test_validation_glue.py`: `validate_submission(..., glue=frozenset({"glue.units.C"}))` returns no violation for
@@ -445,9 +456,13 @@ In `test_validation_glue.py`: `validate_submission(..., glue=frozenset({"glue.un
 
 - [ ] **Step 2:** Run `uv run python -m pytest tests/sandbox/test_glue.py tests/registry/test_validation_glue.py -v`.
   Expected: FAIL.
-- [ ] **Step 3:** Implement `scan_glue` over `zipfile` for the top level. Use `validation._archive_members` (depth ≥ 1)
-  to find `glue/` inside nested archives, and `validation._documents` / `_addresses` / `_split_address` for addresses.
-  Enforce the limits while reading. Thread `glue` through the validation functions.
+- [ ] **Step 3:** Implement `scan_glue` over `validation._archive_members(validation._read_upload(path), path.name)`, which
+  reads the top level and nested archives within the upload limits. Don't open the archive with `zipfile`: the scan runs
+  on every upload before it is validated, so it must not read more than the check would. Each name starts with
+  `<path.name>/`; without that prefix, `glue/…` is at the top and any other `…/glue/…` is a problem. Turn
+  `validation._READ_FAILURES` into `SubmissionRejectedError`, as `find_unsafe_files` does. Use `validation._documents` /
+  `_addresses` / `_split_address` for addresses. Enforce the glue limits while reading. Thread `glue` through the
+  validation functions.
 - [ ] **Step 4:** Run the tests and `tests/api/test_submission_rejection.py`. Expected: PASS, with rejection behaviour
   unchanged.
 - [ ] **Step 5: Commit** `feat(sandbox): scan uploads for run-local glue`
@@ -588,6 +603,7 @@ Add to `test_cli.py`: `invoke("run", doc, "--sandbox")` sends `execution=sandbox
   Expected: FAIL.
 - [ ] **Step 3:** Wire the router. After reading the upload, it scans the glue and gathers the routing inputs (stored
   bytes only when the caller is signed in). Then it calls `decide_route`.
+  - If the scan raises `SubmissionRejectedError`: unlink the upload and answer 400, as for `validate_submission`.
   - On `Refused`: unlink the upload and raise `HTTPException(status, reason)`.
   - On `Sandboxed`:
     1. Infer with `allow_build=False` when nothing was named.
@@ -1261,8 +1277,9 @@ is approved.
   - rerunning a sandbox run passes its recorded `environment_version`.
 - [ ] **Step 2:** Run `make webapp-check`. Expected: FAIL.
 - [ ] **Step 3:** Implement. Write `docs/sandbox/sandbox-run-contract.md`: no network, private scratch, the profile's
-  CPUs and memory, the time limit, output and log limits, private results, no live events, and glue rules (§6.3). Say
-  what is published when a run doesn't succeed: files and log after an error, only the log after a time limit or a cancel.
+  CPUs and memory, the time limit, the 64 MiB upload limit, output and log limits, private results, no live events, and
+  glue rules (§6.3). Say what is published when a run doesn't succeed: files and log after an error, only the log after
+  a time limit or a cancel.
 - [ ] **Step 4:** Run `make webapp-check`. Expected: PASS. Take screenshots for the PR.
 - [ ] **Step 5: Commit** `feat(webapp): show sandbox runs, their reason and collection`
 

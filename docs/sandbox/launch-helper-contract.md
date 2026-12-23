@@ -66,7 +66,9 @@ argument, a run directory anywhere else, or one that already holds results.
 Compose writes these into the run directory before submitting the job:
 
 - **`input/`** holds exactly one file, the submitted archive or document. A researcher's own adapters are inside that
-  archive, under `glue/`; the runner unpacks them.
+  archive, under `glue/`; the runner unpacks them. Compose refuses an archive over 64 MiB at submission, counted both as
+  uploaded and unpacked, so a larger one never reaches a node. That limit is Compose's own and can change without a new
+  contract version. The run command doesn't check it.
 - **`request.json`** describes the run:
 
 | Field | Type | Meaning |
