@@ -32,7 +32,11 @@ Opened any other way, paste the template's text into the description.
 - An entry with empty `bundles` is in no declared environment. When nothing covers the entries a document names, the first run by
   a signed-in caller makes a mash-up of exactly those entries, with what they `requires`: a `pixi.toml` generated from the
   entries, locked in an unprivileged Job, built on the privileged builder, read back, and checked by each member entry's
-  compliance cases (`docs/plan-environment-composition.md`, D7.4, D7.5). Later runs with the same set reuse that version.
+  compliance cases (`docs/plan-environment-composition.md`, D7.4, D7.5). A mash-up that combines separate entries is held: the run that
+  made it gets a 409, and no run uses it, its maker's included, until an environment administrator makes that version the
+  default (`PUT /registry/environments/{name}/default`, once it is ready), and only an administrator retires it. One entry with
+  the engine libraries it `requires` combines nothing, so its mash-up is the default at once; two components are
+  combined even when they need the same engine. Later runs with the same set reuse that version.
 - An anonymous caller whose run needs a mash-up that does not exist gets a 401 and causes no build. At most two are locked or
   built at once, and a set of packages that conflict is a 409 with pixi's explanation (`environments/lifecycle.py`). If the first
   lock or build of a set fails, later runs of that set get a 409 until an administrator makes a new version.
@@ -80,7 +84,8 @@ itself an alternative (`tests/registry/test_manifest.py`).
 
 ## Check that it locks
 
-A signed-in first run of an entry makes a mash-up of exactly that entry and what it `requires`: `pixi_toml()` writes a pixi workspace,
+A signed-in first run of an entry makes a mash-up of exactly that entry and what it `requires` (held for an administrator when that is
+two entries or more): `pixi_toml()` writes a pixi workspace,
 an unprivileged Job locks it with `pixi exec --spec git -- pixi lock` in the image `environments.yaml` names, and a lock that does not
 resolve is recorded as a failed version. Later runs of that entry set then get a 409 until an administrator makes a new version
 (`environments/service.py`, `environments/lifecycle.py`), so an entry that cannot lock must not reach a release at `tested`, and no check

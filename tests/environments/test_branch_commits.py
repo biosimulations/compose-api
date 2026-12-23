@@ -8,6 +8,7 @@ GitHub answers as it did when its answers were captured (tests/fixtures/resource
 rules, the routes and the database are real. The mash-up's lock and build are replaced, as in
 tests/environments/test_mash_up_creation.py."""
 
+import asyncio
 import json
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -375,15 +376,15 @@ async def _administrators_own_route(
 
 
 @pytest.mark.asyncio
-async def test_a_commit_of_the_default_branch_makes_a_version_anyone_may_see_on_the_administrators_own_route(
+async def test_a_commit_of_the_default_branch_is_taken_on_the_administrators_own_route(
     api: FastAPI, github: list[httpx.Request], database_service: DatabaseServiceSQL, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The flag `main` is as it was there: its version is not restricted (docs/plan-entry-updates.md, E2). Only the
-    mash-up route restricts whatever the flag (the test after it)."""
+    """The flag `main` allows the commit (docs/plan-entry-updates.md, E2); the version is restricted the same way as
+    one the dedicated mash-up route makes (the test after it), whatever the flag (D7.7)."""
     _flagged(monkeypatch, "main")
     created = await _administrators_own_route(api, database_service, {ENTRY: ON_MAIN})
     assert created.status_code == 201, created.text
-    assert created.json()["restricted_to"] is None
+    assert created.json()["restricted_to"] == ADMIN.subject
     assert "branch" not in created.json()["spec"]["moved"][ENTRY]
 
 
@@ -429,6 +430,8 @@ async def test_a_mash_up_version_made_here_is_not_used_by_a_run_that_needs_the_s
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The run's own version is made (and built), not the administrator's @1; it is held, so the run that needed it is
+    refused until an administrator makes it the default."""
     manifest_commit = _flagged(monkeypatch, flag)
     made = await post(MASH_UPS, _body(manifest_commit if commit == "the manifest's" else commit, branch))
     assert made.status_code == 201, made.text
@@ -436,15 +439,17 @@ async def test_a_mash_up_version_made_here_is_not_used_by_a_run_that_needs_the_s
     path = tmp_path / "doc.pbg"
     path.write_text(json.dumps({"state": document}))
     tasks = BackgroundTasks()
-    inferred = await simulation_router._inferred(path, SimulationFileType.PBG, USER, tasks)
-    await tasks()
+    with pytest.raises(HTTPException) as excinfo:
+        await simulation_router._inferred(path, SimulationFileType.PBG, USER, tasks)
+    assert excinfo.value.status_code == 409 and "must approve" in str(excinfo.value.detail)
+    await asyncio.gather(*lifecycle._resumed)
     name = lifecycle.mash_up_name(NEEDED)
-    assert (inferred.mash_up, inferred.version) == (name, 2)  # a version of its own, not the administrator's @1
     environments_db = database_service.get_environments_db()
-    default = await environments_db.get_default(name)
-    assert default is not None and default.number == 2 and default.restricted_to is None
+    assert await environments_db.get_default(name) is None  # still held: the administrator's @1 is not it either
     mine = await environments_db.get_by_number(name, 1)
     assert mine is not None and mine.restricted_to == ADMIN.subject and mine.state == VersionState.RESOLVING
+    ours = await environments_db.get_by_number(name, 2)
+    assert ours is not None and ours.restricted_to == USER.subject  # a version of its own, not the administrator's @1
     assert builds == [f"{name}@2"]
 
 

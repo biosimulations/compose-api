@@ -47,7 +47,7 @@ from compose_api.environments.manifests import annotated, environment_pins, inte
 from compose_api.environments.packages import package_changes
 from compose_api.environments.service import VersionRequestError
 from compose_api.environments.source_credentials import SourceCredentialsError
-from compose_api.environments.versions import may_see, prebuilt_images, runnable_by, version_for
+from compose_api.environments.versions import held, may_see, prebuilt_images, runnable_by, version_for
 from compose_api.registry.access import hidden_environments, hidden_simulators, may_use, version_roles
 from compose_api.registry.environments import (
     CatalogEntry,
@@ -458,7 +458,7 @@ async def run_environment_version_compliance(
         raise HTTPException(status_code=409, detail=f"{version.label} is not a ready composed version")
     detail_only = {"lock", "installed", "interfaces", "findings"}
     plain = EnvironmentVersion.model_validate(version.model_dump(exclude=detail_only))
-    background_tasks.add_task(lifecycle.start_compliance, plain)
+    background_tasks.add_task(lifecycle.start_compliance, plain, again=True)
     logger.info(f"{version.label}: compliance run again for {caller.subject}")
     return await compliance_runs.report(get_required_database_service(), version)
 
@@ -516,7 +516,8 @@ async def create_environment_version(
     `entries` moves a flagged entry to another commit (docs/plan-entry-updates.md): the default branch's, or a tag's,
     for `updates: main|tags`; `{branch, commit}`, a full commit on that branch of the entry's own repository (its head
     or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you and the other
-    environment administrators** until one makes it the default.
+    environment administrators** until one makes it the default. A mash-up's later version is restricted the same way,
+    whatever its entries (D7.7).
 
     An environment administrator makes any version. A builder (`environment_builder_role`) may make a **user version**
     of a prebuilt environment that declares `user_builds`: an image that
@@ -535,7 +536,14 @@ async def create_environment_version(
     try:
         if environment_service.is_composed(spec):
             composed = await environment_service.create_composed(
-                database_service, spec, request, admin.subject, bundled=declared is not None
+                database_service,
+                spec,
+                request,
+                admin.subject,
+                bundled=declared is not None,
+                # a mash-up's later version is held until an administrator promotes it, as `mash_up_version`
+                # restricts one made through that route (`versions.held`)
+                restrict_to_maker=declared is None,
             )
             background_tasks.add_task(lifecycle.resolve_and_build, composed)
             logger.info(f"{composed.label} created by {admin.subject}, resolving")
@@ -868,7 +876,7 @@ async def retire_environment_version(name: str, number: int, caller: OptionalCal
     own, once it is no longer building (docs/plan-environment-versions.md, "User versions")."""
     if not is_environment_admin(caller):
         own = await get_required_database_service().get_environments_db().get_by_number(name, number)
-        if own is None or caller is None or own.restricted_to != caller.subject:
+        if own is None or caller is None or own.restricted_to != caller.subject or held(own):
             await require_environment_admin(caller)  # what anyone else is answered: 401, or 403
         elif own.state in (VersionState.RESOLVING, VersionState.BUILDING):
             # retiring stops neither the builder's run on GitHub nor the pull, so it would free a place under

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: compose-api
-  version: 0.7.142
+  version: 0.7.143
 paths:
   /curated/copasi:
     post:
@@ -1418,9 +1418,10 @@ paths:
         \ a full commit on that branch of the entry's own repository (its head\nor\
         \ behind it; never a fork's), for `updates: branches`, which makes a version\
         \ **runnable only by you and the other\nenvironment administrators** until\
-        \ one makes it the default.\n\nAn environment administrator makes any version.\
-        \ A builder (`environment_builder_role`) may make a **user version**\nof a\
-        \ prebuilt environment that declares `user_builds`: an image that\nenvironment's\
+        \ one makes it the default. A mash-up's later version is restricted the same\
+        \ way,\nwhatever its entries (D7.7).\n\nAn environment administrator makes\
+        \ any version. A builder (`environment_builder_role`) may make a **user version**\n\
+        of a prebuilt environment that declares `user_builds`: an image that\nenvironment's\
         \ repository's CI built, as its signed build provenance and its revision label\
         \ both prove. It is\nrunnable, and visible, by its creator alone (and administrators)\
         \ until an administrator makes it the default\n(docs/plan-environment-versions.md,\

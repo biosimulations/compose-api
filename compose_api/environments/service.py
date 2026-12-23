@@ -269,6 +269,7 @@ async def create_composed(
     restrict_to_maker: bool = False,
     builder: bool = False,
     building_cap: int | None = None,
+    made_for_run: bool = False,
 ) -> EnvironmentVersion:
     """A new composed version, `resolving`: the environment's entries composed at a date. Nothing is locked here
     (``resolve_composed`` does, in the background); the request is checked. A mash-up (``bundled=False``) is in no
@@ -278,6 +279,10 @@ async def create_composed(
     a commit on a branch (`updates: branches`): then only they and the environment administrators run it, until an
     administrator makes it the default. A restricted version with no maker would be one anyone may run, so it is
     refused (`VersionRequestError`), not made.
+
+    ``made_for_run`` marks a version `lifecycle.mash_up_for` made for a run, which tells it apart from one an
+    administrator made of the same entries (`lifecycle.mash_up_version`); restricted and so marked, it is held until an
+    administrator makes it the default (`versions.held`).
 
     A ``builder`` version (docs/plan-builder-versions.md) is built by the builder workflow's run on GitHub, never here:
     it moves at least one entry, each to a commit on a branch (B2, whatever the entry's flag), so it is restricted to
@@ -309,6 +314,8 @@ async def create_composed(
         recorded["builder"] = {"role": role} if role is not None else {}
     if roles:  # a private repository's version keeps its roles, whatever the manifest says later (registry/access.py)
         recorded["access_roles"] = sorted(roles)
+    if made_for_run:
+        recorded["made_for_run"] = True
     sources = source_credentials.private_sources(recorded["entries"])
     if sources:  # before anything is recorded: a version its Jobs cannot fetch would only fail, and a mash-up's
         await source_credentials.token_for(sources)  # failed first version blocks its entries (lifecycle.mash_up_for)
@@ -347,12 +354,18 @@ async def resolve_composed(
 ) -> tuple[EnvironmentVersion, SimulatorVersion] | None:
     """Lock a resolving version in its Job, then give it its definition's simulator: the version, now `building`, and
     the simulator to build; None when it failed (it is `failed`, with pixi's explanation or the version it repeats)."""
+    from compose_api.environments.versions import declared
     from compose_api.simulation.build_k8s import Evidence, EvidenceMissingError, LockFailedError, lock_composed
 
     environments_db = database_service.get_environments_db()
     recorded = version.spec or {}
     try:
         sources = source_credentials.private_sources(recorded.get("entries") or [])
+        if sources and not declared(version.environment):
+            # which private repositories a mash-up's lock reads, for administrators
+            logger.info(
+                f"{version.label}'s lock reads {', '.join(sorted({s.url for s in sources}))} with a short-lived token"
+            )
         evidence = tuple(
             Evidence(
                 str(e["install"]["git"]),
