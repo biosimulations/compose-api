@@ -187,7 +187,13 @@ upload (nested bundle archives included) and refuses any process address that is
 a registered entry at level `tested` or higher in the `registry_env` bundle, with a 400 listing each address.
 Non-`local` protocols and the arbitrary-import `local:!` form are refused even under `address_policy=warn`, and
 for a prebuilt simulator (`?simulator=`), whose classes are not looked up (`validate_submission(..., registry=False)`). The
-container would otherwise run whatever it is sent, so this is the only check. It also refuses an uploaded HDF5 file
+container would otherwise run whatever it is sent, so this is the only check. It bounds what it reads, because the pod has no memory limit and a few hundred bytes of archive can declare
+gigabytes: an archive or document upload is at most 64 MiB (`_MAX_UNPACKED_BYTES`, checked before it is read; a bare
+SBML model is exempt, only its start is read, and nothing here bounds what the router buffers or stages of it), a
+member is read only in stored or deflate and only up to its declared size, every member and every nested archive is
+charged its declared size against those same 64 MiB before it is read (a nested archive counts for itself and for
+its members), and the composite documents of one upload total at most 16 MiB (`_MAX_DOCUMENT_BYTES`, charged before
+each is parsed). It also refuses an uploaded HDF5 file
 that pandas would unpickle code from (`registry/uploads.py`), for every image and policy. Adding a simulator to what the service
 runs means a manifest entry that says how it installs, listed in its environment's `entries` (`environments.yaml`;
 `docs/plan-environment-composition.md`). An entry flagged `updates: main|tags|branches` may have its commit moved without a PR:

@@ -32,6 +32,20 @@ _DOCUMENT_SUFFIXES = (".pbg", ".json")
 _NESTED_ARCHIVE_SUFFIX = ".omex"
 # A bundle nests archives one level deep; anything deeper is not something a client produces.
 _MAX_NESTING = 3
+# The most one upload may unpack to, summed over every member of every archive it nests, by the sizes the archives
+# declare. A zip a few hundred KiB long can declare gigabytes; reading it whole into this pod's memory (which has no
+# limit of its own), and parsing a document of that size, is what the check must not do. About ten times the largest
+# real submission: 5,200 stored uploads, October 2025 to December 2026, declared 6 MiB at most (99% under 2.2 MiB).
+_MAX_UNPACKED_BYTES = 64 * 1024 * 1024
+# The most the composite documents of one upload may total. Documents are parsed and all held at once, and parsed JSON
+# takes up to about fifty times its size (16 MiB of empty objects: about 0.9 GiB and 6 s), so this is the tighter of the
+# two limits: about 2.5 times the largest real document, which is the largest real submission.
+_MAX_DOCUMENT_BYTES = 16 * 1024 * 1024
+# The compressions a member is read in. zipfile decompresses a bz2 or lzma member whole before it cuts the result to
+# the declared size, so only these two can be read within a bound (environments/artifact_extract.py reads the same two).
+_READ_AS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+# How much of a bare SBML model is read to tell it from anything else (an XML model starts with `<`).
+_SBML_START_BYTES = 64 * 1024
 # Quotes, backslashes and control characters. The runner writes member paths into the document's JSON text before
 # parsing it (environments/runner.py), so a name holding one could change what the document says.
 _UNSAFE_NAME_CHARS = re.compile(r'["\\\x00-\x1f\x7f]')
@@ -101,10 +115,37 @@ def _is_plain_member_name(member: zipfile.ZipInfo) -> bool:
     return not _UNSAFE_NAME_CHARS.search(name) and all(part not in ("", ".", "..") for part in name.split("/"))
 
 
-def _archive_members(data: bytes, name: str, depth: int = 0) -> Iterator[tuple[str, bytes]]:
+def _size(count: int) -> str:
+    return f"{count / 2**20:.1f} MiB" if count >= 2**20 else f"{count} bytes"
+
+
+class _Budget:
+    """What is left of the bytes one upload may spend on something, shared by the archives it nests. A nested archive
+    is charged its own bytes, which are held while it is read, and then its members', so it counts twice."""
+
+    def __init__(self, limit: int, what: str) -> None:
+        self.limit = limit
+        self.left = limit
+        self.what = what
+
+    def take(self, size: int, name: str) -> None:
+        """Spend ``size`` bytes on ``name`` before it is read; refuse the upload when they are not there."""
+        if size > self.left:
+            past = f"the {self.limit // 2**20} MiB it may {self.what} in all"
+            used = f"{_size(self.limit - self.left)} already used"
+            raise SubmissionRejectedError(f"{name} ({_size(size)}) would take the upload past {past} ({used})")
+        self.left -= size
+
+
+def _archive_members(
+    data: bytes, name: str, depth: int = 0, unpacked: _Budget | None = None
+) -> Iterator[tuple[str, bytes]]:
     """Every file in an archive, by name, with the files of nested archives in place of the archives. A member that
     cannot be read (a bad checksum, encryption, a compression method zipfile lacks) is refused: the run could not read
-    it either."""
+    it either. A member is read only in a compression that can be read within a bound, and only up to its declared
+    size, once that size fits what the upload may unpack to. Reading stops at the declared size: a header that
+    understates it gets the member cut short (and the checksum fails unless it was forged too), never read whole."""
+    unpacked = unpacked or _Budget(_MAX_UNPACKED_BYTES, "unpack to")
     if depth > _MAX_NESTING:
         raise SubmissionRejectedError(f"{name}: archives are nested more than {_MAX_NESTING} deep")
     try:
@@ -119,20 +160,25 @@ def _archive_members(data: bytes, name: str, depth: int = 0) -> Iterator[tuple[s
             if member.is_dir():
                 continue
             member_name = f"{name}/{member.filename}"
+            if member.compress_type not in _READ_AS:
+                why = "compressed in a way this check does not read (use deflate)"
+                raise SubmissionRejectedError(f"{member_name} is {why}")
+            unpacked.take(member.file_size, member_name)
             try:
-                content = archive.read(member)
+                with archive.open(member) as stream:
+                    content = stream.read(member.file_size)
             except Exception as e:  # zipfile raises many kinds for a member it cannot read
                 raise SubmissionRejectedError(f"{member_name} cannot be read ({type(e).__name__}: {e})") from e
             if member.filename.lower().endswith(_NESTED_ARCHIVE_SUFFIX):
-                yield from _archive_members(content, member_name, depth + 1)
+                yield from _archive_members(content, member_name, depth + 1, unpacked)
             else:
                 yield member_name, content
 
 
-def _documents_in_archive(data: bytes, name: str) -> Iterator[tuple[str, Any]]:
+def _documents_in_archive(data: bytes, name: str, documents: _Budget) -> Iterator[tuple[str, Any]]:
     for member_name, content in _archive_members(data, name):
         if member_name.lower().endswith(_DOCUMENT_SUFFIXES):
-            yield member_name, _parse_document(content, member_name)
+            yield member_name, _parse_document(content, member_name, documents)
 
 
 class _DuplicateKeyError(ValueError):
@@ -161,7 +207,8 @@ def _too_deep(node: JsonValue, limit: int = _MAX_DEPTH) -> bool:
     return False
 
 
-def _parse_document(data: bytes, name: str) -> JsonValue:
+def _parse_document(data: bytes, name: str, documents: _Budget) -> JsonValue:
+    documents.take(len(data), name)  # before it is parsed
     try:
         document: JsonValue = json.loads(data, object_pairs_hook=_unique_keys)
     except (UnicodeDecodeError, ValueError, RecursionError) as e:  # ValueError: bad JSON, a repeat key, a huge number
@@ -384,20 +431,31 @@ def _documents(path: Path, file_type: SimulationFileType) -> list[tuple[str, Any
         raise SubmissionRejectedError(f"{path.name} could not be checked ({type(e).__name__}) and is refused") from e
 
 
+def _read_upload(path: Path) -> bytes:
+    """The bytes of an upload, refused before they are read when the file is longer than a submission may unpack to
+    (the largest real upload is under 6 MiB)."""
+    if path.stat().st_size > _MAX_UNPACKED_BYTES:
+        limit = _MAX_UNPACKED_BYTES // 2**20
+        raise SubmissionRejectedError(f"{path.name} is larger than the {limit} MiB a submission may be")
+    return path.read_bytes()
+
+
 def _read_documents(path: Path, file_type: SimulationFileType) -> list[tuple[str, Any]]:
-    data = path.read_bytes()
+    budget = _Budget(_MAX_DOCUMENT_BYTES, "hold as composite documents")
     match file_type:
         case SimulationFileType.OMEX:
-            documents = list(_documents_in_archive(data, path.name))
+            documents = list(_documents_in_archive(_read_upload(path), path.name, budget))
             if not documents:
                 raise SubmissionRejectedError(f"{path.name} contains no composite document (.pbg or .json)")
             return documents
         case SimulationFileType.PBG:
-            return [(path.name, _parse_document(data, path.name))]
+            return [(path.name, _parse_document(_read_upload(path), path.name, budget))]
         case SimulationFileType.SBML:
             # A bare model carries no process addresses; the service chooses the simulator. It must be one: a runner
             # that tried it as an archive would run documents this check never read.
-            if not data.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<") or zipfile.is_zipfile(path):
+            with path.open("rb") as model:  # only its start is read: a model has no size limit here
+                start = model.read(_SBML_START_BYTES)
+            if not start.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<") or zipfile.is_zipfile(path):
                 raise SubmissionRejectedError(f"{path.name} is not an SBML (XML) model")
             return []
 
@@ -479,7 +537,7 @@ def find_unsafe_files(path: Path, file_type: SimulationFileType) -> list[str]:
     try:
         return [
             f"{member}: {hazard}"
-            for member, content in _archive_members(path.read_bytes(), path.name)
+            for member, content in _archive_members(_read_upload(path), path.name)
             for hazard in uploads.hdf5_hazards(content)
         ]
     except _READ_FAILURES as e:
