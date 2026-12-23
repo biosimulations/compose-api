@@ -124,6 +124,8 @@ These run on every pull request, so a change that breaks one is red before a rev
 - Every entry above `listed` has `evidence`, and every library says how it installs (`tests/registry/test_manifest.py`).
 - Each declared environment still composes: no two entries install one distribution, no conda package is asked for with two
   specs, `requires` are listed, `bundles` and `entries` agree (`registry/environments.py`, `tests/registry/test_environments.py`).
+- The source scan runs over every installable entry the pull request adds or moves (`registry/source_check.py`); while
+  it is report only, what it finds is in the job's log and does not turn the job red.
 - Compliance cases are checked only for the entries a test names, today `pbsim-common`, `viva-basic-processes` and
   `viva-pde-particle` (`tests/environments/test_compliance.py`). No test walks every entry's cases, so a new entry's case is
   checked only by a test its pull request adds or by the reviewer, with the command in the template.
@@ -161,14 +163,24 @@ Docker), and `make check` for the lint and type checks (`CLAUDE.md`).
   branch pins nothing, and the lock takes that branch's tip, and the tip's own sources, the day it runs ("Check that it locks"
   lists them).
 - **Config-driven imports.** The address check is the only gate (`registry/validation.py`) and sees only `address` values. A class
-  that imports or runs what its config names escapes it: `EnsembleRunner` imported a `module:function` from its config, and
-  viva-pde-particle#67 replaced it (composition plan, 7c-4). The `types` items are imported by the runner before every run
-  (`environments/runner.py`), so each should be in the entry's own package. Code the config or a submitted file supplies is
-  the same hole: vivarium-tyssue's `SBMLCellCycle` once evaluated expressions from its config, so its module was no root until
-  it parsed its phase rules and compiled SBML math without evaluating anything (vivarium-tyssue#35).
+  that imports or runs what its config names escapes it (the source scan below looks for this): `EnsembleRunner` imported a
+  `module:function` from its config, and viva-pde-particle#67 replaced it (composition plan, 7c-4). The `types` items are
+  imported by the runner before every run (`environments/runner.py`), so each should be in the entry's own package. Code the
+  config or a submitted file supplies is the same hole: vivarium-tyssue's `SBMLCellCycle` once evaluated expressions from its
+  config, so its module was no root until it parsed its phase rules and compiled SBML math without evaluating anything
+  (vivarium-tyssue#35).
 - **Submitted files a class deserializes.** A file in the upload that a class unpickles runs code too. pandas unpickles HDF5 object
   columns and some attributes, and submission refuses an HDF5 file that holds them (`registry/uploads.py`). No other format is
   checked, so a class that loads a submitted pickle, `joblib` file or `numpy` array with `allow_pickle` must not reach `tested`.
+- **The source scan** (`registry/config_scan.py`) reads each entry's `module_roots`: on a pull request, the entries it
+  adds or moves (`registry/source_check.py`), and in an image as it is read back. It is **report only** for now: its
+  findings are recorded on the version (as warnings) and printed by the CI job, and refuse and fail nothing. It reports
+  `config-driven-exec` (an import, lookup, evaluation or process launch of something from config, a parameter or a
+  fetch), `unsafe-deserialization`, and `source-unscannable`: source it could not read, a symbolic link, which it does
+  not follow, or a scan that took longer than its budget (at most two minutes a root, less when many roots are
+  scanned in one call). It over-reports. Enforced (`config_scan.ENFORCED`), it would refuse the class or function it
+  names unless the entry records an accepted finding. It does not see native extensions or names computed at run
+  time.
 - **Module roots.** Admission gives a module to the entry with the longest matching root and refuses a module no root contains
   (`Manifest.entry_for_module`). A root that is not what the package ships makes its own classes unrunnable, a generic root such
   as `app` claims every module beneath it, and a root nested inside another entry's takes classes from it; nothing compares one
@@ -200,7 +212,8 @@ level needs its evidence in `evidence` (the header of `manifest.yaml`). `validat
 ## Accepted findings
 
 When a version's image is read back, generic checks run over its classes (`environments/compliance.py`), and a class
-that fails one is refused in that version. One check, `step-outputs-replace`, fails a Step whose outputs add or
+that fails one is refused in that version (the source scan's findings only warn for now, "The source scan" above). One
+check, `step-outputs-replace`, fails a Step whose outputs add or
 append, because a Step may fire more than once in a tick and would count its results twice. Some Steps add deliberately
 and cannot fire twice, for example one gated by `update_condition` to once per scheduled solve. An entry can accept
 such a failure for one of its own classes:
@@ -215,7 +228,8 @@ accepted_findings:
 
 The finding stays on the version's record, marked with the reason, and the class is admitted. `reason` and `evidence`
 are both required; only an entry installed from git can accept a finding, only for its own classes (not a nested
-root's), and only `step-outputs-replace` (a class that does not import is never admitted). A composed version records
+root's), and only `step-outputs-replace`, `config-driven-exec` or `unsafe-deserialization` (a class that does not
+import, and source that cannot be scanned, are never admitted). A composed version records
 the acceptances it was made with, and only those apply in it: a prebuilt or shared version accepts nothing. An
 acceptance therefore takes effect with a new version, which needs the entry's next commit (usually the one that adds
 the evidence test): a version of the same commit resolves to the same lock as the one before, and is not made

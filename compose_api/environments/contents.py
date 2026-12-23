@@ -92,11 +92,13 @@ class Readings:
 
 def _findings(version: EnvironmentVersion, files: dict[str, str], interfaces: dict[str, Any]) -> list[dict[str, Any]]:
     """The generic compliance checks over what the version's image provides (environments/compliance.py, step 5)."""
-    from compose_api.environments.compliance import accept, import_findings, port_findings
+    from compose_api.environments.compliance import accept, import_findings, port_findings, source_findings
 
     roots = version_roots(version)
-    findings = port_findings(interfaces, _types(version, files), roots) + import_findings(
-        interfaces, roots, version.environment
+    findings = (
+        port_findings(interfaces, _types(version, files), roots)
+        + import_findings(interfaces, roots, version.environment)
+        + source_findings(interfaces, roots)
     )
     # a failure the version accepts stays on the record, marked, and refuses nothing (admission.standing_of)
     return [f.model_dump() for f in accept(findings, recorded_acceptances(version))]

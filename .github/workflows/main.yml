@@ -25,6 +25,26 @@ jobs:
       - name: Run checks
         run: make check
 
+  # A manifest change brings third-party source in: scan what each added or moved entry pins (registry/source_check.py).
+  # Report only for now: the findings are in this job's log, and it passes (config_scan.ENFORCED).
+  registry-source:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up the environment
+        uses: ./.github/actions/setup-python-env
+
+      - name: Scan the entries this change adds or moves
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: uv run --frozen python -m compose_api.registry.source_check --base "origin/$BASE_REF"
+
   # Merging to main deploys (Flux), so what main deploys must be exactly a release tag: newTag equals the version,
   # the tag is on this commit's history with its image pushed, and nothing Flux applies differs from the tag. A release
   # PR waits here until its tag is pushed and built. scripts/deploy-guard.sh says how each failure is fixed.
