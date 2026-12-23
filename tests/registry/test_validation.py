@@ -1,5 +1,6 @@
 """What the service accepts and refuses at submission (goal G6), with no cluster and no database."""
 
+import contextlib
 import io
 import json
 import struct
@@ -478,3 +479,307 @@ def test_an_archive_zipfile_cannot_extract_is_refused_not_raised(tmp_path: Path)
         archive.writestr(member, document(COPASI))
     with pytest.raises(SubmissionRejectedError):
         validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)
+
+
+# --- the most an upload may unpack to, and the most a document may be ----------------------------------------------
+
+LIMIT = "compose_api.registry.validation._MAX_UNPACKED_BYTES"
+DOCUMENT_LIMIT = "compose_api.registry.validation._MAX_DOCUMENT_BYTES"
+MIB = 2**20
+
+
+def _archive_of_zeros(
+    size: int, method: int = zipfile.ZIP_DEFLATED, declared: int | None = None, matching_crc: bool = False
+) -> bytes:
+    """An archive of one member, ``size`` zeros, which declares ``declared`` bytes (in its local header and in the
+    central directory) when that is given: a header written to say something else than the data holds. With
+    ``matching_crc`` the checksum is that of the declared bytes too, so nothing but the size disagrees with the data."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", method) as archive:
+        archive.writestr("data.bin", b"\0" * size)
+    raw = bytearray(buffer.getvalue())
+    if declared is not None:
+        struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + 22, declared)  # local header: uncompressed size
+        struct.pack_into("<I", raw, raw.index(b"PK\x01\x02") + 24, declared)  # central directory: the same
+        if matching_crc:
+            crc = zlib.crc32(b"\0" * declared)
+            struct.pack_into("<I", raw, raw.index(b"PK\x03\x04") + 14, crc)
+            struct.pack_into("<I", raw, raw.index(b"PK\x01\x02") + 16, crc)
+    return bytes(raw)
+
+
+def _deflated_omex(tmp_path: Path, members: dict[str, bytes], name: str = "experiment.omex") -> Path:
+    """An archive of the members, deflated: a few KiB on disk however much it unpacks to."""
+    path = tmp_path / name
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for member, data in members.items():
+            archive.writestr(member, data)
+    return path
+
+
+def _with_a_document(*archives: bytes) -> bytes:
+    """The archives as members of a bundle that also holds a composite document, so only their size can refuse it."""
+    return omex_bytes({"a.pbg": document(COPASI), **{f"member{i}.omex": a for i, a in enumerate(archives)}})
+
+
+def _peak_memory(path: Path, kind: SimulationFileType = SimulationFileType.OMEX) -> int:
+    """The most memory, in bytes, that checking the upload takes, once the manifest is loaded and cached and the
+    code has run once (so a test run alone, or under coverage, measures the same as one run after others)."""
+    import tracemalloc
+
+    with contextlib.suppress(SubmissionRejectedError):
+        validate_submission(path, kind, AddressPolicy.WARN, registry=False)
+    tracemalloc.start()
+    try:
+        with contextlib.suppress(SubmissionRejectedError):
+            validate_submission(path, kind, AddressPolicy.WARN, registry=False)
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_an_archive_that_declares_more_than_a_submission_may_unpack_is_refused(tmp_path: Path) -> None:
+    """Proposition: the check refuses an upload whose members declare more than the limit, at the real limit, before
+    any member is read. Forged, so the test holds no gigabytes."""
+    from compose_api.registry.validation import _MAX_UNPACKED_BYTES
+
+    path = tmp_path / "experiment.omex"
+    path.write_bytes(_archive_of_zeros(4096, declared=_MAX_UNPACKED_BYTES + 1))
+    with pytest.raises(SubmissionRejectedError, match="past the 64 MiB it may unpack to"):
+        validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)
+
+
+def test_an_archive_that_unpacks_past_the_limit_is_refused_without_being_unpacked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Proposition: a real zip bomb is refused before its member is decompressed, so the pod never holds it. 64 MiB
+    of zeros is 64 KiB on disk; with the limit at 1 MiB, the check must stay under 1 MiB."""
+    monkeypatch.setattr(LIMIT, MIB)
+    path = tmp_path / "experiment.omex"
+    path.write_bytes(_archive_of_zeros(64 * MIB))
+    assert path.stat().st_size < MIB
+    assert _peak_memory(path) < MIB
+    with pytest.raises(SubmissionRejectedError, match="past the 1 MiB it may unpack to"):
+        validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)
+
+
+def test_the_limit_is_shared_by_every_member(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Proposition: the limit is a sum over the members, not a bound on each: two that fit alone do not together."""
+    monkeypatch.setattr(LIMIT, 3 * MIB)
+    blob = b"\0" * (2 * MIB)
+    path = _deflated_omex(tmp_path, {"a.pbg": document(COPASI), "one.bin": blob, "two.bin": blob})
+    with pytest.raises(SubmissionRejectedError, match="past the 3 MiB it may unpack to"):
+        validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)
+
+
+def test_the_limit_is_shared_with_every_nested_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Proposition: a nested archive spends what its outer archive has left, not a budget of its own. The inner
+    archive is deflated, so the outer one is charged only a few KiB for it: with a budget of its own each archive
+    holds 2 MiB and fits 3, and only a shared budget refuses the 4 MiB in all."""
+    monkeypatch.setattr(LIMIT, 3 * MIB)
+    inner = _archive_of_zeros(2 * MIB)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as outer:
+        outer.writestr("a.pbg", document(COPASI))
+        outer.writestr("inner.omex", inner)
+        outer.writestr("two.bin", b"\0" * (2 * MIB))
+    path = tmp_path / "experiment.omex"
+    path.write_bytes(buffer.getvalue())
+    with pytest.raises(SubmissionRejectedError, match="past the 3 MiB it may unpack to"):
+        validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)
+
+
+def test_a_member_of_exactly_what_is_left_fits_and_one_byte_more_does_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Proposition: the limit is inclusive, so a legitimate archive of exactly the limit is not refused."""
+    pbg = document(COPASI)
+    monkeypatch.setattr(LIMIT, 2 * MIB)
+    exact = _deflated_omex(tmp_path, {"a.pbg": pbg, "data.bin": b"\0" * (2 * MIB - len(pbg))}, "exact.omex")
+    assert validate_submission(exact, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False) == []
+    over = _deflated_omex(tmp_path, {"a.pbg": pbg, "data.bin": b"\0" * (2 * MIB - len(pbg) + 1)}, "over.omex")
+    with pytest.raises(SubmissionRejectedError, match="would take the upload past"):
+        validate_submission(over, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)
+
+
+def test_an_archive_within_the_limit_is_still_accepted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Control: the limit refuses nothing that fits, nested or not, stored or deflated."""
+    monkeypatch.setattr(LIMIT, 8 * MIB)
+    members = {"a.pbg": document(COPASI), "data.bin": b"\0" * MIB}
+    plain = omex(tmp_path, members, "plain.omex")
+    bundle = omex(tmp_path, {"inner.omex": omex_bytes(members)}, "bundle.omex")
+    deflated = tmp_path / "deflated.omex"
+    with zipfile.ZipFile(deflated, "w", zipfile.ZIP_DEFLATED) as archive:
+        for member, data in members.items():
+            archive.writestr(member, data)
+    for path in (plain, bundle, deflated):
+        assert validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False) == []
+
+
+def test_a_declared_size_smaller_than_the_content_is_not_read_past(tmp_path: Path) -> None:
+    """Proposition: a header that understates a member does not make the check read the member whole. ``zipfile``
+    decompresses before it cuts to the declared size, so reading is bounded by asking for the declared size and no
+    more. 64 MiB of zeros declared as 100 bytes, with the checksum forged to match: accepted as the 100 bytes the
+    runner would extract, and the check never holds more than 1 MiB."""
+    path = tmp_path / "bundle.omex"
+    path.write_bytes(_with_a_document(_archive_of_zeros(64 * MIB, declared=100, matching_crc=True)))
+    assert validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False) == []
+    assert _peak_memory(path) < MIB
+
+
+def test_a_declared_size_smaller_than_the_content_fails_the_checksum(tmp_path: Path) -> None:
+    """Control: without a forged checksum the same header is refused as unreadable."""
+    path = tmp_path / "experiment.omex"
+    path.write_bytes(_archive_of_zeros(4 * MIB, declared=100))
+    with pytest.raises(SubmissionRejectedError, match="cannot be read"):
+        validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA], ids=["bzip2", "lzma"])
+def test_a_member_in_a_compression_that_cannot_be_read_within_a_bound_is_refused(tmp_path: Path, method: int) -> None:
+    """Proposition: bzip2 and lzma members are refused unread. ``zipfile`` decompresses them without a bound, so a
+    zip of about 500 bytes declaring 100 (checksum forged) took 512 MiB to read."""
+    path = tmp_path / "experiment.omex"
+    path.write_bytes(_archive_of_zeros(64 * MIB, method, declared=100, matching_crc=True))
+    assert _peak_memory(path) < MIB
+    with pytest.raises(SubmissionRejectedError, match="does not read"):
+        validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)
+
+
+def _padded_document(size: int) -> bytes:
+    """A composite document of exactly ``size`` bytes."""
+    base = json.dumps({**composite(COPASI), "pad": ""}).encode()
+    return json.dumps({**composite(COPASI), "pad": "x" * (size - len(base))}).encode()
+
+
+@pytest.mark.parametrize("where", ["bare", "member"])
+def test_documents_past_what_an_upload_may_hold_are_refused_unparsed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Proposition: a document past the limit is refused before it is parsed, in a bare file and in an archive. (A
+    list of empty objects parses to about fifty times its size.)"""
+    monkeypatch.setattr(DOCUMENT_LIMIT, MIB)
+    if where == "bare":
+        path, kind = tmp_path / "doc.pbg", SimulationFileType.PBG
+        path.write_bytes(_padded_document(2 * MIB))
+    else:
+        path, kind = omex(tmp_path, {"a.pbg": _padded_document(2 * MIB)}), SimulationFileType.OMEX
+    assert _peak_memory(path, kind) < 8 * MIB
+    with pytest.raises(SubmissionRejectedError, match="past the 1 MiB it may hold as composite documents"):
+        validate_submission(path, kind, AddressPolicy.WARN, registry=False)
+
+
+@pytest.mark.parametrize("suffix", [".pbg", ".json"])
+def test_the_documents_of_one_upload_share_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suffix: str
+) -> None:
+    """Proposition: the limit is on all the documents of an upload, whatever their suffix, because they are held at
+    once: four that are each far under it are refused when together they are not."""
+    monkeypatch.setattr(DOCUMENT_LIMIT, MIB)
+    alone = omex(tmp_path, {f"a{suffix}": _padded_document(400 * 1024)}, "one.omex")
+    assert validate_submission(alone, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False) == []
+    four = omex(tmp_path, {f"d{i}{suffix}": _padded_document(400 * 1024) for i in range(4)}, "four.omex")
+    with pytest.raises(SubmissionRejectedError, match="past the 1 MiB it may hold as composite documents"):
+        validate_submission(four, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)
+
+
+def test_the_real_document_limit_is_inclusive(tmp_path: Path) -> None:
+    """Proposition: at the limit the service really has (16 MiB), a document of exactly that size is accepted and
+    one byte more is refused."""
+    from compose_api.registry.validation import _MAX_DOCUMENT_BYTES
+
+    exact, over = tmp_path / "exact.pbg", tmp_path / "over.pbg"
+    exact.write_bytes(_padded_document(_MAX_DOCUMENT_BYTES))
+    over.write_bytes(_padded_document(_MAX_DOCUMENT_BYTES + 1))
+    assert validate_submission(exact, SimulationFileType.PBG, AddressPolicy.WARN, registry=False) == []
+    with pytest.raises(SubmissionRejectedError, match="past the 16 MiB it may hold as composite documents"):
+        validate_submission(over, SimulationFileType.PBG, AddressPolicy.WARN, registry=False)
+
+
+def test_the_limit_is_shared_down_every_level_of_nesting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Proposition: the budget reaches the third archive down, not only the second. Each archive is deflated, so the
+    ones that hold archives are charged little: the 2 MiB in the innermost and the 2 MiB beside it fit alone (3 MiB)
+    and only a budget shared all the way down refuses them together."""
+    monkeypatch.setattr(LIMIT, 3 * MIB)
+    middle = io.BytesIO()
+    with zipfile.ZipFile(middle, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("inner.omex", _archive_of_zeros(2 * MIB))
+    outer = io.BytesIO()
+    with zipfile.ZipFile(outer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("a.pbg", document(COPASI))
+        archive.writestr("mid.omex", middle.getvalue())
+        archive.writestr("two.bin", b"\0" * (2 * MIB))
+    path = tmp_path / "experiment.omex"
+    path.write_bytes(outer.getvalue())
+    with pytest.raises(SubmissionRejectedError, match="past the 3 MiB it may unpack to"):
+        validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)
+
+
+def test_a_compression_that_cannot_be_read_within_a_bound_is_refused_inside_a_nested_archive(tmp_path: Path) -> None:
+    """Proposition: the compression rule holds in every archive an upload nests, not only the outermost."""
+    inner = _archive_of_zeros(MIB, zipfile.ZIP_BZIP2)
+    path = tmp_path / "experiment.omex"
+    path.write_bytes(_with_a_document(inner))
+    with pytest.raises(SubmissionRejectedError, match="does not read"):
+        validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)
+
+
+@pytest.mark.parametrize("kind", [SimulationFileType.OMEX, SimulationFileType.PBG])
+def test_an_upload_longer_than_a_submission_may_be_is_refused_unread(tmp_path: Path, kind: SimulationFileType) -> None:
+    """Proposition: a file past what a submission may unpack to is refused before it is read whole, and one of
+    exactly that length is not refused for its length (a sparse file, so the test holds no 64 MiB)."""
+    from compose_api.registry.validation import _MAX_UNPACKED_BYTES
+
+    over, exact = tmp_path / f"over.{kind.value}", tmp_path / f"exact.{kind.value}"
+    for path, size in ((over, _MAX_UNPACKED_BYTES + 1), (exact, _MAX_UNPACKED_BYTES)):
+        with path.open("wb") as f:
+            f.truncate(size)
+    assert _peak_memory(over, kind) < MIB
+    with pytest.raises(SubmissionRejectedError, match="is larger than the 64 MiB a submission may be"):
+        validate_submission(over, kind, AddressPolicy.WARN, registry=False)
+    with pytest.raises(SubmissionRejectedError) as refused:  # not a document, but not too long
+        validate_submission(exact, kind, AddressPolicy.WARN, registry=False)
+    assert "larger than" not in str(refused.value)
+
+
+def test_a_bare_model_is_not_read_whole(tmp_path: Path) -> None:
+    """Proposition: a model of any length is accepted without being read whole: only its start tells it from
+    anything else, so a model over 64 MiB (a spatial or genome-scale one) is not refused for its size."""
+    from compose_api.registry.validation import _MAX_UNPACKED_BYTES
+
+    path = tmp_path / "model.sbml"
+    path.write_bytes(b"<sbml/>")
+    with path.open("r+b") as f:
+        f.truncate(_MAX_UNPACKED_BYTES + MIB)
+    assert _peak_memory(path, SimulationFileType.SBML) < MIB
+    assert validate_submission(path, SimulationFileType.SBML, AddressPolicy.WARN, registry=False) == []
+
+
+def test_a_nested_archive_is_charged_for_its_own_bytes_as_well_as_its_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Proposition: an archive held in memory to be read counts against the limit, not only what is in it. The inner
+    archive is stored, 2 MiB on its own, and holds 2 MiB: only the 2 MiB for the archive, and the 2 MiB for its
+    member, refuse it at 3 MiB."""
+    monkeypatch.setattr(LIMIT, 3 * MIB)
+    inner = omex_bytes({"one.bin": b"\0" * (2 * MIB)})
+    path = _deflated_omex(tmp_path, {"a.pbg": document(COPASI), "inner.omex": inner})
+    with pytest.raises(SubmissionRejectedError, match="past the 3 MiB it may unpack to"):
+        validate_submission(path, SimulationFileType.OMEX, AddressPolicy.WARN, registry=False)
+
+
+@pytest.mark.parametrize("preamble", [b"", b"\xef\xbb\xbf", b" \n" * 5000, b"\xef\xbb\xbf" + b" " * 10_000])
+def test_a_bare_model_may_start_with_a_byte_order_mark_and_whitespace(tmp_path: Path, preamble: bytes) -> None:
+    """Control: what the whole-file check let through, the start-of-file check still does."""
+    path = tmp_path / "model.sbml"
+    path.write_bytes(preamble + b"<sbml/>")
+    assert validate_submission(path, SimulationFileType.SBML, AddressPolicy.WARN, registry=False) == []
+
+
+def test_a_bare_model_with_an_archive_appended_far_from_its_start_is_refused(tmp_path: Path) -> None:
+    """Proposition: whether a bare model is also an archive is read where an archive ends, not in the start of the
+    file that is read to see it is XML: a model that is 70,000 bytes before a zip begins is still refused."""
+    path = tmp_path / "model.sbml"
+    path.write_bytes(b"<sbml/>" + b"x" * 70_000 + omex_bytes({"a.pbg": document(COPASI)}))
+    with pytest.raises(SubmissionRejectedError, match="not an SBML"):
+        validate_submission(path, SimulationFileType.SBML, AddressPolicy.WARN, registry=False)
