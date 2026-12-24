@@ -210,7 +210,13 @@ def test_a_prebuilt_image_prints_what_it_holds_between_markers(tmp_path: Path, m
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     monkeypatch.setattr(build_k8s, "SCRATCH_DIR", str(scratch))
-    env = {**os.environ, build_k8s.INSTALLED_ENV: _b64(build_k8s._INSTALLED), build_k8s.DESCRIBE_ENV: _b64(DESCRIBE)}
+    env = {
+        **os.environ,
+        build_k8s.INSTALLED_ENV: _b64(build_k8s._INSTALLED),
+        build_k8s.DESCRIBE_ENV: _b64(DESCRIBE),
+        build_k8s.SOURCE_SCAN_ENV: _b64(build_k8s._source_scan()),
+        build_k8s.SCAN_FAILED_ENV: _b64(build_k8s._SCAN_FAILED),
+    }
     result = _bash(build_k8s.prebuilt_inspect_script(INSPECTION), env)
     assert result.returncode == 0, result.stderr
     files = build_k8s.read_inspection_log(result.stdout)
@@ -240,7 +246,12 @@ def test_the_inspection_job_runs_the_image_unprivileged_with_nothing_mounted() -
     assert spec.automount_service_account_token is False
     assert [v.name for v in spec.volumes] == ["scratch"] and spec.volumes[0].empty_dir is not None
     env = {e.name: _unb64(e.value) for e in container.env}
-    assert env == {build_k8s.INSTALLED_ENV: build_k8s._INSTALLED, build_k8s.DESCRIBE_ENV: DESCRIBE}
+    assert env == {
+        build_k8s.INSTALLED_ENV: build_k8s._INSTALLED,
+        build_k8s.DESCRIBE_ENV: DESCRIBE,
+        build_k8s.SOURCE_SCAN_ENV: build_k8s._source_scan(),
+        build_k8s.SCAN_FAILED_ENV: build_k8s._SCAN_FAILED,
+    }
     assert job.metadata.labels["compose-api-build"] == "inspect-aaaa-x"  # where its log is found
 
 

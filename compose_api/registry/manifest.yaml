@@ -176,12 +176,12 @@ entries:
   # environment lists it, so a run that uses its classes beside another entry's gets an environment made for both.
   - id: viva-basic-processes
     package: viva-basic-processes
-    # not on PyPI; v0.4.0 (f9ea4bd, the merge of #5) adds TimeSeriesStep and installs as viva-basic-processes
-    source: https://github.com/vivarium-collective/viva-basic-processes/tree/f9ea4bd35f1ab94e4a8e9e715eaf78da0d04fcc4
-    commit: f9ea4bd35f1ab94e4a8e9e715eaf78da0d04fcc4
+    # pinned by commit: 0.4.2 (b14175a); installs as viva-basic-processes
+    source: https://github.com/vivarium-collective/viva-basic-processes/tree/b14175abf180a488043ee5b420d9e319a8981622
+    commit: b14175abf180a488043ee5b420d9e319a8981622
     install:
       git: https://github.com/vivarium-collective/viva-basic-processes
-      commit: f9ea4bd35f1ab94e4a8e9e715eaf78da0d04fcc4
+      commit: b14175abf180a488043ee5b420d9e319a8981622
     module_roots:
       - viva_basic_processes
     level: tested
@@ -199,6 +199,10 @@ entries:
         zero-order hold, read by a MathExpressionStep at the same instant, against values computed by hand. Both cases
         passed through compose-api's runner and compliance.evaluate on process-bigraph 1.9.1 and bigraph-schema 1.8.1
         with the package at f9ea4bd.
+      - >-
+        Moved to 0.4.2 (b14175a) on 2026-12-24: MathExpressionStep parses its expressions with a fixed set of math
+        functions, and the version also adds viva-basic-processes #7's ensemble steps. Both cases pass with compose-api's
+        runner on process-bigraph 1.9.1 and bigraph-schema 1.8.1 with the package at b14175a.
 
   # --- ODE/SBML ---
   # viva-biomodels: HELD, not added. Reasons: a workspace (bypass-selection), no Process classes (only Steps),
