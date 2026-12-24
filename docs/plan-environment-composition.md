@@ -136,10 +136,13 @@
   default version, and admission uses that version's standing (step 5c), as now.
 - **D7.4 A mash-up is created when nothing covers the set.** Every entry must be `tested` in the manifest. The lock
   runs while the request waits (about 15 s), so a conflict is a **409 with pixi's explanation** before anything is
-  recorded. The build and the compliance runs follow in the background, and the run waits in the queue until the
-  image is ready, as a run on a new version of `registry_env` would.
+  recorded. The build and the compliance runs follow in the background. A mash-up that combines separate entries is held:
+  the run is refused (409), and no run uses the version until an environment administrator makes it the default
+  (`PUT /registry/environments/{name}/default`). One entry with the `library` entries it `requires` (a component and its
+  engines) combines nothing: its mash-up is the default at once, and the run waits in
+  the queue until its image is ready, as a run on a new version of `registry_env` would.
 - **D7.5 Who may cause a mash-up build.** Only a signed-in caller, while anyone may *use* a mash-up that
-  exists. A build runs registry code as root on the privileged builder for a few minutes, so an anonymous request
+  has a default version. A build runs registry code as root on the privileged builder for a few minutes, so an anonymous request
   should not be able to start one; C5 said anyone, so this narrows it. At most two implicit builds run at a time, and
   the same entry set is never built twice (the identity is the set).
 - **D7.6 Naming.** `mash-<first 10 hex of sha256 of the sorted entry ids>`; the environment records its entries, and
@@ -385,6 +388,8 @@
        twice: a later run uses it, or is told it failed (409). Nothing is made for a run validation would refuse (an
        unsafe address, a class under no entry). An administrator makes a mash-up's later versions with
        `environments create` (D7.7).
+     - *Changed since:* a mash-up that combines separate entries is no longer made the default when a run makes
+       it; it is held for an administrator (D7.4).
      - *Live, 7b-4 (2026-10-26, 0.7.51):* a signed-in run of COPASI's phase-cycle step beside Intervention,
        MathExpressionStep and Clock, naming no environment, made `mash-0a364f43c1` (pbsim-common, its four engines,
        viva-basic-processes) with the lock in the request (7.9 s). It built in about a minute, the run completed

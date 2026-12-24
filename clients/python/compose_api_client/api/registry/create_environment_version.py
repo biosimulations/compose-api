@@ -127,7 +127,9 @@ def sync_detailed(
     repository (its head
     or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you
     and the other
-    environment administrators** until one makes it the default.
+    environment administrators** until one makes it the default. A mash-up's later version is restricted
+    the same way,
+    whatever its entries (D7.7).
 
     An environment administrator makes any version. A builder (`environment_builder_role`) may make a
     **user version**
@@ -189,7 +191,9 @@ def sync(
     repository (its head
     or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you
     and the other
-    environment administrators** until one makes it the default.
+    environment administrators** until one makes it the default. A mash-up's later version is restricted
+    the same way,
+    whatever its entries (D7.7).
 
     An environment administrator makes any version. A builder (`environment_builder_role`) may make a
     **user version**
@@ -246,7 +250,9 @@ async def asyncio_detailed(
     repository (its head
     or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you
     and the other
-    environment administrators** until one makes it the default.
+    environment administrators** until one makes it the default. A mash-up's later version is restricted
+    the same way,
+    whatever its entries (D7.7).
 
     An environment administrator makes any version. A builder (`environment_builder_role`) may make a
     **user version**
@@ -306,7 +312,9 @@ async def asyncio(
     repository (its head
     or behind it; never a fork's), for `updates: branches`, which makes a version **runnable only by you
     and the other
-    environment administrators** until one makes it the default.
+    environment administrators** until one makes it the default. A mash-up's later version is restricted
+    the same way,
+    whatever its entries (D7.7).
 
     An environment administrator makes any version. A builder (`environment_builder_role`) may make a
     **user version**

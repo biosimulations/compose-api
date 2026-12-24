@@ -33,7 +33,7 @@ from compose_api.environments.source_credentials import PrivateSource
 from compose_api.registry import manifest as manifest_module
 from compose_api.registry.manifest import load_manifest
 from compose_api.simulation import build_k8s
-from compose_api.simulation.models import JobType, SimulationRequest, SimulatorVersion, Visibility
+from compose_api.simulation.models import JobType, SimulationRequest, SimulatorVersion, VersionState, Visibility
 from tests.fixtures.mash_up_fixtures import Locks
 from tests.fixtures.private_source_fixtures import TOKEN, FakeGitHub, RecordingBuilds, serialized
 
@@ -202,10 +202,26 @@ def _answer(response: httpx.Response, *names: str) -> tuple[int, str]:
     return response.status_code, text
 
 
+async def _approved(database_service: DatabaseServiceSQL, name: str, number: int = 1) -> None:
+    """As an administrator approving a mash-up's first version would, once its build finished: the `builds` fixture
+    never finishes it for real, so this stands in for both."""
+    environments_db = database_service.get_environments_db()
+    version = await environments_db.get_by_number(name, number)
+    assert version is not None
+    await environments_db.set_state(version.database_id, VersionState.READY)
+    await environments_db.set_default(name, version.database_id)
+
+
 async def _holders_mash_up(as_caller: Any, database_service: DatabaseServiceSQL) -> tuple[int, int]:
-    """The holder's run of the private class beside a public one: a mash-up made for it, its version recording the
-    role and the run stamped with it. Its simulator gets a build record, so the build status route has one to show."""
+    """The holder's run of the private class beside a public one: a mash-up made for it, refused (409) until an
+    administrator approves it (two entries or more are held), approved here,
+    then the same submission runs: its version recording the role, and the run stamped with it. Its simulator gets a
+    build record, so the build status route has one to show."""
     as_caller(HOLDER)
+    async with _client() as client:
+        first = await _submit(client, DOSE, MABOSS)
+    assert first.status_code == 409, first.text
+    await _approved(database_service, PRIVATE_MASH_UP)
     async with _client() as client:
         made = await _submit(client, DOSE, MABOSS)
     assert made.status_code == 200, made.text
@@ -506,9 +522,9 @@ async def test_a_build_given_no_token_fails_its_version_and_says_why(
     fake_github.lifetime = datetime.timedelta(minutes=50)  # the run's token will not do for the build
     as_caller(HOLDER)
     async with _client() as client:
-        assert (await _submit(client, DOSE, MABOSS)).status_code == 200
+        assert (await _submit(client, DOSE, MABOSS)).status_code == 409  # held
     environments_db = database_service.get_environments_db()
-    version = await environments_db.get_default(PRIVATE_MASH_UP)
+    version = await environments_db.get_by_number(PRIVATE_MASH_UP, 1)
     assert version is not None and version.simulator_id is not None
     simulator = await database_service.get_simulator_db().get_simulator(version.simulator_id)
     assert simulator is not None

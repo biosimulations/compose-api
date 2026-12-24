@@ -51,20 +51,30 @@ def _archive(case: compliance.Case, directory: Path) -> Path:
     return archive
 
 
-async def start(database_service: DatabaseService, version: EnvironmentVersion) -> int:
-    """Submit every case of the version's entries to run in it: how many. A version that is not composed (its image
-    is not run by compose-api's runner) has none."""
+async def start(database_service: DatabaseService, version: EnvironmentVersion, *, missing_only: bool = False) -> int:
+    """Submit every case of the version's entries to run in it (``missing_only``: those with no run recorded): how many.
+    A version that is not composed (its image is not run by compose-api's runner) has none. One submission of a
+    version's cases at a time, across API processes, so that two never both find a case missing."""
+    if version.runtime_contract != pixi.RUNTIME_CONTRACT:
+        return 0
+    async with database_service.get_simulator_db().container_lock(f"compliance:{version.database_id}"):
+        return await _submit(database_service, version, missing_only)
+
+
+async def _submit(database_service: DatabaseService, version: EnvironmentVersion, missing_only: bool) -> int:
     from compose_api.dependencies import get_required_job_monitor, get_required_simulation_service
     from compose_api.simulation.handlers import run_simulation
 
-    if version.runtime_contract != pixi.RUNTIME_CONTRACT:
-        return 0
     jobs = BackgroundTasks()
     submitted = 0
     environments_db = database_service.get_environments_db()
+    recorded = await environments_db.compliance_runs(version.database_id) if missing_only else []
+    done = {(run.entry, run.case) for run in recorded}
     try:
         for entry in member_entries(version):
             for case in compliance.load_cases(entry):
+                if (entry, case.name) in done:
+                    continue
                 problems = compliance.case_problems(case)
                 if problems:
                     logger.warning(f"compliance case {entry}/{case.name} cannot run: {problems}")
@@ -97,7 +107,8 @@ async def start(database_service: DatabaseService, version: EnvironmentVersion) 
                 submitted += 1
     finally:
         await jobs()
-    logger.info(f"{version.label}: {submitted} compliance cases submitted")
+    if submitted or not missing_only:
+        logger.info(f"{version.label}: {submitted} compliance cases submitted")
     return submitted
 
 
