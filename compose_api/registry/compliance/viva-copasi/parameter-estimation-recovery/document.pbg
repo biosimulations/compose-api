@@ -1,0 +1,44 @@
+{
+    "state": {
+        "param_est": {
+            "_type": "step",
+            "address": "local:viva_copasi.processes.ParameterEstimationStep",
+            "config": {
+                "model_source": "repressilator.xml",
+                "reference_species": ["LacI protein", "TetR protein", "cI protein"],
+                "reference_duration": 100.0,
+                "reference_intervals": 100,
+                "param_overrides": {"n": 1.0},
+                "fit_params": [
+                    {"name": "n", "lower": 0.5, "upper": 4.0, "start": 1.0}
+                ]
+            },
+            "inputs": {},
+            "outputs": {
+                "fitted": ["fitted"],
+                "objective": ["objective"],
+                "rms": ["rms"],
+                "resim_rmsd": ["resim_rmsd"],
+                "solution": ["solution"]
+            }
+        },
+        "emitter": {
+            "_type": "step",
+            "address": "local:RAMEmitter",
+            "config": {
+                "emit": {
+                    "fitted": "map[float]",
+                    "objective": "float",
+                    "rms": "float",
+                    "resim_rmsd": "float"
+                }
+            },
+            "inputs": {
+                "fitted": ["fitted"],
+                "objective": ["objective"],
+                "rms": ["rms"],
+                "resim_rmsd": ["resim_rmsd"]
+            }
+        }
+    }
+}

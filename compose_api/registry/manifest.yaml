@@ -210,12 +210,17 @@ entries:
     # the service runs; pbsim-common's UTC steps take this one's output_times, selections, tolerances and model_in.
     # Until the two are reconciled.
     alternative_to: pbsim-common
-    # v0.2.2 on main (confirmed with gh). pbg_copasi, the deprecation shim, is not a module root.
-    source: https://github.com/vivarium-collective/viva-copasi/tree/937ff132f2e8c755248a38a7440067f8d1871001
-    commit: 937ff132f2e8c755248a38a7440067f8d1871001
+    # Pinned to v0.3.0 on PyPI, the first release to carry the ParameterEstimationStep fix
+    # (viva-copasi#45): overwrite-typed PE outputs (so step-outputs-replace passes) + ignore the
+    # empty experiment_data that fill() injects (so a document-driven fit builds a real reference).
+    # 0.3.0 also replaces viva-copasi's own git dependency on engine-core with the PyPI release
+    # viva-engine-core, so the composed environment resolves entirely from PyPI with no git source.
+    # pbg_copasi, the deprecation shim, is not a module root.
+    source: https://pypi.org/project/viva-copasi/0.3.0/
+    version: "0.3.0"
     install:
-      git: https://github.com/vivarium-collective/viva-copasi
-      commit: 937ff132f2e8c755248a38a7440067f8d1871001
+      pypi: viva-copasi
+      version: "0.3.0"
     module_roots:
       - viva_copasi
     # numeric_result and the other types its steps' ports use; the runner registers no package's build_core
@@ -246,6 +251,20 @@ entries:
         pinned pixi image for linux-64; `pixi install --frozen` installed it; and its compliance case passed through
         compose-api's runner in that environment, both for this group alone and in one set holding all seven
         framework entries.
+      - >-
+        The pin moved past v0.2.2 (937ff13) to the PE fix (viva-copasi#45, merged to main as 18dce9a). A second compliance case,
+        registry/compliance/viva-copasi/parameter-estimation-recovery, runs ParameterEstimationStep on the
+        repressilator (BIOMD0000000012): it simulates a reference from the model's own n = 2.0, breaks n to 1.0
+        via param_overrides, and fits it back. The case passed end to end through a process-bigraph Composite
+        (PE step -> RAMEmitter) with process-bigraph 1.11.2 / bigraph-schema 1.8.x, Python 3.12, macOS — objective
+        ~ 4e-13, re-simulation RMSD ~ 4e-8, recovered Values[n] ~ 2.0. At the previous pin the step could not be
+        certified: its outputs were bare float/map[float] (refused by step-outputs-replace), and bigraph-schema's
+        fill() of an absent experiment_data to {} made a document-driven fit build an empty reference; #45 fixes both.
+      - >-
+        The pin moved from the git commit 18dce9a to the PyPI release viva-copasi 0.3.0 (same code; 0.3.0 is 18dce9a
+        plus the version bump and the engine-core -> viva-engine-core PyPI repin). The install is now `pypi` + exact
+        `version`, so the composed environment resolves from PyPI with no git source: viva-copasi 0.3.0 pulls
+        viva-engine-core 0.2.0 (the UTC/steady-state contract, formerly a git engine-core dependency) from PyPI.
 
   - id: viva-tellurium
     package: viva-tellurium
