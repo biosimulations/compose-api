@@ -27,6 +27,16 @@ prefixes a document may set: its top-level ``environment`` mapping (beside ``sta
 the model is imported, for a component that reads its settings from the environment (v2ecoli's DnaA switches). A name
 outside the prefixes, or a mapping where an image declares none, fails the run before anything else happens.
 
+PyTables unpickles a pickled HDF5 attribute, or a VLArray of Python objects (what pandas writes for an object
+column), when a file is read, so a crafted mesh or store would run code (CVE-2026-134019). Before anything imports the
+model, the runner turns that off for the files its process opens afterwards (``tables.parameters.ALLOW_PICKLE``, which
+PyTables gains in 3.12): a pickled attribute then reads as raw bytes and an object column refuses to read, even one the
+run wrote itself, and so does a pandas store in ``table`` format, whose metadata pandas pickles. Workers started by fork
+keep the setting; workers started by spawn or forkserver, and subprocesses, start from PyTables' default, as does a file
+a component opens with ``allow_pickle=True``. An environment without PyTables, with one older than 3.12, or with one
+that cannot be imported (so nothing can open a file through it) is unchanged; there the service's upload check
+(``registry/uploads.py``) is the only defence.
+
 ``COMPOSE_CHECKPOINT_SECONDS``, above 0 (compose-api's job sets it from its ``checkpoint_seconds``), keeps what a
 stopped run had: every that many seconds, and once more on SIGTERM (a time limit, ``scancel``), the rows each emitter
 keeps in memory (RAMEmitter's ``history``) are written to the results file, which the finished run replaces with its
@@ -44,6 +54,8 @@ import contextlib
 import datetime
 import hashlib
 import importlib
+import importlib.metadata
+import importlib.util
 import json
 import os
 import re
@@ -148,6 +160,26 @@ def apply_environment(document: dict[str, Any], environ: dict[str, str] | None =
         else:
             raise TypeError(f"`environment` value of {name} must be a string, number or boolean")
     target.update(values)
+
+
+def refuse_pickles() -> bool:
+    """Turn off PyTables' unpickling for the files this process opens from now on; whether it was turned off. A
+    PyTables older than 3.12 is not imported (it has no switch, and an image may carry one that no longer imports);
+    one that fails to import cannot open a file either."""
+    if importlib.util.find_spec("tables") is None:
+        return False
+    with contextlib.suppress(importlib.metadata.PackageNotFoundError):
+        release = re.match(r"(\d+)\.(\d+)", importlib.metadata.version("tables"))
+        if release and (int(release[1]), int(release[2])) < (3, 12):
+            return False
+    try:
+        parameters: Any = importlib.import_module("tables.parameters")  # PyTables has no type stubs
+    except ImportError:
+        return False
+    if not hasattr(parameters, "ALLOW_PICKLE"):
+        return False
+    parameters.ALLOW_PICKLE = False
+    return True
 
 
 def build_core() -> object:
@@ -283,6 +315,7 @@ def run(path: Path, output: Path, interval: float) -> Path | None:
         sweep_dir.mkdir()
         document = load_document(path, workdir)
         apply_environment(document)  # before anything imports the model: its settings are read when it is imported
+        refuse_pickles()  # before the model opens any file
         # A component that writes a sweep of its own (v2ecoli's batch step) writes it under the results directory it is
         # given, which is copied into the output when the run ends. It starts empty and is not the working directory:
         # the archive's files are unpacked there, and a component may read back what it finds in its own sweep, which

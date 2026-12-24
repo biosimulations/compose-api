@@ -6,6 +6,7 @@ group's, the release composed environments install) and, when uv can fetch it, o
 import asyncio
 import hashlib
 import importlib.metadata
+import importlib.util
 import json
 import os
 import shlex
@@ -714,3 +715,119 @@ async def test_a_run_stopped_by_slurm_keeps_its_rows_so_far(
         if job_id is not None:
             await ssh.run_command(f"scancel {job_id}")
         await ssh.run_command(f"rm -rf {shlex.quote(str(experiment))}")
+
+
+READS_THE_PICKLE_SWITCH = """\
+import tables.parameters
+from process_bigraph import Process
+
+ALLOWED = getattr(tables.parameters, "ALLOW_PICKLE", True)  # read when the model is imported, as Composite builds it
+
+
+class Counter(Process):
+    config_schema = {"rate": "float", "data": "string"}
+
+    def inputs(self):
+        return {"count": "float"}
+
+    def outputs(self):
+        return {"count": "float"}
+
+    def update(self, state, interval):
+        return {"count": 1.0 if ALLOWED else 0.0}
+"""
+
+
+def _stand_in_tables(workdir: Path, parameters: str, version: str | None = None, error: str = "") -> None:
+    """A stand-in for PyTables on the run's path: `tables.parameters`, the module every newly opened file takes its
+    ALLOW_PICKLE default from (PyTables 3.12, `tables/file.py`), with or without a dist-info naming its version."""
+    (workdir / "tables").mkdir()
+    (workdir / "tables" / "__init__.py").write_text(f"raise {error}('importing this build fails')\n" if error else "")
+    (workdir / "tables" / "parameters.py").write_text(parameters)
+    if version is not None:
+        info = workdir / f"tables-{version}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: tables\nVersion: {version}\n")
+
+
+@pytest.mark.parametrize(
+    ("parameters", "version", "counts"),
+    [
+        ("ALLOW_PICKLE = True\n", None, [0.0, 0.0, 0.0]),
+        ("ALLOW_PICKLE = True\n", "3.12.0", [0.0, 0.0, 0.0]),
+        ("", None, [0.0, 1.0, 2.0]),
+    ],
+)
+def test_pytables_unpickling_is_off_before_the_model_is_imported(
+    workdir: Path, parameters: str, version: str | None, counts: list[float]
+) -> None:
+    """Where PyTables has the switch, the model sees it off from the moment it is imported; where it has none (3.11 and
+    before), the run goes on unchanged. The real library's effect is a later test, which needs PyTables 3.12."""
+    (workdir / "counter_mod.py").write_text(READS_THE_PICKLE_SWITCH)
+    _stand_in_tables(workdir, parameters, version)
+    (workdir / "doc.pbg").write_text(json.dumps({"state": _document()}))
+    _run([sys.executable], workdir, "run", "doc.pbg", "-o", "out", "-n", "2")
+    assert _counts(workdir / "out") == counts
+
+
+# An old one raising anything but ImportError shows it is never imported; a broken one raises what a failed build does.
+@pytest.mark.parametrize(("version", "error"), [("3.11.1", "RuntimeError"), (None, "ImportError")])
+def test_an_old_or_broken_pytables_does_not_stop_a_run(workdir: Path, version: str | None, error: str) -> None:
+    """A PyTables older than 3.12 is not imported at all, and one that fails to import cannot open a file: a model that
+    never touches HDF5 runs as before."""
+    _stand_in_tables(workdir, "ALLOW_PICKLE = True\n", version, error)
+    (workdir / "doc.pbg").write_text(json.dumps({"state": _document()}))
+    _run([sys.executable], workdir, "run", "doc.pbg", "-o", "out", "-n", "2")
+    assert _counts(workdir / "out") == [0.0, 2.0, 4.0]
+
+
+READS_AN_ATTRIBUTE = """\
+from pathlib import Path
+
+import tables
+from process_bigraph import Process
+
+
+class Counter(Process):
+    config_schema = {"rate": "float", "data": "string"}
+
+    def inputs(self):
+        return {"count": "float"}
+
+    def outputs(self):
+        return {"count": "float"}
+
+    def update(self, state, interval):
+        with tables.open_file(self.config["data"], "r") as store:
+            store.root._v_attrs.description
+        return {"count": 1.0}
+"""
+
+
+class _Touch:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def __reduce__(self) -> tuple[object, tuple[str]]:
+        return (os.system, (f"touch {shlex.quote(str(self.path))}",))
+
+
+def test_a_pickled_hdf5_attribute_does_not_run_when_the_model_reads_it(workdir: Path) -> None:
+    """CVE-2026-134019's proof of concept, read by a component under the runner: with PyTables 3.12 the attribute comes
+    back as bytes and nothing runs. Skipped where the installed PyTables has no ALLOW_PICKLE (3.11 and before)."""
+    tables = pytest.importorskip("tables")
+    if not hasattr(tables.parameters, "ALLOW_PICKLE"):
+        pytest.skip(f"PyTables {tables.__version__} has no ALLOW_PICKLE (3.12 adds it)")
+    sentinel = workdir / "ran"
+    with tables.open_file(workdir / "mesh.h5", "w") as store:
+        store.root._v_attrs.description = _Touch(sentinel)
+    (workdir / "counter_mod.py").write_text(READS_AN_ATTRIBUTE)
+    (workdir / "doc.pbg").write_text(json.dumps({"state": _document(str(workdir / "mesh.h5"))}))
+    _run([sys.executable], workdir, "run", "doc.pbg", "-o", "out", "-n", "1")
+    assert not sentinel.exists()
+
+
+def test_refuse_pickles_without_pytables_changes_nothing() -> None:
+    if importlib.util.find_spec("tables") is not None:
+        pytest.skip("PyTables is installed here")
+    assert runner.refuse_pickles() is False
