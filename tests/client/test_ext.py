@@ -19,7 +19,7 @@ from compose_api_client.ext import (
     ServerError,
 )
 from compose_api_client.ext import session as session_module
-from compose_api_client.ext._policy import UnsafeRequestError, _DestinationGuard
+from compose_api_client.ext._policy import Operation, UnsafeRequestError, _Answer, _DestinationGuard, classify_failure
 from compose_api_client.ext.errors import NetworkError
 
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -135,6 +135,16 @@ def test_errors_map_to_types() -> None:
         with pytest.raises(ServerError) as se:
             s.statuses([7, 8])
         assert se.value.detail == "upstream down"
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+@pytest.mark.parametrize("replayable", [True, False])
+def test_an_unavailable_api_advises_a_retry_only_when_resending_is_safe(status: int, replayable: bool) -> None:
+    op = Operation("DELETE", "/simulations/7", replayable=replayable)
+    message = classify_failure(op, _Answer(status, None, httpx.Headers())).message
+    assert message.startswith(f"the API is unavailable (HTTP {status} from DELETE /simulations/7)")
+    assert ("try again later" in message) is replayable
+    assert ("The request may or may not have taken effect" in message) is not replayable
 
 
 def test_download_saves_or_extracts(tmp_path: Path) -> None:
