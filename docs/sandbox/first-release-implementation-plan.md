@@ -42,6 +42,9 @@ plan argues from it and cites its sections as §n.
 - Tests never branch on `slurm_backend.kind`; backend differences are fields on `SlurmBackend`.
 - `override_settings` skips validators; validator tests construct `Settings(...)` directly.
 - mypy `--strict`, ruff (line length 120). `git add` new files before `make check`.
+- Upload limits that already apply to every route (`registry/validation.py`, #657): an archive ≤ 64 MiB, both as
+  uploaded and unpacked; its composite documents ≤ 16 MiB in total; members stored or deflated only. Sandbox code reads
+  an upload only through `validation._archive_members` and `_documents`, never with `zipfile` directly.
 - Proposed limits (§6.3, §6.8): glue ≤ 32 modules, ≤ 256 KiB each, ≤ 1 MiB total; output archive ≤ 512 MiB, ≤ 128 MiB
   per file, ≤ 10,000 members; raw sandbox run directory kept 7 days after a failed or rejected collection.
 - **Commits:** each task ends with a commit step. Under this repository's rules a commit needs the user's explicit
@@ -70,7 +73,7 @@ New package `compose_api/sandbox/`, one responsibility per module:
 | File | Responsibility |
 |---|---|
 | `sandbox/config.py` | `sandbox_configured(settings)` |
-| `sandbox/contract.py` | Launch helper contract v1: constants, `SandboxRequest`, `RunResult` (shared by job script, fake run command docs, collector) |
+| `sandbox/contract.py` | Launch helper contract v1: constants, VM profiles, the SLURM time limit, `SandboxRequest`, `RunResult` (shared by job script, fake run command docs, collector) |
 | `sandbox/glue.py` | Scan an upload for glue modules and glue addresses |
 | `sandbox/routing.py` | `decide_route`, `check_sandbox_version` (pure) |
 | `sandbox/job_script.py` | `SandboxJob`, `sandbox_job_script` (pure) |
@@ -95,29 +98,45 @@ Modified: `config.py`, `authorization.py`, `simulation/models.py`, `registry/val
 
 ### Task 1: Record the decisions and write the launch helper contract (C0)
 
+**Status (2026-12-22):** written and committed on branch `docs/sandbox-launch-helper-contract`; waiting for review on its
+pull request (step 4b). The review happens there, so step 5 comes before it. Tasks 2, 4, 6, 11 to 13 and 16 to 21 were
+updated the same day to match the contract. Where this plan and the contract still differ, the contract is right.
+Tasks 7, 9 and 21 were updated on 2026-12-23 for the upload limits that release 0.7.141 (#657) added.
+
 **Files:**
 - Modify: `docs/sandbox/background-goals-and-strategy.md` (the "Decisions to settle" table rows G7, private catalog,
-  specifying components, client routing), `docs/goals.md` (G6 row line 104, G7 row line 105), `docs/strategy.md`
-  (decision 3, lines 176–196)
+  specifying components, client routing; the private catalog section; the "Suggested first discussion" paragraph),
+  `docs/goals.md` (G6 row line 104, G7 row line 105), `docs/strategy.md` (decision 3, and "The untrusted runtime" in
+  §8), `docs/grant/trd3/tracking/DEVIATIONS.md` (D4, proposed), `docs/README.md` (the sandbox row)
 - Create: `docs/sandbox/launch-helper-contract.md`
+- Delete: `docs/sandbox/FIRECRACKER_CLAUDE_HANDOFF.md`, `docs/sandbox/CLAUDE_CODE_PROMPT.md` (the discussion they
+  prepared is finished)
 
 **Interfaces:**
 - Produces: contract v1 text whose constants Task 6 copies exactly: `CONTRACT_VERSION = 1`; files `request.json`,
   `input/`, `output.tar`, `guest.log`, `result.json`; run command exit codes `0` ok, `64` contract mismatch, `65`
-  refused, `66` infrastructure failure, `67` cleanup failed; `STOP_GRACE_SECONDS = 120`; glue switch
+  refused, `66` infrastructure failure, `67` cleanup failed; `SETUP_SECONDS = 300`, `COLLECT_SECONDS = 120`,
+  `SPARE_SECONDS = 60` and `CANCEL_SECONDS = 20`; the size limits; the `default` VM profile; glue switch
   `COMPOSE_RUNNER_GLUE=1`; the `result.json` fields of `RunResult` (Task 6).
 
-- [ ] **Step 1:** In the strategy's table, mark the four open rows *Decided (Novrus, 2026-12-20/21; for Jim's review)*
+- [x] **Step 1:** In the strategy's table, mark the four open rows *Decided (Novrus, 2026-12-20/21; for Jim's review)*
   with the answers from §2 of the design, and link the design. Strike nothing else.
-- [ ] **Step 2:** Add a dated note to `docs/goals.md` G6 and G7 and to strategy decision 3: the sandbox is one service,
+- [x] **Step 2:** Add a dated note to `docs/goals.md` G6 and G7 and to strategy decision 3: the sandbox is one service,
   one backend (a SLURM partition); untrusted code runs only there (link §2).
-- [ ] **Step 3:** Write `docs/sandbox/launch-helper-contract.md` from §7: the two programs, the `sudo` rule, the
+- [x] **Step 2a (added 2026-12-22):** Update the text those decisions made out of date: the private catalog section
+  and "Suggested first discussion" in the sandbox strategy, and "The untrusted runtime" in strategy §8. Draft D4 in
+  `DEVIATIONS.md` as PROPOSED, since goals.md §6 sends goal changes there. Jim accepts or rejects it, and an accepted
+  entry gets its `Agreed by` line and loses the PROPOSED mark.
+- [x] **Step 3:** Write `docs/sandbox/launch-helper-contract.md` from §7: the two programs, the `sudo` rule, the
   version check, invocation (`<run command> run --run-dir D --disk-sha256 H --profile P --wall-seconds S`, and
   `<run command> version` printing the integer), inputs, guest rules, outputs, the `RunResult` JSON schema, exit codes,
   SLURM tracking requirements, stopping, cleanup and host requirements.
-- [ ] **Step 4:** Verify: `uv run pre-commit run --files docs/sandbox/*.md docs/goals.md docs/strategy.md` passes.
-  The human gate is review by Jim and the host-track owner.
-- [ ] **Step 5: Commit** `docs(sandbox): record first-release decisions and the launch helper contract`
+- [x] **Step 4a:** Verify: `uv run pre-commit run --files docs/sandbox/*.md docs/goals.md docs/strategy.md` passes, and
+  the same for `docs/README.md` and `docs/grant/trd3/tracking/DEVIATIONS.md`. So does `uv run mkdocs build -s`.
+- [ ] **Step 4b:** The human gate: review by Jim (D4, the 2026-12-22 decisions in design §2, and the contract) and by the
+  host-track owner, who isn't named yet. If Jim accepts D4, fill in its `Agreed by` line and remove PROPOSED before
+  merging.
+- [x] **Step 5: Commit** `docs(sandbox): record first-release decisions and the launch helper contract`
 
 ---
 
@@ -133,8 +152,8 @@ Modified: `config.py`, `authorization.py`, `simulation/models.py`, `registry/val
   `sandbox_mode: Literal["off", "fake", "slurm"] = "off"`, `sandbox_submit_user: str = ""`,
   `sandbox_submit_key_path: str = ""`, `sandbox_submit_known_hosts: str | None = None`,
   `sandbox_slurm_partition: str = ""`, `sandbox_slurm_qos: str = ""`, `sandbox_run_command: str = ""`,
-  `sandbox_profile: str = "default"`, `sandbox_vm_cpus: int = 1`, `sandbox_vm_memory_mib: int = 2048`,
-  `sandbox_helper_overhead_mib: int = 512`, `sandbox_max_time_limit_minutes: int = 60`, `sandbox_max_active: int = 4`,
+  `sandbox_profile: str = "default"` (a name in the contract's `PROFILES`, Task 6, which holds the CPU and memory
+  numbers), `sandbox_max_time_limit_minutes: int = 60` (the workflow's own time), `sandbox_max_active: int = 4`,
   `sandbox_requester_cap: int = 2`, `sandbox_storage_cap_bytes: int = 10 * 1024**3`,
   `sandbox_collector: Literal["k8s", "local"] = "k8s"`, `sandbox_uid: int = 0` (the sandbox account's uid, for the
   owner check in Task 17), `sandbox_raw_retention_days: int = 7`
@@ -231,7 +250,8 @@ the role, `/auth/me` lists `simulations:submit-untrusted`.
   - `SandboxAdmission(open: bool, changed_by: str | None, reason: str | None, changed_at: datetime | None)`
   - `DiskState(StrEnum): PREPARING="preparing", READY="ready", FAILED="failed"`
   - `SandboxDisk(environment_version_id: int, state: DiskState, sha256: str | None, size_bytes: int | None, job_name: str | None, error: str | None)`
-  - `SandboxCollection(simulation_id: int, hpcrun_id: int, slurm_state: str, collector_handle: str | None, finished: bool)`
+  - `SandboxCollection(simulation_id: int, hpcrun_id: int, slurm_state: str, slurm_exit_code: str | None, collector_handle: str | None, finished: bool)`
+    (`slurm_exit_code` is `sacct`'s, for example `66:0`)
 - Produces (tables):
   - `sandbox_admission`: a singleton with `CheckConstraint("id = 1")`, like `ORMDeployment`.
   - `sandbox_disk`: unique `environment_version_id`.
@@ -334,13 +354,20 @@ body `{"open": false, "reason": null}`.
 
 **Files:**
 - Create: `compose_api/sandbox/contract.py`
-- Test: `tests/sandbox/test_contract.py`
+- Modify: `compose_api/sandbox/config.py`
+- Test: `tests/sandbox/test_contract.py`, `tests/sandbox/test_config.py`
 
 **Interfaces:**
 - Produces:
   - `CONTRACT_VERSION: Final = 1`; `REQUEST_FILE = "request.json"`; `INPUT_DIR = "input"`;
     `OUTPUT_ARCHIVE = "output.tar"`; `GUEST_LOG = "guest.log"`; `RESULT_FILE = "result.json"`;
-    `GLUE_ENV = "COMPOSE_RUNNER_GLUE"`; `STOP_GRACE_SECONDS = 120`; `MAX_RESULT_BYTES = 64 * 1024`.
+    `GLUE_ENV = "COMPOSE_RUNNER_GLUE"`.
+  - Times: `SETUP_SECONDS = 300`; `COLLECT_SECONDS = 120`; `SPARE_SECONDS = 60`; `CANCEL_SECONDS = 20`.
+  - Sizes: `MAX_OUTPUT_BYTES = 512 * 1024**2`; `MAX_LOG_BYTES = 10 * 1024**2`; `MAX_RESULT_BYTES = 64 * 1024`.
+  - `@dataclass(frozen=True) Profile(vm_cpus: int, vm_memory_mib: int, scratch_gib: int, job_cpus: int, job_memory_mib: int)`;
+    `PROFILES: Final = {"default": Profile(1, 2048, 4, 2, 2560)}`. A profile's numbers never change under the same name.
+  - `def slurm_time_limit_minutes(wall_seconds: int) -> int`: the workflow's time plus `SETUP_SECONDS`,
+    `COLLECT_SECONDS` and `SPARE_SECONDS`, rounded up to a minute.
   - `class ExitCode(IntEnum): OK=0, CONTRACT_MISMATCH=64, REFUSED=65, INFRASTRUCTURE=66, CLEANUP_FAILED=67`.
   - `class SandboxRequest(BaseModel)`: `contract: int`, `input_name: str`, `file_type: str`, `end_time: float`,
     `batch: bool`, `checkpoint_seconds: int`, `traceparent: str`.
@@ -350,8 +377,10 @@ body `{"open": false, "reason": null}`.
     `log_bytes: int`, `log_sha256: str | None`, `started_at: str | None`, `ended_at: str | None`.
   - `def parse_result(data: bytes) -> RunResult`: raises `ValueError` above `MAX_RESULT_BYTES`, on invalid JSON, on
     duplicate keys, or on a schema mismatch.
+- Changes: `sandbox_configured` (Task 2) is also false when `sandbox_profile` isn't in `PROFILES`.
 
-- [ ] **Step 1: Write the failing tests:** a round trip of a valid `RunResult`; `parse_result` rejects
+- [ ] **Step 1: Write the failing tests:** `slurm_time_limit_minutes(60) == 9` and `slurm_time_limit_minutes(3600) == 68`;
+  an unknown `sandbox_profile` means not configured; a round trip of a valid `RunResult`; `parse_result` rejects
   `b'{"contract":1,"contract":1,...}'` (duplicate keys), an unknown field, a string `exit_code` and 65 KiB of
   whitespace.
 - [ ] **Step 2:** Run `uv run python -m pytest tests/sandbox/test_contract.py -v`. Expected: FAIL.
@@ -376,7 +405,8 @@ body `{"open": false, "reason": null}`.
   - `@dataclass(frozen=True) GlueScan(modules: tuple[GlueModule, ...], addresses: frozenset[str], problems: tuple[str, ...])`,
     with property `present -> bool` (modules or addresses) and `digests() -> dict[str, str]` (name → sha256).
   - `def scan_glue(path: Path, file_type: SimulationFileType) -> GlueScan`. `addresses` holds the targets
-    `glue.<module>.<Class>` named by `local:` addresses, in string or dict form.
+    `glue.<module>.<Class>` named by `local:` addresses, in string or dict form. It raises `SubmissionRejectedError` for
+    an upload that is over the upload limits or can't be read, as `validate_submission` does.
 - Modifies: `validate_submission`, `find_violations`, `check_address`, `class_targets`, `unregistered_violations` and
   `unprovided_violations` each gain a keyword `glue: frozenset[str] = frozenset()`. A target in `glue` is skipped by
   the registry checks only; `_unsafe_reason` still runs first, so `local:!glue.x.Y` stays `always_rejected`.
@@ -412,6 +442,12 @@ def test_an_address_naming_a_missing_module_is_a_problem(tmp_path: Path) -> None
 def test_limits(tmp_path: Path) -> None:
     members = {f"glue/m{i}.py": b"" for i in range(33)}
     assert "at most 32 glue modules" in scan_glue(_omex(tmp_path, {"doc.pbg": _doc(), **members}), SimulationFileType.OMEX).problems[0]
+
+@pytest.mark.parametrize("member", ["glue/units.py", "data.csv"])
+def test_an_archive_that_unpacks_past_the_upload_limit_is_refused(tmp_path: Path, member: str) -> None:
+    omex = _omex(tmp_path, {"doc.pbg": _doc(), member: b"#" * (65 * 1024**2)})  # deflated: about 64 KiB on disk
+    with pytest.raises(SubmissionRejectedError, match="64 MiB"):
+        scan_glue(omex, SimulationFileType.OMEX)
 ```
 
 In `test_validation_glue.py`: `validate_submission(..., glue=frozenset({"glue.units.C"}))` returns no violation for
@@ -420,9 +456,13 @@ In `test_validation_glue.py`: `validate_submission(..., glue=frozenset({"glue.un
 
 - [ ] **Step 2:** Run `uv run python -m pytest tests/sandbox/test_glue.py tests/registry/test_validation_glue.py -v`.
   Expected: FAIL.
-- [ ] **Step 3:** Implement `scan_glue` over `zipfile` for the top level. Use `validation._archive_members` (depth ≥ 1)
-  to find `glue/` inside nested archives, and `validation._documents` / `_addresses` / `_split_address` for addresses.
-  Enforce the limits while reading. Thread `glue` through the validation functions.
+- [ ] **Step 3:** Implement `scan_glue` over `validation._archive_members(validation._read_upload(path), path.name)`, which
+  reads the top level and nested archives within the upload limits. Don't open the archive with `zipfile`: the scan runs
+  on every upload before it is validated, so it must not read more than the check would. Each name starts with
+  `<path.name>/`; without that prefix, `glue/…` is at the top and any other `…/glue/…` is a problem. Turn
+  `validation._READ_FAILURES` into `SubmissionRejectedError`, as `find_unsafe_files` does. Use `validation._documents` /
+  `_addresses` / `_split_address` for addresses. Enforce the glue limits while reading. Thread `glue` through the
+  validation functions.
 - [ ] **Step 4:** Run the tests and `tests/api/test_submission_rejection.py`. Expected: PASS, with rejection behaviour
   unchanged.
 - [ ] **Step 5: Commit** `feat(sandbox): scan uploads for run-local glue`
@@ -563,6 +603,7 @@ Add to `test_cli.py`: `invoke("run", doc, "--sandbox")` sends `execution=sandbox
   Expected: FAIL.
 - [ ] **Step 3:** Wire the router. After reading the upload, it scans the glue and gathers the routing inputs (stored
   bytes only when the caller is signed in). Then it calls `decide_route`.
+  - If the scan raises `SubmissionRejectedError`: unlink the upload and answer 400, as for `validate_submission`.
   - On `Refused`: unlink the upload and raise `HTTPException(status, reason)`.
   - On `Sandboxed`:
     1. Infer with `allow_build=False` when nothing was named.
@@ -644,18 +685,24 @@ def test_bang_glue_still_fails_even_with_the_switch(workdir: Path) -> None: ...
   - API mount side: `get_internal_sandbox_run_dir(experiment_id: str, namespace: Namespace) -> Path`, which is
     `Path(internal_mount_dir) / "sandbox" / namespace.value / "runs" / experiment_id`.
 - Produces (`job_script`):
-  - `@dataclass(frozen=True) SandboxJob(job_name: str, run_dir: str, partition: str, qos: str, cpus: int, memory_mib: int, time_limit_minutes: int, run_command: str, disk_sha256: str, profile: str)`.
+  - `@dataclass(frozen=True) SandboxJob(job_name: str, run_dir: str, partition: str, qos: str, cpus: int, memory_mib: int, wall_seconds: int, run_command: str, disk_sha256: str, profile: str)`.
   - `def sandbox_job_script(job: SandboxJob) -> str`.
-  - The job's wall budget is `time_limit_minutes * 60 - STOP_GRACE_SECONDS`.
+  - `wall_seconds` is the workflow's own time and goes to `--wall-seconds` unchanged. The `#SBATCH --time` header is
+    `slurm_time_limit_minutes(wall_seconds)` (Task 6). The job is submitted with `#SBATCH --no-requeue`.
 
 - [ ] **Step 1: Write the failing tests** (pattern: `tests/observability/test_job_script.py`, running bash with a fake
   command on `PATH`):
 
 ```python
-def test_headers_request_the_sandbox_partition_and_the_vm_plus_overhead() -> None:
+def test_headers_request_the_sandbox_partition_and_the_profiles_job_size() -> None:
     text = sandbox_job_script(JOB)
     assert "#SBATCH --partition=sandbox" in text and "#SBATCH --mem=2560M" in text and "#SBATCH --output=/r/x/job.out" in text
+    assert "#SBATCH --cpus-per-task=2" in text and "#SBATCH --time=68" in text and "#SBATCH --no-requeue" in text
     assert "singularity" not in text and "results.zip" not in text and "events/" not in text
+
+def test_a_one_minute_run_keeps_its_whole_minute() -> None:
+    text = sandbox_job_script(replace(JOB, wall_seconds=60))
+    assert "--wall-seconds 60" in text and "#SBATCH --time=9" in text
 
 def test_a_contract_mismatch_exits_64_before_running(tmp_path: Path) -> None:
     rc, calls = _run_script(tmp_path, fake_version="2")
@@ -663,12 +710,12 @@ def test_a_contract_mismatch_exits_64_before_running(tmp_path: Path) -> None:
 
 def test_the_run_command_gets_only_generated_arguments(tmp_path: Path) -> None:
     rc, calls = _run_script(tmp_path, fake_version="1")
-    assert rc == 0 and calls == ["version", f"run --run-dir /r/x --disk-sha256 {'a'*64} --profile default --wall-seconds 3480"]
+    assert rc == 0 and calls == ["version", f"run --run-dir /r/x --disk-sha256 {'a'*64} --profile default --wall-seconds 3600"]
 
 def test_sigterm_is_forwarded_and_the_run_commands_exit_code_kept(tmp_path: Path) -> None: ...
 ```
 
-`JOB` has `memory_mib=2560` (2048 + 512) and `time_limit_minutes=60`.
+`JOB` has the `default` profile's `cpus=2` and `memory_mib=2560`, and `wall_seconds=3600`.
 
 - [ ] **Step 2:** Run `uv run python -m pytest tests/sandbox/test_job_script.py -v`. Expected: FAIL.
 - [ ] **Step 3:** Implement the helpers and the template: SBATCH headers, `set -euo pipefail`, version check, the run
@@ -700,9 +747,17 @@ def test_sigterm_is_forwarded_and_the_run_commands_exit_code_kept(tmp_path: Path
     sandbox_slurm_partition="sandbox", sandbox_slurm_qos="sandbox",
     sandbox_run_command="/usr/local/bin/fc-compose-run", sandbox_uid=30001, sandbox_collector="local")`.
   - Fake run command behaviour, selected by `/data/fake-sandbox-behavior`. The default is `ok`; the others are `fail`,
-    `hang`, `symlink-output`, `symlink-run-dir`, `bad-tar`, `oversize` and `forged-result`. `ok` writes
-    `output.tar`, holding `output/results_fake.pber` (a fixed JSON emitter table derived from the input's sha256), a
-    `guest.log`, and a valid `result.json`. It is bash only; the image has no process-bigraph.
+    `hang`, `symlink-output`, `symlink-run-dir`, `bad-tar`, `oversize`, `too-large`, `refuse` and `forged-result`. It is
+    bash only; the image has no process-bigraph.
+    - `ok` writes `output.tar`, holding `output/results_fake.pber` (a fixed JSON emitter table derived from the input's
+      sha256), a `guest.log`, and a valid `result.json`. It makes the archive with the contract's `tar` command.
+    - `fail` writes the same files with `exit_code: 1`, and exits 0.
+    - `hang` prints one line and never finishes. The fake enforces `--wall-seconds` itself, as the real one does;
+      otherwise a 1-minute test would wait for SLURM's 9-minute limit. At that limit it writes `guest.log` and a
+      `result.json` with `stopped: "deadline"`, no `output.tar`, and exits 0.
+    - On SIGTERM, whatever the behaviour, it does the same with `stopped: "cancelled"`.
+    - `oversize` has one member above the per-file limit. `too-large` writes no `output.tar` and reports `output_bytes`
+      above `MAX_OUTPUT_BYTES`. `refuse` writes nothing and exits 65.
 
 - [ ] **Step 1: Write the failing tests** (`@pytest.mark.slurm`):
 
@@ -718,6 +773,10 @@ async def test_the_sandbox_account_cannot_traverse_the_ordinary_tree(sandbox_bac
 async def test_the_fake_run_command_honours_the_contract(sandbox_backend: SandboxBackend) -> None:
     # write request.json and input/ into a run dir as the sandbox account, run `fc-compose-run run …`, then
     # parse_result(result.json) is valid and output.tar lists output/results_fake.pber
+
+async def test_the_fake_run_command_stops_at_the_wall_time_and_on_sigterm(sandbox_backend: SandboxBackend) -> None:
+    # with `hang`: `--wall-seconds 2` gives stopped == "deadline"; SIGTERM gives "cancelled". Both exit 0 and leave
+    # guest.log and result.json but no output.tar
 ```
 
 Use `SSHService.run_command` as the existing SLURM tests do.
@@ -750,12 +809,13 @@ Use `SSHService.run_command` as the existing SLURM tests do.
   - `class SandboxSimulationService(SimulationServiceHpc)` with `__init__(self, ssh_provider: SSHProvider = get_sandbox_ssh_service)`.
   - `submit_sandbox_job(simulation: Simulation, experiment_id: str, correlation_id: str, *, disk_sha256: str, staged_on_store: bool) -> int`.
     It is a separate method, because adding a required argument to the inherited `submit_simulation_job` would break
-    mypy's override check; that inherited method raises `NotImplementedError("use submit_sandbox_job")`. The job's time
-    limit is `min(request.time_limit_minutes or slurm_time_limit_minutes, sandbox_max_time_limit_minutes)`, and its
-    memory is `sandbox_vm_memory_mib + sandbox_helper_overhead_mib`. Steps:
+    mypy's override check; that inherited method raises `NotImplementedError("use submit_sandbox_job")`. The workflow's
+    time is `min(request.time_limit_minutes or slurm_time_limit_minutes, sandbox_max_time_limit_minutes)` minutes, which
+    is `SandboxJob.wall_seconds` in seconds; SLURM's limit is longer (Task 11). The job's CPUs and memory are the
+    profile's `job_cpus` and `job_memory_mib` (Task 6). Steps:
     1. Create `get_sandbox_run_dir(experiment_id)/input`.
     2. Upload the input, read locally (through `images.internal_path` when staged on the store), to
-       `input/<job_name>.<suffix>`.
+       `input/<job_name>.<suffix>`. It is the only file there: glue modules stay inside the submitted archive.
     3. Write `request.json` (`SandboxRequest`).
     4. Upload `sandbox_job_script(...)`, then `sbatch --parsable`.
   - `find_simulation_job` and `cancel_simulation_job` are inherited and run as the sandbox account.
@@ -879,7 +939,7 @@ In `test_submission_scheduling.py`:
     `async states(self, external_ids: list[str]) -> dict[str, SlurmJob]`. Pending and running states pass through.
     For a terminal SLURM state it calls `begin_collection` and returns that job with `job_state="RUNNING"`, so the
     generic writer changes nothing.
-  - `HPCDatabaseService.begin_collection(external_id: str, slurm_state: str, end_time: str | None) -> bool`: in one
+  - `HPCDatabaseService.begin_collection(external_id: str, slurm_state: str, slurm_exit_code: str | None, end_time: str | None) -> bool`: in one
     transaction, insert `sandbox_collection` (do nothing on conflict) and set the submission state to COLLECTING.
 
 - [ ] **Step 1: Write the failing tests** (pattern: `tests/simulation/test_monitor_backends.py` with a fake
@@ -887,6 +947,7 @@ In `test_submission_scheduling.py`:
   - a sandbox run reported `COMPLETED` by sacct stays `RUNNING` in `hpcrun`, its submission is `collecting`, and
     `sandbox_collection.slurm_state == "COMPLETED"`;
   - `TIMEOUT` behaves the same, with `slurm_state == "TIMEOUT"`;
+  - a `FAILED` job with exit code `66:0` stores `slurm_exit_code == "66:0"`;
   - a second poll does not duplicate anything;
   - `ingest_candidates()` never returns a sandbox run.
 - [ ] **Step 2:** Run `uv run python -m pytest tests/sandbox/test_poller.py -v`. Expected: FAIL.
@@ -908,18 +969,26 @@ In `test_submission_scheduling.py`:
   - `class CollectionError(Exception)`; `LINE_PREFIX = "sandbox collection: "`.
   - `@dataclass(frozen=True) AcceptedFile(path: str, size: int, sha256: str)`.
   - `class CollectionManifest(BaseModel)`: `files: list[AcceptedFile]`, `result: RunResult | None`,
-    `results_zip_sha256: str`, `guest_log_bytes: int`.
-  - `def stage(run_dir: Path, scratch: Path, owner_uid: int) -> None`: refuses a symlinked or non-directory `run_dir`,
-    opens each of the three files with `O_NOFOLLOW`, requires a regular file owned by `owner_uid`, and enforces size
-    bounds.
-  - `def validate(scratch: Path, *, max_bytes: int, max_file_bytes: int, max_members: int) -> CollectionManifest`:
-    reads `output.tar` member by member without extracting. It writes accepted files under `scratch/accepted/output/`,
-    builds `scratch/accepted/results.zip`, copies `guest.log`, parses `result.json` with `parse_result`, and writes
-    `scratch/accepted/.collection.json`.
-  - `def copy(scratch: Path, experiment_dir: Path, run_dir: Path, *, log_only: bool) -> None`: partial files plus
-    renames, refuses paths outside `output/`, `results.zip`, `guest.log` and `.collection.json`, then removes `run_dir`
-    without following links. With `log_only` (a timed-out, cancelled or failed job, §6.9) it publishes only `guest.log`
-    and `.collection.json`.
+    `results_zip_sha256: str | None`, `guest_log_bytes: int | None` (null for a file that isn't published).
+  - `log_only` below means that SLURM's state for the job isn't `COMPLETED` (§6.9). Such a job may have left any of the
+    three files behind, or none.
+  - `def stage(run_dir: Path, scratch: Path, owner_uid: int, *, log_only: bool) -> None`: refuses a symlinked or
+    non-directory `run_dir`, opens each file that is there with `O_NOFOLLOW`, requires a regular file owned by
+    `owner_uid`, and enforces the contract's size limits. With `log_only`, any file may be missing and `output.tar` is not
+    copied. Otherwise only `output.tar` may be missing; `validate` decides whether that is right.
+  - `def validate(scratch: Path, *, max_bytes: int, max_file_bytes: int, max_members: int, log_only: bool) -> CollectionManifest`:
+    parses `result.json` with `parse_result`, copies `guest.log` if there is one, and writes
+    `scratch/accepted/.collection.json`. Then:
+    - with `log_only`, or when `stopped` isn't `exited`, it never opens `output.tar` and accepts no output files;
+    - otherwise it reads `output.tar` member by member without extracting, writes accepted files under
+      `scratch/accepted/output/` and builds `scratch/accepted/results.zip`. A workflow that ended with an error is
+      treated the same way, so its files are published too;
+    - a missing `output.tar` after `exited` fails the collection. If `output_bytes` is above `max_bytes`, the reason is
+      "the output is larger than the 512 MiB limit";
+    - an invalid `result.json` fails the collection, or with `log_only` counts as missing.
+  - `def copy(scratch: Path, experiment_dir: Path, run_dir: Path) -> None`: publishes exactly what `validate` accepted,
+    through partial files plus renames, refuses paths outside `output/`, `results.zip`, `guest.log` and
+    `.collection.json`, then removes `run_dir` without following links.
   - `def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int`: subcommands `fence`
     (reuses `artifact_extract.fence`), `stage`, `validate` and `copy`, with parameters from env (`RUN_DIR`, `SCRATCH`,
     `EXPERIMENT_DIR`, `OWNER_UID`, `LOG_ONLY`, limits). It prints `LINE_PREFIX + reason` on failure.
@@ -933,13 +1002,16 @@ In `test_submission_scheduling.py`:
     (_fifo("output/f"), "output/f: only regular files and directories are accepted"),
     (_file("../escape", b""), "../escape: paths must stay under output/"),
     (_file("/abs", b""), "/abs: paths must stay under output/"),
-    (_file("output/.hidden", b""), "output/.hidden: hidden names are not accepted"),
+    (_file("output/.hidden", b""), "output/.hidden: hidden names are not accepted directly under output/"),
+    (_sparse("output/s"), "output/s: sparse files are not accepted"),
 ])
 def test_validate_rejects_the_whole_archive(tmp_path: Path, member: tarfile.TarInfo, reason: str) -> None:
     scratch = _scratch(tmp_path, [_file("output/ok.csv", b"1"), member])
     with pytest.raises(CollectionError, match=re.escape(reason)):
-        validate(scratch, max_bytes=MB, max_file_bytes=MB, max_members=10)
+        validate(scratch, max_bytes=MB, max_file_bytes=MB, max_members=10, log_only=False)
     assert not (scratch / "accepted").exists()
+
+def test_hidden_names_inside_folders_are_accepted(tmp_path: Path) -> None: ...      # output/run.fenics/.zattrs (Zarr)
 
 def test_case_collisions_and_duplicates_are_rejected(tmp_path: Path) -> None: ...   # output/A.csv + output/a.csv; Review Focus 5
 def test_limits_name_the_limit(tmp_path: Path) -> None:                              # Review Focus 5
@@ -952,11 +1024,20 @@ def test_a_valid_archive_is_accepted_and_copy_publishes_it(tmp_path: Path) -> No
     # manifest lists output/ok.csv with its size and sha256; results.zip contains exactly ok.csv; after copy the
     # experiment dir has output/ok.csv, results.zip, guest.log, .collection.json and run_dir is gone
 def test_log_only_publishes_nothing_but_the_guest_log(tmp_path: Path) -> None: ...  # no output/, no results.zip
+def test_log_only_accepts_missing_files(tmp_path: Path) -> None: ...                # each of the three, and all of them
+
+@pytest.mark.parametrize("stopped", ["deadline", "cancelled", "killed"])
+def test_a_run_that_did_not_finish_needs_no_archive(tmp_path: Path, stopped: str) -> None: ...  # guest.log only
+def test_a_finished_run_without_an_archive_fails(tmp_path: Path) -> None: ...        # "output.tar is missing"
+def test_output_over_the_limit_names_the_limit(tmp_path: Path) -> None: ...          # Review Focus 5
+def test_a_failed_workflows_files_are_published(tmp_path: Path) -> None: ...         # exit_code=1: output/ and the log
 ```
 
 - [ ] **Step 2:** Run `uv run python -m pytest tests/sandbox/test_collect.py -v`. Expected: FAIL.
 - [ ] **Step 3:** Implement. Use `tarfile.open(mode="r|")` (stream) and check each `TarInfo` before reading its
-  bytes. Use `os.open(..., O_RDONLY | O_NOFOLLOW)` with `os.fstat`.
+  bytes. Check `TarInfo.sparse` as well as `isreg()`, because a sparse member counts as a regular file. Accept the
+  member `output` itself. Limit the total unpacked size as well as the archive's. Use
+  `os.open(..., O_RDONLY | O_NOFOLLOW)` with `os.fstat`.
 - [ ] **Step 4:** Run. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(sandbox): stage, validate and copy a sandbox run's output`
 
@@ -975,6 +1056,7 @@ def test_log_only_publishes_nothing_but_the_guest_log(tmp_path: Path) -> None: .
   - `def collection_job(name: str, site: BuildSite, *, run_dir: Path, experiment_dir: Path, owner_uid: int, image: str, max_bytes: int, log_only: bool) -> V1Job`:
     - init containers `fence`, `stage` and `validate`, main container `copy`, all running
       `[ARTIFACT_PYTHON, "-m", "compose_api.sandbox.collect", <step>]`;
+    - `log_only` reaches `stage` and `validate` as `LOG_ONLY`;
     - `validate` and `fence` mount nothing but scratch; `stage` mounts the store read-only; `copy` mounts it read-write;
     - `automount_service_account_token=False`, no secret volumes, the pod label
       `{ARTIFACT_NETWORK_LABEL: ARTIFACT_NETWORK_NONE}`, every capability dropped, a read-only root filesystem,
@@ -990,8 +1072,9 @@ def test_log_only_publishes_nothing_but_the_guest_log(tmp_path: Path) -> None: .
     and `rehash` read `get_internal_experiment_dir` on the API mount; rehash reads files without parsing them.
   - `class LocalCollector(Collector)` (tests and dev only; refused in prod by Task 2's validator). It works over the
     service SSH identity:
-    1. A remote check (`[ -d D ] && [ ! -L D ]`, regular non-link files, owner uid via `stat -c %u`).
-    2. `scp_download` into a local scratch directory, then `collect.validate` locally.
+    1. A remote check (`[ -d D ] && [ ! -L D ]`, regular non-link files, owner uid via `stat -c %u`), with `stage`'s
+       rules for missing files.
+    2. `scp_download` of the files that are there into a local scratch directory, then `collect.validate` locally.
     3. `scp_upload` of the accepted tree to `get_slurm_sim_experiment_dir`.
     4. Remote `rm -rf -- <run_dir>`.
 
@@ -1036,7 +1119,8 @@ Add `K8sCollector.state` with a fake `K8sBuilds`: a failed `validate` log line b
   `DatasetsDatabaseService.register(simulation_id, hpcrun_id, records: list[ArtifactRecord]) -> int`,
   `record_api_event(database_service, run, event, payload, level=...)`
 - Produces:
-  - `def final_status(slurm_state: str, result: RunResult | None, published: bool) -> tuple[JobStatus, str | None]`.
+  - `def final_status(slurm_state: str, slurm_exit_code: str | None, result: RunResult | None, published: bool) -> tuple[JobStatus, str | None]`.
+    For a job SLURM reports `FAILED` with one of the contract's exit codes, the reason says what that code means.
   - `async def publish(database_service: DatabaseService, collector: Collector, submission: Submission, run: HpcRun) -> tuple[JobStatus, str | None]`.
   - `HPCDatabaseService.claim_collections(owner: str, lease_seconds: int, limit: int) -> list[Submission]`.
   - `HPCDatabaseService.finish_collection(simulation_id: int, owner: str, status: JobStatus, reason: str | None) -> bool`:
@@ -1051,20 +1135,27 @@ Add `K8sCollector.state` with a fake `K8sBuilds`: a failed `validate` log line b
 - [ ] **Step 1: Write the failing tests**
 
 ```python
-@pytest.mark.parametrize("slurm,result,published,expected", [
-    ("COMPLETED", OK_RESULT, True, (JobStatus.COMPLETED, None)),
-    ("COMPLETED", OK_RESULT, False, (JobStatus.FAILED, "results could not be published")),
-    ("FAILED", OK_RESULT, True, (JobStatus.FAILED, "SLURM reported the job FAILED")),      # result.json cannot override SLURM
-    ("TIMEOUT", None, False, (JobStatus.TIMEOUT, None)),
-    ("CANCELLED", None, False, (JobStatus.CANCELLED, None)),
-    ("OUT_OF_MEMORY", None, False, (JobStatus.OUT_OF_MEMORY, None)),
-    ("COMPLETED", OK_RESULT.model_copy(update={"stopped": "deadline"}), True, (JobStatus.TIMEOUT, None)),
-    ("COMPLETED", OK_RESULT.model_copy(update={"out_of_memory": True}), True, (JobStatus.OUT_OF_MEMORY, None)),
-    ("COMPLETED", OK_RESULT.model_copy(update={"exit_code": 1}), True, (JobStatus.FAILED, "the workflow exited with code 1")),
-    ("COMPLETED", None, False, (JobStatus.FAILED, "the sandbox returned no valid result.json")),
+@pytest.mark.parametrize("slurm,code,result,published,expected", [
+    ("COMPLETED", "0:0", OK_RESULT, True, (JobStatus.COMPLETED, None)),
+    ("COMPLETED", "0:0", OK_RESULT, False, (JobStatus.FAILED, "results could not be published")),
+    ("FAILED", "1:0", OK_RESULT, True, (JobStatus.FAILED, "SLURM reported the job FAILED")),      # result.json cannot override SLURM
+    ("FAILED", "64:0", None, True, (JobStatus.FAILED, "the sandbox node has another version of the launch helper contract")),
+    ("FAILED", "65:0", None, True, (JobStatus.FAILED, "the sandbox refused the run")),
+    ("FAILED", "66:0", None, True, (JobStatus.FAILED, "the sandbox node failed")),
+    ("FAILED", "67:0", OK_RESULT, True, (JobStatus.FAILED, "the sandbox node could not clean up after the run")),
+    ("TIMEOUT", "0:15", None, False, (JobStatus.TIMEOUT, None)),
+    ("TIMEOUT", "0:0", OK_RESULT.model_copy(update={"stopped": "cancelled"}), True, (JobStatus.TIMEOUT, None)),
+    ("CANCELLED", "0:15", None, False, (JobStatus.CANCELLED, None)),
+    ("OUT_OF_MEMORY", "0:125", None, False, (JobStatus.OUT_OF_MEMORY, None)),
+    ("COMPLETED", "0:0", OK_RESULT.model_copy(update={"stopped": "deadline"}), True, (JobStatus.TIMEOUT, None)),
+    ("COMPLETED", "0:0", OK_RESULT.model_copy(update={"stopped": "killed", "out_of_memory": True}), True, (JobStatus.OUT_OF_MEMORY, None)),
+    ("COMPLETED", "0:0", OK_RESULT.model_copy(update={"exit_code": 137, "out_of_memory": True}), True, (JobStatus.OUT_OF_MEMORY, None)),
+    ("COMPLETED", "0:0", OK_RESULT.model_copy(update={"stopped": "killed"}), True, (JobStatus.FAILED, "the sandbox VM stopped unexpectedly")),
+    ("COMPLETED", "0:0", OK_RESULT.model_copy(update={"exit_code": 1}), True, (JobStatus.FAILED, "the workflow exited with code 1")),
+    ("COMPLETED", "0:0", None, False, (JobStatus.FAILED, "the sandbox returned no valid result.json")),
 ])
-def test_final_status(slurm, result, published, expected) -> None:
-    assert final_status(slurm, result, published) == expected
+def test_final_status(slurm, code, result, published, expected) -> None:
+    assert final_status(slurm, code, result, published) == expected
 ```
 
 `publish` tests, with a fake `Collector`:
@@ -1072,7 +1163,8 @@ def test_final_status(slurm, result, published, expected) -> None:
   registers no datasets;
 - a valid manifest registers one dataset per output file plus `results.zip`, the input (attributes include
   `glue: {"units": "…"}`), and `guest.log` (kind `log`, display name "Guest log (produced inside the sandbox)").
-  It records `job.start`, `job.end` and `artifact.written` API events.
+  It records `job.start`, `job.end` and `artifact.written` API events;
+- a manifest with no output files registers only the input and, if there is one, `guest.log`.
 
 `test_end_to_end.py` (`@pytest.mark.slurm`; `sandbox_backend`, `database_service`, `http_api_client`, admission open,
 a READY disk):
@@ -1080,9 +1172,11 @@ a READY disk):
   until the status is final;
 - the status is `completed`, `GET /simulation/results/file` returns a zip containing `results_fake.pber`, and the
   run's labels include `execution=sandbox`;
-- with `/data/fake-sandbox-behavior` set to `symlink-output`, `bad-tar`, `oversize` or `forged-result`, the run is
-  `failed` with the matching reason and no `results.zip` exists (Review Focus 5);
-- with `hang` and a 1-minute limit, the run is `timeout`.
+- with `/data/fake-sandbox-behavior` set to `symlink-output`, `bad-tar`, `oversize`, `too-large`, `refuse` or
+  `forged-result`, the run is `failed` with the matching reason and no `results.zip` exists (Review Focus 5);
+- with `fail`, the run is `failed` and its output files and `guest.log` are published;
+- with `hang` and a 1-minute limit, the run is `timeout` soon after the minute, and only `guest.log` is published;
+- with `hang` and a cancel, the run is `cancelled`, and only `guest.log` is published.
 
 Also test: `sweep_raw_runs` sends exactly that `find` command (fake SSH), and a sandbox results download logs the
 retrieval line (`caplog`).
@@ -1090,10 +1184,12 @@ retrieval line (`caplog`).
 - [ ] **Step 2:** Run `uv run python -m pytest tests/sandbox/test_publish.py -v`. Expected: FAIL.
 - [ ] **Step 3:** Implement:
   - `run_once` also claims collections up to the free slots. `_collect` starts the collector if there is no handle,
-    with `log_only=slurm_state != "COMPLETED"`, and stores the handle with `set_collector_handle`. While the collector is running it releases and defers. On failure it
-    finishes FAILED with the collector's reason. On success it calls `publish`, then `finish_collection`.
+    with `log_only=slurm_state != "COMPLETED"`, and stores the handle with `set_collector_handle`. While the collector is
+    running it releases and defers. If the collector fails, a job SLURM completed finishes FAILED with the collector's
+    reason, and any other job keeps the status `final_status` gives it, so a cancelled run stays cancelled. On success it
+    calls `publish`, then `finish_collection`.
   - `publish` rehashes and compares, registers datasets, records events, and computes `final_status` from
-    `sandbox_collection.slurm_state` and `manifest.result`.
+    `sandbox_collection.slurm_state`, its `slurm_exit_code` and `manifest.result`.
 - [ ] **Step 4:** Run `uv run python -m pytest tests/sandbox/ -v` (the end-to-end test needs Docker). Expected: PASS.
 - [ ] **Step 5: Commit** `feat(sandbox): collect, verify and publish sandbox results`
 
@@ -1110,7 +1206,8 @@ retrieval line (`caplog`).
 **Interfaces:**
 - Produces:
   - `def disk_job(name: str, site: BuildSite, *, sif: Path, disks_dir: Path) -> V1Job`: unprivileged, no token, no
-    secrets. It runs `unsquashfs -d /scratch/root <sif>`, then `mkfs.ext4 -d /scratch/root /scratch/disk.ext4 <size>`,
+    secrets, in `settings.build_k8s_image`, with an accounts file mounted as the artifact Job does
+    (`build_k8s.ACCOUNTS_FILE`), because `apptainer` fails for a user id that has no account. It runs the recipe below,
     then `sha256sum`, then copies to `<disks_dir>/<sha256>.ext4` (mode 0644) through a partial file and a rename, and
     prints `sandbox disk: <sha256> <bytes>`.
   - `def write_approved_list(path: Path, digests: list[str]) -> None`: atomic (temp file plus rename), mode 0644, JSON
@@ -1121,8 +1218,28 @@ retrieval line (`caplog`).
   - When the Job completes: `finish_disk`, then `write_approved_list(get_internal_sandbox_root()/"disks"/"approved.json", await approved_digests())`.
   - CLI `compose-api sandbox disks prepare <environment> <number>`.
 
+The recipe, which makes the disk the contract describes:
+
+```bash
+set -euo pipefail
+cd /scratch
+# A SIF starts with its own header, so unsquashfs needs the filesystem's offset.
+offset=$(apptainer sif list "$SIF" | awk -F'|' '/Squashfs/ { split($4, range, "-"); print range[1] + 0 }')
+unsquashfs -q -n -o "$offset" -d root "$SIF"
+mkdir -p root/experiment   # nothing can be added to a read-only disk later
+# In MiB: every entry rounded up to 4 KiB plus another 4 KiB, then 15%, then 256 MiB, rounded up to 16 MiB.
+size=$(find root -xdev -printf '%s\n' | awk '{ s += int(($1 + 4095) / 4096) * 4096 + 4096 }
+  END { printf "%d", int((s * 1.15 / 1048576 + 256 + 15) / 16) * 16 }')
+mkfs.ext4 -q -F -L compose-env -O ^has_journal -E root_owner=0:0,nodiscard -d root disk.ext4 "${size}M"
+```
+
+An image made almost entirely of tiny files can run out of inodes. Then `mkfs.ext4` fails, so the Job fails and no disk
+is approved.
+
 - [ ] **Step 1: Write the failing tests:**
-  - job spec security as in Task 18;
+  - job spec security as in Task 18, and the accounts file is mounted;
+  - the recipe, run in the build image as a user that isn't root on a small SIF, makes a disk that passes `e2fsck -fn`,
+    is labelled `compose-env` and has `/experiment` (skipped without Docker);
   - `write_approved_list` writes 0644 JSON atomically, leaving no temp file behind on success;
   - the route returns 403 for non-admins and 409 for a retired version, and records `preparing` with the job name for
     a READY version (fake `k8s_builds`);
@@ -1160,7 +1277,9 @@ retrieval line (`caplog`).
   - rerunning a sandbox run passes its recorded `environment_version`.
 - [ ] **Step 2:** Run `make webapp-check`. Expected: FAIL.
 - [ ] **Step 3:** Implement. Write `docs/sandbox/sandbox-run-contract.md`: no network, private scratch, the profile's
-  CPUs and memory, the time limit, output limits, private results, no live events, and glue rules (§6.3).
+  CPUs and memory, the time limit, the 64 MiB upload limit, output and log limits, private results, no live events, and
+  glue rules (§6.3). Say what is published when a run doesn't succeed: files and log after an error, only the log after
+  a time limit or a cancel.
 - [ ] **Step 4:** Run `make webapp-check`. Expected: PASS. Take screenshots for the PR.
 - [ ] **Step 5: Commit** `feat(webapp): show sandbox runs, their reason and collection`
 
