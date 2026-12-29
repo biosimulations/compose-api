@@ -120,6 +120,24 @@ def test_the_recipe_installs_the_lock_with_the_definitions_post_run_as_apptainer
 
 
 @pytest.mark.parametrize("record", RECORDS)
+def test_the_install_indexes_the_process_modules_into_the_image(record: str) -> None:
+    """The install primes bigraph-schema's module index with the runner, under the variables a run has, into a path
+    runs are told to read; a failure fails the build."""
+    definition, recipe = _both(record)
+    post = _section(definition, "post")
+    lines = post.splitlines()
+    priming = next(i for i, line in enumerate(lines) if "prime-discovery" in line)
+    assert f"BIGRAPH_SCHEMA_CACHE_DIR={pixi.DISCOVERY_CACHE_DIR}" in lines[priming]
+    assert pixi.RUNNER in lines[priming] and "||" not in lines[priming]
+    before = "\n".join(lines[:priming])
+    assert "export LD_LIBRARY_PATH=" in before
+    for name in RECORDS[record][3]:
+        assert f"export {name}=" in before
+    assert f"BIGRAPH_SCHEMA_CACHE_DIR={pixi.DISCOVERY_CACHE_DIR}" in _section(definition, "environment")
+    assert f"ENV BIGRAPH_SCHEMA_CACHE_DIR={pixi.DISCOVERY_CACHE_DIR}" in recipe
+
+
+@pytest.mark.parametrize("record", RECORDS)
 def test_the_recipe_sets_the_definitions_variables_and_expands_only_the_library_path(record: str) -> None:
     """Docker expands `$` when it builds the image, Apptainer when a run starts: only LD_LIBRARY_PATH's own value,
     which neither sets before (the base image has none), may hold one."""

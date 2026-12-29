@@ -29,6 +29,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field
 
+from compose_api.registry import config_scan
+
 COMPLIANCE_DIR = Path(__file__).parent.parent / "registry" / "compliance"
 
 # --- generic interface checks ----------------------------------------------------------------------------------------
@@ -141,14 +143,12 @@ class Finding(BaseModel):
 
 
 def accept(findings: list[Finding], accepted: Iterable[Mapping[str, Any]]) -> list[Finding]:
-    """The findings, each failure a recorded acceptance names (the same component and check) marked with its reason:
+    """The findings, each one a recorded acceptance names (the same component and check) marked with its reason:
     a version's own (``contents.recorded_acceptances``), whose evidence its lock checked. It stays on the record; it no
     longer refuses the component (``refuses``)."""
     reasons = {(str(a["component"]), str(a["check"])): str(a["reason"]) for a in accepted}
     return [
-        f.model_copy(update={"accepted": reasons[(f.component, f.check)]})
-        if f.severity == "fail" and (f.component, f.check) in reasons
-        else f
+        f.model_copy(update={"accepted": reasons[(f.component, f.check)]}) if (f.component, f.check) in reasons else f
         for f in findings
     ]
 
@@ -242,6 +242,31 @@ def import_findings(interfaces: dict[str, Any], module_roots: list[str], environ
             continue  # its module's failure says why
         detail = f"the solver {solver.id!r} (registry/solvers.yaml) runs this class, which the image does not provide"
         findings.append(Finding(component=target, check="solver-provided", severity="fail", detail=detail))
+    return findings
+
+
+# --- source checks ---------------------------------------------------------------------------------------------------
+
+#: how much of a read-back's source findings is taken: the read-back is what the image said of itself
+_MAX_SOURCE_FINDINGS = 2000
+
+
+def source_findings(interfaces: dict[str, Any], module_roots: list[str]) -> list[Finding]:
+    """What the source scan read back from the image (``registry/config_scan.py``, ``source_findings``) found under
+    ``module_roots``. Each is a warning, which refuses nothing, while the scan is not enforced
+    (``config_scan.ENFORCED``); enforced, a failure that refuses its component unless accepted (``accepted_findings``),
+    and source that could not be scanned cannot be accepted."""
+    severity: Literal["fail", "warn"] = "fail" if config_scan.ENFORCED else "warn"
+    records = interfaces.get("source_findings")
+    findings: list[Finding] = []
+    for record in records[:_MAX_SOURCE_FINDINGS] if isinstance(records, list) else []:
+        if not isinstance(record, dict) or record.get("check") not in config_scan.CHECKS:
+            continue
+        component = str(record.get("component", ""))[: config_scan.MAX_COMPONENT]
+        if not any(component == root or component.startswith(root + ".") for root in module_roots):
+            continue
+        detail = f"its source: {str(record.get('detail', ''))[:1000]}"
+        findings.append(Finding(component=component, check=str(record["check"]), severity=severity, detail=detail))
     return findings
 
 

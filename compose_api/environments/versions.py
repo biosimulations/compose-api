@@ -78,15 +78,26 @@ def runnable_by(version: EnvironmentVersion, caller: "Caller | None") -> bool:
     return may_see(version.restricted_to, caller)
 
 
+def held(version: EnvironmentVersion) -> bool:
+    """Whether a run's inference made this version (``lifecycle.mash_up_for``) and no administrator has made it the
+    default yet. Its maker may see it, but only administrators, and the service's compliance runs, run it."""
+    return version.restricted_to is not None and bool((version.spec or {}).get("made_for_run"))
+
+
 async def chosen_for(
     database_service: "DatabaseService", environment: str, number: int, caller: "Caller | None"
 ) -> tuple[EnvironmentVersion, SimulatorVersion]:
     """:func:`chosen_version` for a caller who names the number: another caller's user version is no version for them,
-    reported exactly as one that does not exist. A run's default is never a user version (``set_default`` clears the
-    restriction), so this is the only way one is reached, besides the service's own runs of it."""
+    reported exactly as one that does not exist, and a `held` one is for administrators alone. A run's default is never
+    a user version (``set_default`` clears the restriction), so this is the only way one is reached, besides the
+    service's own runs of it."""
+    from compose_api.authorization import is_environment_admin
+
     version = await database_service.get_environments_db().get_by_number(environment, number)
     if version is None or not runnable_by(version, caller):
         raise VersionUnavailableError(f"there is no version {environment}@{number}")
+    if held(version) and not is_environment_admin(caller):
+        raise VersionUnavailableError(f"{version.label} awaits an environment administrator's approval")
     return await chosen_version(database_service, environment, number)
 
 

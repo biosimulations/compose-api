@@ -26,6 +26,9 @@ RUNTIME_CONTRACT = 2  # compose-api's runner (environments/runner.py) answers th
 WORKSPACE = "/opt/environment"
 RUNNER = "/opt/compose-api/runner.py"
 SHELL_HOOK = f"{WORKSPACE}/shell-hook.sh"
+# Where a composed image keeps bigraph-schema's index of its process modules (BIGRAPH_SCHEMA_CACHE_DIR): written by
+# the build (`runner.prime_discovery`) and read by runs, outside the $HOME that `--compat` empties for each run
+DISCOVERY_CACHE_DIR = f"{WORKSPACE}/.bigraph-schema-discovery"
 # How to enter a composed image's Python: pixi's activation (conda activation scripts, for dolfinx or PETSc) first
 PYTHON = ("/bin/bash", "-c", f'source {SHELL_HOOK} && exec python "$@"', "python")
 DEFAULT_PYTHON_VERSION = "3.12"
@@ -205,6 +208,10 @@ rm -rf /var/lib/apt/lists/*
 # exactly the lock: --frozen never re-solves
 pixi install --frozen
 pixi shell-hook --frozen > {shell_hook}
+# index the installed process modules into the image, with the variables a run has: a module that failed to import
+# here would be missing from the index
+{priming_variables}export LD_LIBRARY_PATH={workspace}/.pixi/envs/default/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}
+BIGRAPH_SCHEMA_CACHE_DIR={cache_dir} bash -c 'source {shell_hook} && exec python {runner} prime-discovery'
 rm -rf /root/.cache/rattler /root/.cache/uv
 """
 
@@ -230,6 +237,7 @@ From: {pixi_image}
     + """
 %environment
 export COMPOSE_RUNNER_TYPES={types}
+export BIGRAPH_SCHEMA_CACHE_DIR={cache_dir}
 {run_environment}# wheels that link libpython (libroadrunner) find conda-forge's here: the wheel carries no rpath to it
 export LD_LIBRARY_PATH={workspace}/.pixi/envs/default/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}
 # the image is read-only under --compat: caches and temporary files go to /tmp
@@ -326,7 +334,7 @@ def definition_of(
     prefix_line = (
         f"export COMPOSE_RUNNER_ENV_PREFIXES={json.dumps(','.join(run_environment))}\n" if run_environment else ""
     )
-    variable_lines = "".join(f"export {n}={json.dumps(v)}\n" for n, v in (image_environment or {}).items())
+    variable_lines = _exports(image_environment)
     representation = _TEMPLATE.format(
         pixi_image=pixi_image,
         toml_sha256=_sha256(files[TOML_FILE]),
@@ -344,6 +352,8 @@ def definition_of(
         # byte as it was
         run_environment=prefix_line + variable_lines,
         url_checks=_url_checks(url_wheels(lock)),
+        cache_dir=DISCOVERY_CACHE_DIR,
+        priming_variables=variable_lines,
     )
     return ContainerizationFileRepr(
         representation=representation, containerization_engine=ContainerizationEngine.APPTAINER
@@ -379,6 +389,11 @@ set -ex
 """
 
 
+def _exports(variables: dict[str, str] | None) -> str:
+    """Shell lines that export the variables an environment's image sets."""
+    return "".join(f"export {n}={json.dumps(v)}\n" for n, v in (variables or {}).items())
+
+
 def oci_recipe_of(
     toml: str,
     types: list[str],
@@ -399,8 +414,16 @@ def oci_recipe_of(
         "TMPDIR": "/tmp",  # noqa: S108 - the image's, as the definition's %environment
         "MPLCONFIGDIR": "/tmp",  # noqa: S108
         "XDG_CACHE_HOME": "/tmp",  # noqa: S108
+        "BIGRAPH_SCHEMA_CACHE_DIR": DISCOVERY_CACHE_DIR,
     }
-    post = _POST.format(url_checks=_url_checks(workspace_url_wheels(toml)), workspace=WORKSPACE, shell_hook=SHELL_HOOK)
+    post = _POST.format(
+        url_checks=_url_checks(workspace_url_wheels(toml)),
+        workspace=WORKSPACE,
+        shell_hook=SHELL_HOOK,
+        cache_dir=DISCOVERY_CACHE_DIR,
+        runner=RUNNER,
+        priming_variables=_exports(image_environment),
+    )
     mounts = ""
     if sources_mount is not None:
         mounts = (

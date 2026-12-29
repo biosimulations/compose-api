@@ -24,6 +24,7 @@ IMAGE_SETS = frozenset({
     "TMPDIR",
     "MPLCONFIGDIR",
     "XDG_CACHE_HOME",
+    "BIGRAPH_SCHEMA_CACHE_DIR",
     "PATH",
 })
 
@@ -112,9 +113,10 @@ class AcceptedFinding(BaseModel):
     apply there."""
 
     component: str
-    # the only check a reason can answer for now: a Step whose outputs add, and cannot fire twice in a tick. A class
-    # that does not import (module-imports) or a missing solver is never admitted.
-    check: Literal["step-outputs-replace"]
+    # the checks a reason can answer for: a Step whose outputs add, and cannot fire twice in a tick; and what the
+    # source scan reports (registry/config_scan.py). A class that does not import (module-imports), source that cannot
+    # be scanned or a missing solver is never admitted.
+    check: Literal["step-outputs-replace", "config-driven-exec", "unsafe-deserialization"]
     reason: str
     evidence: str
 

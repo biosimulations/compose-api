@@ -60,6 +60,7 @@ def test_the_run_reads_back_what_the_cluster_reads_of_an_image_it_built(tmp_path
         "installed.py",
         "type_tables.py",
         "describe_env.py",
+        "source_scan.py",
     }
 
 

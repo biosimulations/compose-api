@@ -370,12 +370,17 @@ def test_the_lock_checks_an_entrys_evidence_at_its_pinned_commit(
 
 @pytest.mark.parametrize("access_role", [None, "gated-members"])
 def test_a_versions_evidence_is_recorded_and_a_missing_one_fails_it(
-    access_role: str | None, monkeypatch: pytest.MonkeyPatch
+    access_role: str | None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The spec records each entry's evidence paths; resolving passes them to the lock, at the entry's commit, and a
     missing one fails the version with that reason (not as a conflict). A private entry's evidence goes to the same
-    lock as its repository's credentials: one Job reads both, at the one commit."""
+    lock as its repository's credentials: one Job reads both, at the one commit.
+
+    A private entry's lock in an undeclared (mash-up) environment is logged; a public entry's lock, or a declared
+    environment's, says nothing extra."""
     import asyncio
+
+    caplog.set_level("INFO", logger="compose_api.environments.service")
 
     from compose_api.environments import service
     from compose_api.environments.source_credentials import PrivateSource
@@ -429,6 +434,54 @@ def test_a_versions_evidence_is_recorded_and_a_missing_one_fails_it(
     assert asked == [(private, (Evidence("https://github.com/o/gated", "c" * 40, ("tests/test_gate.py",)),))]
     (failure,) = failures
     assert failure.startswith("an accepted finding's evidence is missing:\ntests/test_gate.py is not in")
+    audited = any("lock reads" in r.message for r in caplog.records)
+    assert audited == bool(access_role)  # logged only for the private entry, never for the public one
+
+
+def test_a_declared_environments_private_lock_is_not_logged_as_a_mash_ups(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log line is for a mash-up's lock: a declared environment's private lock adds none."""
+    import asyncio
+
+    from compose_api.environments import service
+    from compose_api.environments.versions import declared
+    from compose_api.simulation.models import EnvironmentVersion, VersionState
+
+    caplog.set_level("INFO", logger="compose_api.environments.service")
+    declared_name = next(e.name for e in load_environments().environments if e.kind == "shared")
+    assert declared(declared_name)  # the name this test relies on being declared
+
+    gated = RegistryEntry.model_validate({
+        "id": "gated", "package": "gated", "source": "https://github.com/o/gated", "commit": "c" * 40,
+        "level": "tested", "module_roots": ["gated"], "access_role": "gated-members",
+        "install": {"git": "https://github.com/o/gated", "commit": "c" * 40},
+    })  # fmt: skip
+    spec = ComposedSpec(
+        environment=declared_name, entries=(gated,), core=(("process-bigraph", "1.9.1"),), platform="linux-64",
+        python_version="3.12", resolved_at=datetime.datetime(2026, 11, 20, tzinfo=datetime.UTC),
+    )  # fmt: skip
+    recorded = spec.as_json()
+
+    async def lock_composed(*args: Any, **kwargs: Any) -> str:
+        raise EvidenceMissingError("irrelevant: only whether this was asked, and what was logged, is checked")
+
+    class Versions:
+        async def set_failure(self, version_id: int, failure: str) -> None:
+            return None
+
+    class Database:
+        def get_environments_db(self) -> Versions:
+            return Versions()
+
+    monkeypatch.setattr(build_k8s, "lock_composed", lock_composed)
+    version = EnvironmentVersion(
+        database_id=1, environment_id=1, environment=declared_name, number=1, state=VersionState.RESOLVING,
+        simulator_id=None,
+        spec={**recorded, "pixi_toml": "[workspace]\n", "pixi_image": COMPOSITION.pixi_image},
+    )  # fmt: skip
+    assert asyncio.run(service.resolve_composed(Database(), version, "abcde")) is None  # type: ignore[arg-type]
+    assert not any("lock reads" in r.message for r in caplog.records)
 
 
 @pytest.mark.asyncio

@@ -76,9 +76,10 @@ async def test_a_run_is_not_given_a_version_of_a_mash_up_that_is_restricted_to_s
         )
     assert await environments_db.get_default(name) is None  # a run takes the first version a mash-up has
     given, simulator = await lifecycle.mash_up_for(database_service, NEEDED, caller)
-    assert given.number == 2 and given.restricted_to is None, f"{given.label} was given to a run"
+    assert given.number == 2 and given.restricted_to == caller, f"{given.label} was made for this run"
     assert simulator is not None and given.state in (VersionState.BUILDING, VersionState.READY)
-    assert (await environments_db.get_default(name)).number == 2  # type: ignore[union-attr]
+    # made for the run, but held until an administrator approves it
+    assert await environments_db.get_default(name) is None
     kept = await environments_db.get_by_number(name, 1)
     assert kept is not None and kept.restricted_to == CREATOR  # the restricted version is left as it was
     assert len(locks.asked) == 1  # the run's own version was locked; the restricted one was not reused
