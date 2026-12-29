@@ -358,7 +358,8 @@ class EnvironmentsDatabaseService(ABC):
 
     @abstractmethod
     async def find_by_lock(self, environment: str, lock_sha256: str, runner: str) -> EnvironmentVersion | None:
-        """A version of the environment with this lock, made with this runner, that has not failed."""
+        """A version of the environment with this lock, made with this runner, that has not failed (nor, if a run's
+        inference made it, been retired: an administrator may make its lock again)."""
 
     @abstractmethod
     async def get_default(self, environment: str) -> EnvironmentVersion | None: ...
@@ -1025,6 +1026,12 @@ class EnvironmentsORMExecutor(EnvironmentsDatabaseService):
                 ORMEnvironmentVersion.lock_sha256 == lock_sha256,
                 ORMEnvironmentVersion.spec["runner"].astext == runner,
                 ORMEnvironmentVersion.state != VersionState.FAILED.value,
+                not_(
+                    and_(
+                        ORMEnvironmentVersion.state == VersionState.RETIRED.value,
+                        ORMEnvironmentVersion.spec.has_key("made_for_run"),
+                    )
+                ),
                 # a builder version's lock is its run's claim (docs/plan-builder-versions.md, B4): nobody is refused,
                 # or handed a version, by a lock a builder claims
                 not_(ORMEnvironmentVersion.spec.has_key("builder")),

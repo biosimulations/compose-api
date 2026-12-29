@@ -40,6 +40,7 @@ from compose_api.config import SCRATCH_CAP_FACTOR, Settings, get_settings
 from compose_api.db.services.hpc_db import HPCDatabaseService
 from compose_api.environments.artifact_extract import LINE_PREFIX, STAGED_ZIP
 from compose_api.environments.source_credentials import PrivateSource, private_sources, token_for
+from compose_api.registry import config_scan
 from compose_api.simulation.builds import BuildFailedError, wait_for_run
 from compose_api.simulation.hpc_utils import get_image_inspection_file, get_slurm_singularity_container_file
 from compose_api.simulation.models import EnvironmentVersion, HpcRun, JobType, SimulatorVersion
@@ -113,6 +114,21 @@ print("\\n".join(sorted(names, key=str.lower)))
 """
 
 
+def _source_scan() -> str:
+    """``registry/config_scan.py`` as a script: the image's own Python scans the source it installed."""
+    return Path(config_scan.__file__).read_text()
+
+
+# When the scan itself does not run (out of memory, say), every root is recorded as unscanned, never as clean.
+_SCAN_FAILED = """\
+import json, sys
+manifest = json.load(sys.stdin)
+detail = "the source scan did not run"
+manifest["source_findings"] = [{"component": r, "check": "source-unscannable", "detail": detail} for r in sys.argv[1:]]
+json.dump(manifest, sys.stdout)
+"""
+
+
 # The type tables the image's runner registers (COMPOSE_RUNNER_TYPES, a composed image's), as JSON: what the generic
 # compliance checks resolve type names with (environments/compliance.py). {} for an image that names none.
 _TYPES = """\
@@ -146,11 +162,19 @@ def inspect_script(inspection: Inspection) -> str:
     return readings_script(inspection, run=run, scripts=WORK_DIR, out=f"{WORK_DIR}/image.")
 
 
+def _or_drop(path: str) -> str:
+    """What follows a source scan of which neither the scan nor its fallback answered. Enforced, the interfaces are
+    dropped, so none are judged as scanned; report only, they stay as described, for the other checks."""
+    return f"; else rm -f {path}" if config_scan.ENFORCED else ""
+
+
 def readings_script(inspection: Inspection, *, run: str, scripts: str, out: str) -> str:
     """The readings of an image just built (``inspect_script``'s, and a builder run's, environments/builder.py): each
     of ``INSPECTIONS`` written to ``out`` + its name by a Python file written to ``scripts``, which ``run`` runs with
     the image's own Python; the interfaces only when ``DESCRIBE_ENV`` holds the describe script (base64)."""
     describe = shlex.join([*inspection.roots, "--env-name", inspection.environment, "--image", inspection.label])
+    roots = shlex.join(inspection.roots)
+    failed = shlex.quote(_SCAN_FAILED)
     return (
         dedent(f"""\
         cat > {scripts}/installed.py <<'COMPOSE_API_INSTALLED'
@@ -166,15 +190,31 @@ def readings_script(inspection: Inspection, *, run: str, scripts: str, out: str)
           {run} {scripts}/describe_env.py {describe} > {out}interfaces.json \\
             || {{ echo "could not describe the interfaces" >&2; rm -f {out}interfaces.json; }}
         fi
+        if [ -f {out}interfaces.json ]; then
+        cat > {scripts}/source_scan.py <<'COMPOSE_API_SCAN'
+        {{scan}}COMPOSE_API_SCAN
+          if {run} {scripts}/source_scan.py {roots} < {out}interfaces.json > {scripts}/scanned.json \\
+              && [ -s {scripts}/scanned.json ] \\
+            || {{ echo "could not scan the source" >&2
+                 {run} -c {{failed}} {roots} < {out}interfaces.json > {scripts}/scanned.json \\
+                   && [ -s {scripts}/scanned.json ]; }}
+          then mv {scripts}/scanned.json {out}interfaces.json{{unscanned}}; fi
+          rm -f {scripts}/scanned.json
+        fi
         """)
         .replace("{installed}", _INSTALLED)
         .replace("{types}", _TYPES)
+        .replace("{scan}", _source_scan())
+        .replace("{failed}", failed)
+        .replace("{unscanned}", _or_drop(f"{out}interfaces.json"))
     )
 
 
 INSPECT_CONTAINER = "inspect"
 INSPECT_MARKER = "===compose-api-inspection"
 INSTALLED_ENV = "INSTALLED_SCRIPT_B64"
+SOURCE_SCAN_ENV = "SOURCE_SCAN_SCRIPT_B64"
+SCAN_FAILED_ENV = "SOURCE_SCAN_FAILED_SCRIPT"
 
 
 def prebuilt_inspect_script(inspection: Inspection) -> str:
@@ -182,6 +222,7 @@ def prebuilt_inspect_script(inspection: Inspection) -> str:
     (``inspect_script``), printed between markers, since a log is all such a Job leaves. Best effort, as there."""
     python = shlex.join(inspection.python)
     describe = shlex.join([*inspection.roots, "--env-name", inspection.environment, "--image", inspection.label])
+    roots = shlex.join(inspection.roots)
     return dedent(f"""\
         cd {SCRATCH_DIR}
         echo "${INSTALLED_ENV}" | base64 -d > installed.py
@@ -190,11 +231,20 @@ def prebuilt_inspect_script(inspection: Inspection) -> str:
           echo "${DESCRIBE_ENV}" | base64 -d > describe_env.py
           {python} {SCRATCH_DIR}/describe_env.py {describe} > interfaces.json 2> interfaces.err || rm -f interfaces.json
         fi
+        if [ -f interfaces.json ]; then
+          echo "${SOURCE_SCAN_ENV}" | base64 -d > source_scan.py
+          echo "${SCAN_FAILED_ENV}" | base64 -d > scan_failed.py
+          if {python} {SCRATCH_DIR}/source_scan.py {roots} < interfaces.json > scanned.json 2> scan.err \\
+              && [ -s scanned.json ] \\
+            || {{ {python} {SCRATCH_DIR}/scan_failed.py {roots} < interfaces.json > scanned.json 2>> scan.err \\
+                 && [ -s scanned.json ]; }}
+          then mv scanned.json interfaces.json{_or_drop("interfaces.json")}; fi
+        fi
         for kind in {" ".join(INSPECTIONS)}; do
           if [ -f "$kind" ]; then echo "{INSPECT_MARKER} $kind"; cat "$kind"; echo; fi
         done
         echo "{INSPECT_MARKER} end"
-        cat installed.err interfaces.err 2>/dev/null | tail -20 >&2 || true
+        cat installed.err interfaces.err scan.err 2>/dev/null | tail -20 >&2 || true
         """)
 
 
@@ -218,7 +268,11 @@ def read_inspection_log(log: str) -> dict[str, str]:
 def inspection_job(name: str, site: BuildSite, image: str, inspection: Inspection) -> V1Job:
     """A Job that runs a prebuilt image to read it back: unprivileged, as the service user, no service account token,
     nothing mounted but scratch (the image is an owner's; it is trusted to run documents, nothing more)."""
-    env = {INSTALLED_ENV: base64.b64encode(_INSTALLED.encode()).decode()}
+    env = {
+        INSTALLED_ENV: base64.b64encode(_INSTALLED.encode()).decode(),
+        SOURCE_SCAN_ENV: base64.b64encode(_source_scan().encode()).decode(),
+        SCAN_FAILED_ENV: base64.b64encode(_SCAN_FAILED.encode()).decode(),
+    }
     if inspection.describe_script is not None:
         env[DESCRIBE_ENV] = base64.b64encode(inspection.describe_script.encode()).decode()
     return _scratch_job(name, site, image, prebuilt_inspect_script(inspection), env, deadline_seconds=900)

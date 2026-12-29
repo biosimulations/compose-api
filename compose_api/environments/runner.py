@@ -35,6 +35,9 @@ while the run goes on, and a row is always whole. A run killed outright (SIGKILL
 Unset or 0, nothing is written before the run finishes.
 
     python runner.py run experiment.omex -o output -n 10
+
+The image's build also runs ``python runner.py prime-discovery``, with ``BIGRAPH_SCHEMA_CACHE_DIR`` set, to index the
+installed process modules into the image (``prime_discovery``).
 """
 
 from __future__ import annotations
@@ -161,6 +164,33 @@ def build_core() -> object:
         for type_name, schema in table.items():
             core.register_type(type_name, schema)
     return core
+
+
+def prime_discovery() -> None:
+    """Index the installed process modules into ``BIGRAPH_SCHEMA_CACHE_DIR``, for runs to read: bigraph-schema (>=
+    1.8.4) reuses the index while the packages' versions and their sources' mtimes and sizes are unchanged. A SIF
+    (squashfs) keeps whole seconds, so the sources' mtimes are truncated to them first; and the index is written
+    readable by its owner alone, while a run is another user, so it is opened to all. `RuntimeError` when a
+    bigraph-schema that caches its index wrote none."""
+    cache = Path(os.environ["BIGRAPH_SCHEMA_CACHE_DIR"])
+    for source in Path(sys.prefix).rglob("*.py"):
+        if not source.is_file():  # a dangling link
+            continue
+        status = source.stat()
+        seconds = status.st_mtime_ns // 1_000_000_000 * 1_000_000_000
+        if seconds != status.st_mtime_ns:
+            os.utime(source, ns=(status.st_atime_ns, seconds))
+    build_core()
+    from bigraph_schema.package import discover  # type: ignore[import-untyped]
+
+    if not hasattr(discover, "_write_cache"):  # an older bigraph-schema has no index to keep
+        return
+    indexes = list(cache.glob("index-*.json"))
+    if not indexes:
+        raise RuntimeError(f"bigraph-schema wrote no module index in {cache}")
+    cache.chmod(0o755)
+    for index in indexes:
+        index.chmod(0o644)
 
 
 def _emitter() -> _Emitter | None:
@@ -314,10 +344,14 @@ def main(argv: list[str] | None = None) -> int:
     run_parser.add_argument("input", type=Path)
     run_parser.add_argument("-o", "--output", type=Path, default=Path("output"))
     run_parser.add_argument("-n", "--interval", type=float, default=1.0)
+    commands.add_parser("prime-discovery", help="index the installed process modules (at image build)")
     args = list(sys.argv[1:] if argv is None else argv)
-    if args and args[0] not in ("run", "-h", "--help"):
+    if args and args[0] not in ("run", "prime-discovery", "-h", "--help"):
         args = ["run", *args]  # `<doc> -o <dir> -n <t>` without the subcommand, as pbest's runscript took it
     parsed = parser.parse_args(args)
+    if parsed.command == "prime-discovery":
+        prime_discovery()
+        return 0
     results = run(parsed.input, parsed.output, parsed.interval)
     print(f"results written to {results}" if results else "the document emitted no results")
     return 0

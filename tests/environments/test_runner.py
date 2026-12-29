@@ -301,6 +301,48 @@ def test_type_tables_are_registered_from_the_environment(tmp_path: Path) -> None
     assert result.returncode == 0, result.stderr[-2000:]
 
 
+def _prime(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """`runner.prime_discovery` as the image's build runs it, with a tree of its own as the installed one (this
+    environment's sources are left alone): the result, and a source in that tree with a sub-second mtime."""
+    source = tmp_path / "installed" / "module.py"
+    source.parent.mkdir()
+    source.write_text("x = 1\n")
+    os.utime(source, ns=(1_700_000_000_123_456_789, 1_700_000_000_123_456_789))
+    (source.parent / "dangling.py").symlink_to(tmp_path / "nowhere.py")
+    script = "import sys, runner; sys.prefix = sys.argv[1]; sys.exit(runner.main(['prime-discovery']))"
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script, str(source.parent)], cwd=RUNNER.parent, capture_output=True, text=True,
+        check=False, env={**os.environ, "BIGRAPH_SCHEMA_CACHE_DIR": str(tmp_path / "cache"), **env},
+    )  # fmt: skip
+    return result, source
+
+
+def test_priming_writes_an_index_another_user_reads_from_sources_with_whole_second_mtimes(tmp_path: Path) -> None:
+    """A SIF keeps whole seconds, and bigraph-schema's index is keyed on source mtimes; the run that reads it is not
+    the user that wrote it, and has a $HOME of its own."""
+    result, source = _prime(tmp_path)
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert source.stat().st_mtime_ns == 1_700_000_000_000_000_000
+    (index,) = (tmp_path / "cache").glob("index-*.json")
+    assert index.stat().st_mode & 0o777 == 0o644 and index.parent.stat().st_mode & 0o777 == 0o755
+
+    before = (index.read_bytes(), index.stat().st_mtime_ns)
+    home = tmp_path / "another-home"
+    home.mkdir()
+    later = subprocess.run(
+        [sys.executable, "-c", "import runner; runner.build_core()"], cwd=RUNNER.parent, capture_output=True,
+        text=True, check=False,
+        env={**os.environ, "HOME": str(home), "BIGRAPH_SCHEMA_CACHE_DIR": str(index.parent)},
+    )  # fmt: skip
+    assert later.returncode == 0, later.stderr[-2000:]
+    assert (index.read_bytes(), index.stat().st_mtime_ns) == before
+
+
+def test_priming_that_writes_no_index_fails(tmp_path: Path) -> None:
+    result, _ = _prime(tmp_path, BIGRAPH_SCHEMA_DISCOVERY_CACHE="0")
+    assert result.returncode != 0 and "wrote no module index" in result.stderr
+
+
 TABLE = """\
 import pandas as pd
 from process_bigraph import Process
