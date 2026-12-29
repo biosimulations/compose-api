@@ -11,6 +11,8 @@ import hashlib
 import logging
 import random
 import string
+from collections.abc import Coroutine
+from typing import Any
 
 from compose_api import dependencies
 from compose_api.config import get_settings
@@ -90,9 +92,12 @@ async def build_version(version: EnvironmentVersion, simulator: SimulatorVersion
 
 # --- a builder version's pull (docs/plan-builder-versions.md, step 2) ------------------------------------------------
 
-#: the builder versions whose image this process is pulling (`pull_builder_version`)
+#: the versions whose image this process is pulling (`pull_builder_version`) or building (`build_once`)
 _pulling: set[int] = set()
-#: the pulls `resume_builder_pulls` started, held until they end (a task held only by its loop may be collected)
+#: the versions this process is taking up again from `resolving` (`finish_resolving`)
+_resolving: set[int] = set()
+#: the tasks `resume_builder_pulls` and `start_build` started, held until they end (a task held only by its loop
+#: may be collected)
 _resumed: set[asyncio.Task[None]] = set()
 
 
@@ -132,18 +137,99 @@ async def resume_builder_pulls(database_service: DatabaseService) -> list[asynci
 async def watch_builder_versions(database_service: DatabaseService) -> None:
     """One pass over the builder versions not yet done, so none is left waiting: those a restart left `building` are
     pulled again (`resume_builder_pulls`), and those awaiting a run that will not report fail (`builder.watch_runs`,
-    which asks GitHub). Each step is tried whatever the other did."""
-    for step in (resume_builder_pulls, builder.watch_runs):
+    which asks GitHub). What a restart cut short of a mash-up made for a run is taken up again (`resume_mash_ups`).
+    Each step is tried whatever the others did."""
+    for step in (resume_builder_pulls, builder.watch_runs, resume_mash_ups):
         try:
             await step(database_service)
         except Exception:
             logger.exception(f"Watching the builder versions: {step.__name__} failed")
 
 
+async def build_once(version: EnvironmentVersion, simulator: SimulatorVersion) -> None:
+    """`build_and_export` a version made for a run, unless this process is building it already."""
+    if version.database_id in _pulling:
+        return
+    _pulling.add(version.database_id)
+    try:
+        await build_and_export(version, simulator)
+    finally:
+        _pulling.discard(version.database_id)
+
+
+def start_build(version: EnvironmentVersion, simulator: SimulatorVersion) -> asyncio.Task[None]:
+    """`build_once` in a task of its own: for a held version, whose run is refused, and a request's background tasks
+    are dropped when it fails."""
+    return _in_a_task(build_once(version, simulator))
+
+
+async def resume_mash_ups(database_service: DatabaseService) -> list[asyncio.Task[None]]:
+    """Take up what a restart cut short of the mash-up versions made for runs: one left `resolving` is locked and built
+    (`finish_resolving`); one left `building` is built; one left `ready` has the compliance cases with no run started.
+    Nothing else would: no run may use a held version, and a `resolving` or `building` one holds a slot
+    (`MAX_MASH_UP_BUILDS`). The tasks started."""
+    environments_db = database_service.get_environments_db()
+    started: list[asyncio.Task[None]] = []
+    for record in await environments_db.environments():
+        if record.kind != "mash-up":
+            continue
+        for version in await environments_db.list_versions(record.name):
+            if not (version.spec or {}).get("made_for_run") or version.database_id in _pulling:
+                continue
+            if version.state == VersionState.RESOLVING and version.database_id not in _resolving:
+                started.append(_in_a_task(finish_resolving(database_service, version)))
+            elif version.state == VersionState.BUILDING and version.simulator_id is not None:
+                simulator = await database_service.get_simulator_db().get_simulator(version.simulator_id)
+                if simulator is None:
+                    logger.warning(f"{version.label} is building, but its simulator {version.simulator_id} is gone")
+                    continue
+                logger.info(f"Building {version.label} again: no build of it is under way here")
+                started.append(start_build(version, simulator))
+            elif version.state == VersionState.READY:
+                await start_compliance(version)
+    return started
+
+
+async def resolve_made_for_run(
+    database_service: DatabaseService, version: EnvironmentVersion
+) -> tuple[EnvironmentVersion, SimulatorVersion] | None:
+    """`resolve_composed` under the version's lock, held across API processes and freed if the holder dies: None when
+    it did not resolve, or another process resolved it first."""
+    async with database_service.get_simulator_db().container_lock(f"resolve:{version.database_id}"):
+        current = await database_service.get_environments_db().get_version(version.database_id)
+        if current is None or current.state != VersionState.RESOLVING:
+            return None
+        return await environment_service.resolve_composed(database_service, current, _suffix())
+
+
+async def finish_resolving(database_service: DatabaseService, version: EnvironmentVersion) -> None:
+    """Lock and build a mash-up version whose request ended before its lock did. While that request is still locking it,
+    in this process or another, this waits and then finds nothing to do."""
+    _resolving.add(version.database_id)
+    try:
+        resolved = await resolve_made_for_run(database_service, version)
+    finally:
+        _resolving.discard(version.database_id)
+    if resolved is None:
+        return
+    built, simulator = resolved
+    if built.restricted_to is None:  # nothing combined: the default at once, as `mash_up_for` does
+        await database_service.get_environments_db().set_default(built.environment, built.database_id)
+    await build_once(built, simulator)
+
+
+def _in_a_task(work: Coroutine[Any, Any, None]) -> asyncio.Task[None]:
+    """Run ``work`` in a task that is held until it ends, and cancelled at shutdown (`stop_resumed_pulls`)."""
+    task = asyncio.create_task(work)
+    _resumed.add(task)
+    task.add_done_callback(_resumed.discard)
+    return task
+
+
 async def stop_resumed_pulls() -> None:
-    """Cancel the pulls `resume_builder_pulls` started, and wait for them: at shutdown, before the services they use
-    are closed, so none ends by failing its version for want of them. A pull cut short leaves its version `building`,
-    to be pulled again at the next start."""
+    """Cancel the pulls and builds started in tasks of their own, and wait for them: at shutdown, before the services
+    they use are closed, so none ends by failing its version for want of them. One cut short leaves its version
+    `building`, to be started again at the next start."""
     resumed = list(_resumed)
     for task in resumed:
         task.cancel()
@@ -163,11 +249,11 @@ async def watch_builder_versions_periodically(database_service: DatabaseService,
         await asyncio.sleep(interval_seconds)
 
 
-async def start_compliance(version: EnvironmentVersion) -> None:
-    """Run the cases of a composed version's entries in it (step 5b). Never fails the version: an entry whose cases did
-    not run stays untested there."""
+async def start_compliance(version: EnvironmentVersion, *, again: bool = False) -> None:
+    """Run the cases of a composed version's entries in it (step 5b): those with no run there yet, or with ``again``
+    every one. Never fails the version: an entry whose cases did not run stays untested there."""
     try:
-        await compliance_runs.start(dependencies.get_required_database_service(), version)
+        await compliance_runs.start(dependencies.get_required_database_service(), version, missing_only=not again)
     except Exception:
         logger.exception(f"The compliance cases of {version.label} could not be started")
 
@@ -283,6 +369,15 @@ async def mash_up_spec(database_service: DatabaseService, name: str) -> Environm
     return _mash_up_spec(record.name, set(record.entries or [])) if record is not None else None
 
 
+def combines_entries(entries: set[str], manifest: Manifest) -> bool:
+    """Whether ``entries`` combines separate ones: more than one is left once the libraries another of them `requires`
+    are set aside. A component with the engines it needs is one; two components are two, whether or not they need the
+    same engine."""
+    needed = {required for entry in manifest.entries if entry.id in entries for required in entry.requires}
+    engines = {entry.id for entry in manifest.entries if entry.kind == "library" and entry.id in needed}
+    return len(entries - engines) > 1
+
+
 async def _builds_under_way(database_service: DatabaseService) -> int:
     """The mash-up versions being locked or built here (D7.5's slots). Not a builder version's: its run locks and
     builds it on GitHub, and here its image is only pulled, so it holds no slot while its run goes on, for up to a
@@ -350,24 +445,47 @@ def _mash_up_request(request: NewMashUpVersion, roles: frozenset[str]) -> tuple[
     )
 
 
+async def _run_version(database_service: DatabaseService, name: str) -> EnvironmentVersion | None:
+    """The version of mash-up ``name`` a run is given: its default; else the newest of those a run may be given that is
+    neither failed nor retired; else the newest of them, which says why none can be used. Those a run may be given are
+    the unrestricted ones and the ones made for a run, never an administrator's own restricted version of the same
+    entries (`mash_up_version`)."""
+    environments_db = database_service.get_environments_db()
+    default = await environments_db.get_default(name)
+    if default is not None:
+        return default
+    candidates = [
+        v
+        for v in await environments_db.list_versions(name)
+        if v.restricted_to is None or (v.spec or {}).get("made_for_run")
+    ]
+    ended = (VersionState.FAILED, VersionState.RETIRED)
+    return next((v for v in candidates if v.state not in ended), next(iter(candidates), None))
+
+
 async def mash_up_for(
     database_service: DatabaseService, entries: set[str], created_by: str
 ) -> tuple[EnvironmentVersion, SimulatorVersion | None]:
     """The version of the mash-up of exactly ``entries`` a run uses, made if it does not exist yet (D7.4): locked here,
     while the request waits, so a conflict is a 409 with pixi's explanation; its build is the caller's to start (the
-    simulator returned, None when it is already under way or done). `MashUpError` when it cannot be made or used."""
+    simulator returned, None when it is already under way or done). `MashUpError` when it cannot be made or used.
+
+    The first version of a mash-up that combines separate entries (`combines_entries`) is **held**: restricted to its
+    maker, marked `made_for_run`, and not made the default, so no run uses it (`versions.held`) until an environment
+    administrator makes it the default (`PUT /registry/environments/{name}/default`). One entry with the engines it
+    requires combines nothing: its mash-up is the default at once."""
     name = mash_up_name(entries)
+    pairing = combines_entries(entries, load_manifest())
     environments_db = database_service.get_environments_db()
-    # only a mash-up's first version is made for a run (D7.7): once it exists, runs use it or are told why they cannot.
-    # A restricted version is no run's: it is its creator's, and the administrators' (environments/versions.py)
-    unrestricted = [v for v in await environments_db.list_versions(name) if v.restricted_to is None]
-    existing = await environments_db.get_default(name) or next(iter(unrestricted), None)
+    # only a mash-up's first version is made for a run (D7.7): once it exists, runs are given it, or are told why they
+    # cannot use it (`_run_version`)
+    existing = await _run_version(database_service, name)
     if existing is not None:
         if existing.state in (VersionState.FAILED, VersionState.RETIRED):
             raise MashUpError(
                 409,
                 f"{existing.label} is {existing.state}: {existing.failure or 'see its page'}. An administrator"
-                " can make a new version of it",
+                " can make a new version of it and make that the default",
             )
         return existing, None  # the same set is never built twice (D7.5)
     if await _builds_under_way(database_service) >= MAX_MASH_UP_BUILDS:
@@ -378,17 +496,30 @@ async def mash_up_for(
     )
     try:
         version = await environment_service.create_composed(
-            database_service, _mash_up_spec(name, entries), request, created_by, bundled=False
+            database_service,
+            _mash_up_spec(name, entries),
+            request,
+            created_by,
+            bundled=False,
+            restrict_to_maker=pairing,
+            made_for_run=True,
         )
     except environment_service.VersionRequestError as e:
         raise MashUpError(409, str(e)) from e
     except SourceCredentialsError as e:  # no version was recorded, so the next run tries again
         raise MashUpError(503, f"its private repositories cannot be read now: {e}") from e
-    resolved = await environment_service.resolve_composed(database_service, version, _suffix())
+    resolved = await resolve_made_for_run(database_service, version)
     if resolved is None:
+        other = await _run_version(database_service, name)  # another request's, made at the same moment
+        if other is not None and other.state not in (VersionState.FAILED, VersionState.RETIRED):
+            return other, None
         failed = await environments_db.get_version(version.database_id)
         raise MashUpError(409, (failed.failure if failed else None) or f"{version.label} did not resolve")
     built, simulator = resolved
-    await environments_db.set_default(name, built.database_id)  # its first version runs while it builds (RUNNABLE)
-    logger.info(f"{built.label} made for a run by {created_by}: {', '.join(sorted(entries))}")
+    if pairing:
+        review = "; held until an administrator makes it the default"
+    else:
+        await environments_db.set_default(name, built.database_id)  # nothing combined: runs use it at once
+        review = ""
+    logger.info(f"{built.label} made for a run by {created_by}: {', '.join(sorted(entries))}{review}")
     return built, simulator

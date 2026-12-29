@@ -28,7 +28,13 @@ from compose_api.dependencies import (
 from compose_api.environments import lifecycle
 from compose_api.environments.admission import standing_for
 from compose_api.environments.manifests import interfaces_of
-from compose_api.environments.versions import VersionUnavailableError, chosen_for, environment_of, prebuilt_images
+from compose_api.environments.versions import (
+    VersionUnavailableError,
+    chosen_for,
+    environment_of,
+    held,
+    prebuilt_images,
+)
 from compose_api.registry.access import entry_roles, environment_roles, hidden_environments, recorded_roles, usable
 from compose_api.registry.environments import EnvironmentSpec, load_environments, members_of, offered
 from compose_api.registry.manifest import SERVICE_BUNDLE, Manifest, load_manifest
@@ -213,10 +219,11 @@ async def _inferred(
     """The environment a run that names none uses, from the classes its documents name (registry/resolver.py): the
     shared environment for everything it covers, as before, then the smallest declared one, then a mash-up that
     covers them. Nothing covering entries that can be composed, the mash-up of exactly those is made for the run
-    (step 7b, D7.4): only for a signed-in caller (D7.5); its build follows in the background. Anything else (an
+    (step 7b, D7.4): only for a signed-in caller (D7.5); its build follows in the background. A new pairing of entries
+    is held for an administrator (`lifecycle.mash_up_for`), and the run that needed it is refused. Anything else (an
     unreadable submission, a class under no entry, an entry that cannot be composed) goes to the shared environment,
-    whose validation says why it cannot run. ``manifest`` is the one the caller may use (registry/access.py): a
-    private repository's class is unregistered to a caller without its role, and never joins a mash-up made for them."""
+    whose validation says why it cannot run. ``manifest`` is the one the caller may use (registry/access.py): a private
+    repository's class is unregistered to a caller without its role, and never joins a mash-up made for them."""
     manifest = manifest or load_manifest()
     try:
         # qualified as validation qualifies them, so a core short name (`local:RAMEmitter`) is not "unregistered"
@@ -248,10 +255,30 @@ async def _inferred(
             status_code=401,
             detail=f"no environment provides all of {', '.join(sorted(needed))}; sign in to have one made for this run",
         )
+    return await _mash_up_inferred(database_service, needed, principal, background_tasks)
+
+
+async def _mash_up_inferred(
+    database_service: DatabaseService,
+    needed: set[str],
+    principal: AuthenticatedPrincipal,
+    background_tasks: BackgroundTasks,
+) -> _Inferred:
+    """`lifecycle.mash_up_for`'s version for this run, as an `_Inferred` mash-up; its build is started in the
+    background. A held version (`versions.held`) is built all the same, and this run is refused (409)."""
     try:
         version, simulator = await lifecycle.mash_up_for(database_service, needed, principal.subject)
     except lifecycle.MashUpError as e:
         raise HTTPException(status_code=e.status, detail=e.message) from e
+    if held(version):
+        if simulator is not None:
+            lifecycle.start_build(version, simulator)
+        raise HTTPException(
+            status_code=409,
+            detail=f"{version.label} is a new combination of registry entries: an environment administrator must"
+            " approve it before any run uses it. Its image is built and its compliance cases run meanwhile; submit the"
+            " run again once it is approved.",
+        )
     if simulator is not None:
         background_tasks.add_task(lifecycle.build_and_export, version, simulator)
     return _Inferred(mash_up=version.environment, version=version.number)
@@ -361,6 +388,12 @@ async def submit_simulation(
             )
         except VersionUnavailableError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+    elif composed is not None and not await get_required_database_service().get_environments_db().get_default(composed):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{composed} has no default version yet: an environment administrator makes one the default before"
+            " a run can name it without a version",
+        )
 
     simulation_request = await get_simulation_request_from_uploaded_file(
         uploaded_file=uploaded_file, batch_submission=batch_submission

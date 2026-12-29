@@ -24,6 +24,7 @@ IMAGE_SETS = frozenset({
     "TMPDIR",
     "MPLCONFIGDIR",
     "XDG_CACHE_HOME",
+    "BIGRAPH_SCHEMA_CACHE_DIR",
     "PATH",
 })
 
