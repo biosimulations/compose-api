@@ -1,6 +1,6 @@
 # Sandbox first release: design
 
-**Design · 20 December 2026 · updated 21 December 2026 · Novrus Shehaj, with Claude Code**
+**Design · 20 December 2026 · updated 23 December 2026 · Novrus Shehaj, with Claude Code**
 
 This document turns [background, goals and strategy](background-goals-and-strategy.md) into a design that an
 implementation plan can be written from. The strategy's decisions are binding here. Where this design and the
@@ -67,6 +67,21 @@ capability (registered private components, sandbox builds, sharing through group
 | How does a `local:glue.…` address resolve? (2026-12-21) | **Compose's runner registers the glue classes** with process-bigraph's `core.register_link`. A plain `local:` address is looked up only among registered links, so `glue/` on the import path alone is not enough (verified with process-bigraph 1.11.2, bigraph-schema 1.8.4). The runner is built into every image, so this is a new runtime contract: only environment versions built after the change can run glue. |
 | How does an unprivileged SLURM job launch a microVM? (2026-12-21) | **A narrow `sudo` rule to one fixed, root-owned helper**, the form the sandbox repository already uses for `fc-jail`. Root only installs approved disks and boots, stops and cleans up jails; the unprivileged job streams files over vsock, so root never reads guest bytes. A VM never outlives its SLURM job and stays within the job's allocation (§7). The store is root-squashed. |
 | Where is a sandbox run's output checked before publishing? (2026-12-21) | **In a Kubernetes Job with no secrets and no service-account token**, built with the existing build Job machinery (`build_k8s.py`; production runs `BUILD_BACKEND=k8s`), as the private-artifact conversion Job already handles an untrusted archive. Not in the API pod, whose user can read the SLURM and GitHub App keys. |
+
+### Decided while writing the contract (2026-12-22)
+
+By Novrus, for Jim's review. The rules are in the [contract](launch-helper-contract.md).
+
+| Question | Decision |
+|---|---|
+| What is copied out when a run hits its time limit or is cancelled? | **Only `guest.log`.** The output would not be published anyway (§6.9). |
+| What does a researcher get when their workflow ends with an error? | **Its files and its log**, with the run marked `FAILED`. |
+| Whose versions are checked? | **The run command's and the root helper's.** A new VM profile does not need a new contract version. |
+| Are hidden files accepted? | **Inside folders of `output/`, not directly under it.** Zarr results need them. |
+| Which part of a long log is kept? | **Its start and its end**, 10 MiB at most. |
+| How big is a VM? | **1 CPU and 2 GiB for the trial.** A larger profile comes before the pilot. |
+| Who checks that the job is big enough for its VM? | **The root helper**, from the job's cgroup. It refuses if the limits are missing. |
+| What happens after a failed cleanup? | **The helper boots no more VMs on that node** until the leftover is gone. |
 
 ## 3. Goals, non-goals, anti-goals
 
@@ -205,6 +220,11 @@ The rest of today's validation is unchanged: registered addresses must still pas
 against the chosen version's standing; `local:!` and other protocols are refused on every route; unsafe HDF5 is
 refused on every route.
 
+**Upload size.** Compose's existing limits (release 0.7.141) apply to sandbox runs too. An archive can be at most 64 MiB,
+both as uploaded and unpacked, and an archive inside it counts twice: once for itself and once for its files. Its
+composite documents can total at most 16 MiB. The researcher's data files travel in the same archive, so they count as
+well. Reading the upload comes first, so one that is too large is refused with 400 before any check in the table below.
+
 Refusals, in the order they are checked (Proposed status codes, following the earlier plans where they agree):
 
 | Condition | Response |
@@ -234,7 +254,7 @@ conditions. That is how the administrator trial (§8) is submitted.
 - Glue modules live in a top-level `glue/` folder of the submitted archive as single `.py` files. No sub-packages, no
   compiled extensions, no other file types under `glue/` (Proposed).
 - Module names match `[a-z_][a-z0-9_]*`; the address is `local:glue.<module>.<Class>`.
-- Proposed limits: at most 32 modules, 256 KiB each, 1 MiB in total.
+- Proposed limits: at most 32 modules, 256 KiB each, 1 MiB in total. They count towards the 64 MiB upload limit (§6.2).
 - The API never imports, executes or parses glue code beyond reading its bytes and hashing them; only the runner
   inside the VM imports it. The API does not check that the class exists; a missing class fails inside the VM.
 - Each glue file's SHA-256 is recorded on the run (Proposed: in the submission request record and as an
@@ -306,7 +326,8 @@ conditions. That is how the administrator trial (§8) is submitted.
   sandbox run directory over the sandbox identity (the existing upload path used when files are not staged on the
   store).
 - **Job script.** A separate pure function beside `simulation_job_script`, tested the same way. It requests the
-  sandbox partition and QOS and the VM profile's CPUs and memory plus the helper's overhead, then runs the helper.
+  sandbox partition and QOS and the CPUs and memory the VM profile sets for the job, with `--no-requeue`, then runs the
+  run command.
   It does not run Singularity, write `events/`, announce artifacts or build `results.zip`. Those move to Compose
   (§6.8), because anything the sandbox account can write is treated as untrusted.
 - **Run record.** `complete_submission` stores `backend="sandbox"`, `external_id` = the SLURM job id, and
@@ -366,7 +387,8 @@ command; Compose reads only `result.json`, `output.tar` and `guest.log` back, an
      A symlink planted there could therefore make it copy another user's files into this run. So it opens each file
      without following links (`O_NOFOLLOW`, after checking the run directory itself is a real directory, not a link),
      accepts only regular files owned by the sandbox account and within size bounds, and fails the run on anything
-     else.
+     else. A file may be missing only if SLURM did not complete the job, or, for `output.tar`, if `result.json` says the
+     workflow never finished.
   3. `validate` (init): offline, scratch alone, **no store mount**. This is the only step that parses guest bytes (rules
      below). It writes the accepted files, `results.zip` and a manifest (paths, sizes, SHA-256) to scratch.
   4. `copy` (container): the only step that writes the store. It copies the accepted tree into the run's ordinary
@@ -375,10 +397,10 @@ command; Compose reads only `result.json`, `output.tar` and `guest.log` back, an
      never traversed). It reads no file's contents.
   The sandbox route is "configured" (§6.4) only when the Kubernetes build backend is.
 - **Validation rules (the `validate` step).** Read `output.tar` member by member without extracting it. Accept only
-  regular files and directories with canonical relative paths under `output/`. Reject links, devices, FIFOs, absolute
-  paths, `..`, duplicates (including case collisions), oversize members and any trailing data. Any violation rejects
-  the whole archive. Proposed limits follow the Dec 17 plan (512 MiB archive, 128 MiB per file, 10,000 members),
-  adjustable in settings. On rejection the Job writes nothing into the experiment directory and leaves the raw
+  regular files and directories with canonical relative paths under `output/`. Reject links, devices, FIFOs, sparse
+  files, absolute paths, `..`, hidden names directly under `output/`, duplicates (including case collisions), oversize
+  members and any trailing data. Any violation rejects the whole archive. The limits follow the Dec 17 plan (512 MiB for
+  the archive and for its unpacked total, 128 MiB per file, 10,000 members). On rejection the Job writes nothing into the experiment directory and leaves the raw
   directory for diagnosis (§6.6).
 - **Publication, in the worker.** The Job's manifest is a claim, because the Job parsed untrusted bytes. The worker
   checks that every published path matches the manifest and the accepted-path rules, recomputes each file's size and
@@ -389,8 +411,8 @@ command; Compose reads only `result.json`, `output.tar` and `guest.log` back, an
 - **Final status.** `COMPLETED` only if SLURM reports the job completed, `result.json` reports a normal stop with exit
   0, the archive validated, and publication succeeded. `result.json` is written by the sandbox account (§7), so it can
   never override SLURM. Otherwise: `TIMEOUT` if SLURM or the helper reports the time limit,
-  `CANCELLED` if cancelled, `OUT_OF_MEMORY` if the helper reports it, and `FAILED` with a reason for everything else
-  (including a rejected archive). A guest's exit claim never turns a failure into success.
+  `CANCELLED` if cancelled, `OUT_OF_MEMORY` if SLURM, the helper or the guest reports it, and `FAILED` with a reason for
+  everything else (including a rejected archive). When the run command failed, its exit code gives the reason. A guest's exit claim never turns a failure into success.
 - **Ingestion.** The file-tailing `EventIngester` skips sandbox runs. The first release ingests no guest engine events
   (Proposed); the run page shows Compose's dispatch, SLURM and collection events.
 - **"Collecting results"** is visible as a stage on the run's detail (Proposed: the same way submission state is shown
@@ -400,17 +422,19 @@ command; Compose reads only `result.json`, `output.tar` and `guest.log` back, an
 
 - Cancel routes by backend before the existing "no SLURM id" check in `handlers.cancel_simulation`: a sandbox run is
   cancelled with `scancel` through the sandbox identity. A queued sandbox submission is withdrawn as today.
-- The time limit follows the existing `time_limit_minutes` policy, capped by a sandbox ceiling setting. The helper
-  enforces the limit inside the job independently and stops the VM before SLURM's own limit, leaving time to stream
-  bounded output back (§7).
-- Output from a cancelled or timed-out run is not published as a success. Proposed for the first release: nothing is
-  published from such runs except `guest.log`; partial checkpoints come later.
+- The time limit follows the existing `time_limit_minutes` policy, capped by a sandbox ceiling setting. It is the
+  workflow's own time: SLURM's limit adds 8 minutes for setup, collection and a margin. The run command enforces it and
+  destroys the VM well before SLURM's own limit (§7).
+- Output from a cancelled or timed-out run is neither copied out of the VM nor published (decided 2026-12-22). Only
+  `guest.log` is. Partial checkpoints come later.
+- A workflow that ends with an error is different: its files are validated and published with its log, and the run is
+  `FAILED`.
 
 ### 6.10 Environment VM disks
 
 - A VM disk is prepared from an existing **ready, trusted environment version's SIF**: the SIF's filesystem repacked
-  as a read-only ext4 image (Proposed: `unsquashfs` then `mkfs.ext4 -d`, which runs no code from the image and needs no
-  root). Using the SIF's own bytes means the sandbox runs exactly what HPC would.
+  as a read-only ext4 image (`unsquashfs` then `mkfs.ext4 -d`, which runs no code from the image and needs no root;
+  tested in containers on 2026-12-22). Using the SIF's own bytes means the sandbox runs exactly what HPC would.
 - Preparation is an explicit administrator action (Proposed: an endpoint and CLI command), run on the trusted build
   path (a Kubernetes build Job, as other image work runs in production), never on the sandbox route. The disk is
   written world-readable to `<base>/sandbox/<namespace>/disks/<sha256>.ext4` (§6.6), and its SHA-256 and size are
@@ -424,8 +448,9 @@ command; Compose reads only `result.json`, `output.tar` and `guest.log` back, an
   passes only the digest.
 - Only prepared versions accept sandbox runs (§6.2), and only contract-3 versions accept glue. Builder versions,
   prebuilt simulators and private-repository versions are not prepared in the first release.
-- Whether the guest's root is the disk itself or the helper's own root with the disk mounted read-only is the helper's
-  decision (§7). The disk is never writable.
+- The disk is the workflow's root directory inside the guest (decided 2026-12-22), because the image's software expects
+  fixed paths such as `/opt/environment`. How the guest arranges that is the host track's decision. The disk is never
+  writable, so it is made with an empty `/experiment` folder.
 
 ### 6.11 What users see
 
@@ -475,7 +500,7 @@ command; Compose reads only `result.json`, `output.tar` and `guest.log` back, an
   `fake` mode is ever pointed at the real cluster (the `test` namespace is used there too), the job finds no fake run
   command there and fails, so it fails closed. `fake` is also refused with `namespace=prod`.
 - **The fake run command can also misbehave on request** (malformed archives, links, oversize members, a forged
-  `result.json`, a hang, a non-zero exit, and `output.tar` or the run directory itself replaced by a symlink into the
+  `result.json`, a hang, a workflow error, output over the limit, a refusal, and `output.tar` or the run directory itself replaced by a symlink into the
   ordinary tree) so the collector's refusals are tested against SLURM-produced runs.
 - **Collection in tests.** The test cluster has no Kubernetes, so the collector's validation code sits behind one
   interface with two implementations (Proposed: `sandbox_collector` = `k8s` (default) or `local`). `local` runs the same
@@ -494,9 +519,10 @@ command; Compose reads only `result.json`, `output.tar` and `guest.log` back, an
 
 ## 7. The launch helper contract
 
-This is the interface between the two tracks. It is written as its own short document before either side is built,
-and both the fake and the real helper are tested against it. The outline below is what it must settle; values are
-Proposed.
+This is the interface between the two tracks. **It is written as its own document,
+[`launch-helper-contract.md`](launch-helper-contract.md) (2026-12-22), and both the fake and the real helper are tested
+against it.** That document has the exact rules and values. This section gives the reasons, and where the two differ, the
+contract is right.
 
 **Starting point.** The sandbox repository's `fc-jail` (root helper, jailer, no network device, read-only drives,
 vsock agent, lifetime limit, cleanup timer), `lib/fc_guest.py` (the host end of vsock) and `run-omex.sh` (one archive
@@ -523,15 +549,16 @@ because a compromised sandbox account can call it with crafted arguments. So the
 - takes names and numbers, never paths;
 - refuses its debugging features (`--console`, `stop --keep`) to the sandbox account;
 - acts only on the caller's own VMs;
-- holds every VM within the profile's bounds;
+- holds every VM within the profile's bounds, and refuses to boot one if the job's own CPU or memory limit is smaller
+  than the profile's request, or missing;
 - works out which SLURM job a VM belongs to from the calling process's cgroup, not from an argument.
 
 The rule reaches nothing else, in particular not the repository's single-file runner (`run-untrusted.sh`), because the
 strategy forbids standalone scripts.
 
-**Version.** The contract has a version number. The run command and the helper report it (Proposed: `version`
-subcommands). The job script checks it before anything else and fails with a distinct exit code on a mismatch, so a
-node with old tooling fails the run instead of misreading it.
+**Version.** The contract has a version number, which the run command and the helper each report through a `version`
+subcommand. The job script checks the run command's before anything else, and the run command checks the helper's before
+booting. A mismatch fails with a distinct exit code, so a node with old tooling fails the run instead of misreading it.
 
 **Invocation.** The job script runs the run command with arguments Compose generated: the run directory, the VM disk's
 SHA-256, a resource profile name, and the wall-time budget in seconds. Nothing else is configurable from the job. The
@@ -540,8 +567,8 @@ digest is on Compose's approved-disks list and whose bytes match, installed into
 (§6.10).
 
 **Inputs (in the run directory, written by Compose).** `request.json` (the input's filename and type, end time, batch
-flag, checkpoint interval, trace context) and an `input/` folder containing the submitted file and any `glue/`
-modules. The run command streams these into the guest. Nothing is shared or mounted between host and guest.
+flag, checkpoint interval, trace context) and an `input/` folder containing only the submitted file. Any `glue/` modules
+stay inside that archive, where the runner finds them. The run command streams the input into the guest. Nothing is shared or mounted between host and guest.
 
 **Inside the guest.** A fresh microVM per run, never reused; no network device; the VM disk read-only; private scratch;
 no credentials. The guest runs the image's own Compose runner (`/opt/compose-api/runner.py`, the same command the
@@ -554,10 +581,10 @@ disk.
 
 - `output.tar`: the guest's `output/` folder as an uncompressed tar stream, bounded in size. Nothing on the host
   unpacks it.
-- `guest.log`: the runner's combined output, truncated at a bound.
+- `guest.log`: the runner's combined output, streamed out as it runs. A log over 10 MiB keeps its start and its end.
 - `result.json`: the facts the root helper reports about the VM (whether it booted, how it stopped, whether its cgroup
-  ran out of memory, timings), the workload's exit code as the agent reported it, whether output collection
-  completed, and the byte counts and SHA-256 of `output.tar` and `guest.log`.
+  ran out of memory, timings), the workload's exit code and any out-of-memory kill inside the guest, as the agent
+  reported them, whether output collection completed, and the byte counts and SHA-256 of `output.tar` and `guest.log`.
 
 **How far `result.json` can be trusted.** The store is root-squashed, so root cannot write into the run directory.
 Everything there is written by the sandbox account and is only as trustworthy as that account. A forged `result.json`
@@ -577,28 +604,32 @@ meets neither requirement.
   accounting and its teardown of the job cover the VM too. This must be checked against SLURM's cgroup v2 layout on the
   sandbox nodes (H1, H2).
 - **Fallback, if nesting does not work:**
-  - The job requests the profile's CPUs and memory plus the helper's overhead, and holds them while the VM lives.
+  - The job requests the CPUs and memory the profile sets for it (the VM's plus overhead), and holds them while the VM
+    lives.
   - The helper records the VM's job at boot.
   - The root `gc` timer stops any VM whose job no longer exists, at its next pass (every minute today).
 
-Either way, the job script's exit trap asks the helper to stop the VM.
+Either way, the run command has the helper stop the VM however the run ends. The job script never calls the helper; it
+only passes SIGTERM on to the run command.
 
 **Exit codes (of the run command).** Zero when it did its job, whatever the workload's outcome (which is in
 `result.json`). Distinct non-zero codes for "contract mismatch", "refused", "infrastructure failure" and "cleanup
 failed", so Compose can tell a bad request from a broken node.
 
-**Stopping.** On SIGTERM (from `scancel` or SLURM's time limit) the run command asks the helper to stop the workload.
-If the guest is still responsive it collects bounded output, then has the VM destroyed and writes `result.json`, all
-within a fixed grace period shorter than SLURM's kill delay. Its own deadline ends the workload before SLURM's limit.
+**Stopping.** On SIGTERM (from `scancel` or SLURM's time limit) the run command has the helper destroy the VM, and
+finishes `guest.log` and `result.json` within 20 seconds, which is shorter than SLURM's kill delay. It copies no output,
+because §6.9 would not publish it. Its own deadline works the same way, and ends the workload before SLURM's limit.
 
 **Cleanup.** Every exit path destroys the VM, its scratch and its jail. The root `gc` timer catches what a killed job
-left behind. The helper keeps its own root-owned log on the node's local disk: run id, SLURM job, digests, start, end,
+left behind. After a failed cleanup the helper boots no more VMs on that node until the leftover is gone, because a VM
+that would not stop may still be running and using memory. The helper keeps its own root-owned log on the node's local disk: run id, SLURM job, digests, start, end,
 outcome, cleanup result. No payloads.
 
 **Host requirements (for UCHHPC):**
 
 - KVM and Firecracker's production host settings;
-- cgroup v2, with SLURM's cgroup layout open to the nesting check above;
+- cgroup v2, with SLURM limiting each job's CPUs and memory through it, and its layout open to the nesting check above;
+- a SLURM `KillWait` of at least 30 seconds, and a time limit of at least 68 minutes on the sandbox partition;
 - the jailer and local scratch;
 - the sandbox account and the `sudo` rule above;
 - the store mounted **root-squashed** on every sandbox node (a requirement, not only today's setting): if a guest
@@ -638,7 +669,7 @@ Before the pilot, a new `registry_env` version is built with contract 3 and prep
 | Milestone | Contents | Gate |
 |---|---|---|
 | H0 Ask | Send UCHHPC the list in §7's host requirements, the partition/QOS, the second account, storage permissions (root-squashed store, sibling sandbox tree, closed namespace directory) and the `sudo` rule | Starts now |
-| H1 Helper and guest | Consolidate the three copies of the tree into one native tree; split the work into the root helper (`fc-jail`: approved-disk install, boot, stop, cleanup) and the unprivileged run command (from `run-omex.sh` and `lib/fc_guest.py`: streaming, `output.tar`, `guest.log`, `result.json`); harden the helper's argument checks for the sandbox account; nest VMs in the SLURM job's cgroup or add the job-tied `gc` fallback; install approved disks by digest; drop the runner copy and the separate environment build; restrict the `sudo` rule | Needs C0's contract |
+| H1 Helper and guest | Consolidate the three copies of the tree into one native tree; split the work into the root helper (`fc-jail`: approved-disk install, boot, stop, cleanup) and the unprivileged run command (from `run-omex.sh` and `lib/fc_guest.py`: streaming, `output.tar`, `guest.log`, `result.json`); harden the helper's argument checks for the sandbox account; nest VMs in the SLURM job's cgroup or add the job-tied `gc` fallback; install approved disks by digest; drop the runner copy and the separate environment build; restrict the `sudo` rule; make the other changes the [contract](launch-helper-contract.md) needs: the `version` commands, the `tar` command, the disk's label, mount options and use as the workload's root, VM ids from the SLURM job, the job size check, a stop that never waits for another VM's boot, a log that keeps its start and end, out-of-memory kills inside the guest reported, no new VMs after a failed cleanup, and disks named `<sha256>.ext4`, which `fc-jail`'s 61-character limit refuses today | Needs C0's contract |
 | H2 Node | One KVM node in the sandbox partition, set up and qualified, including the cgroup nesting check and proof that `scancel` and a time limit leave no VM running | Needs UCHHPC's yes |
 
 **Trial (tracks meet), in two steps, both run by an administrator through the API.**
@@ -675,7 +706,8 @@ of isolation and recovery, a proven admission switch, and incident ownership dec
 ## 10. Left to the builder
 
 - Module and class names, the exact shape of the routing decision type, and where the collector's code lives.
-- Exact limits (glue sizes, output caps, grace periods), within the Proposed values or with a stated reason.
+- Exact glue limits, within the Proposed values or with a stated reason. The contract fixes the output, log and time
+  limits.
 - The test cluster mechanics for a second account and partition, within the `SlurmBackend` field rule.
 - How the "collecting" stage is exposed on the simulation detail, without new public status values.
 

@@ -116,15 +116,20 @@ can become unavailable after a security incident. Promotion requires source revi
 
 ### Give researchers a private catalog of components
 
-**Preferred proposal, still open.** Extend the registry model with private, versioned entries for
-user-supplied components. Each entry would identify its owner, source, dependencies and process-bigraph
-interfaces. Private entries start untrusted and stay out of the shared catalog. Registration would give
+~~**Preferred proposal, still open.**~~ *Decided (Novrus, 2026-12-20/21; for Jim's review):* the private catalog
+comes later, together with sandbox builds. In the first release a researcher's adapter travels with the run
+([design §2](first-release-design.md#2-decisions-this-design-rests-on)). The rest of this section describes that
+later catalog.
+
+Extend the registry model with private, versioned entries for user-supplied components. Each entry would
+identify its owner, source, dependencies and process-bigraph interfaces. Private entries start untrusted and stay out of the shared catalog. Registration would give
 the researcher a stable name to reuse. Commit IDs and content hashes would still identify the exact bytes.
 
 Today, Compose combines the maintained manifest with catalog entries and uses registry membership to
 compose environments. A private catalog could reuse this model without adding personal software to the
-service-wide manifest. Decide whether to register components explicitly, create entries automatically
-on submission or permit small adapters to travel with one run. Ordinary supporting libraries can appear
+service-wide manifest. ~~Decide whether to register components explicitly, create entries automatically
+on submission or permit small adapters to travel with one run.~~ Registration will be explicit; creating entries
+automatically is not planned. Ordinary supporting libraries can appear
 in the dependency lock without each becoming a user-managed component.
 
 ~~Candidate sources include GitHub repositories, PyPI and conda-forge packages. Support for single Python
@@ -344,21 +349,22 @@ decisions and review of the user experience can continue independently.
 
 | Decision | Starting proposal | What could change it? | Status (2026-12-18) |
 |---|---|---|---|
-| How do researchers specify components? | Let a workflow reference one of the owner's existing versions or include a dependency declaration. | A researcher may want to reuse one dependency set across several workflows. | Open: follows the adapter question below |
+| How do researchers specify components? | Let a workflow reference one of the owner's existing versions or include a dependency declaration. | A researcher may want to reuse one dependency set across several workflows. | ~~Open: follows the adapter question below~~ **Decided (Novrus, 2026-12-20/21; for Jim's review):** registered components by their `local:<module>.<Class>` address as today, plus run-local adapters in the archive, on an approved environment version ([design §2](first-release-design.md#2-decisions-this-design-rests-on)) |
 | When may Compose start a build automatically? | Reuse an eligible version automatically. Show source revisions, expected cost and any approval needed for a new build. | Expensive builds or scarce capacity may justify explicit confirmation or a spending allowance. | **Decided (Jim, Novrus):** untrusted builds in the sandbox need no confirmation; quotas limit them. Trusted ones are approved by administrators |
 | Which source types belong in the first self-service release? | Choose a representative adapter and compare package-based and upload-based delivery. | A representative research workflow may require an installable dependency from day one. | **Decided (Jim, Novrus):** GitHub, PyPI, conda-forge and uploads. Upload formats still open |
-| How should automatic routing appear in existing clients? | Explain the selected route and allow an explicit request for isolation. | A change in runtime, cost or supported features may require confirmation before submission. | Open |
+| How should automatic routing appear in existing clients? | Explain the selected route and allow an explicit request for isolation. | A change in runtime, cost or supported features may require confirmation before submission. | ~~Open~~ **Decided (Novrus, 2026-12-20/21; for Jim's review):** automatic, announced after submission. No preview or confirmation step in the first release ([design §2](first-release-design.md#2-decisions-this-design-rests-on)) |
 | What happens after revocation? | Stop new use immediately. Distinguish access withdrawal from suspected compromise. | Security and research-data owners must agree on active jobs, retained results, review and deletion. | **Parked (Jim, Novrus)**, except a quarantine stops runs and three properties are kept (see "Park revocation") |
-| How should private catalog entries be created? | Compare explicit registration, automatic registration and run-local code. | Frequency of edits, build cost and the need for a reusable identity may favor different approaches. | Open: the next discussion |
+| How should private catalog entries be created? | Compare explicit registration, automatic registration and run-local code. | Frequency of edits, build cost and the need for a reusable identity may favor different approaches. | ~~Open: the next discussion~~ **Decided (Novrus, 2026-12-20/21; for Jim's review):** in the first release the adapter travels with the run. Explicit registration as a private catalog entry comes later, together with sandbox builds. Automatic registration is not planned ([design §2](first-release-design.md#2-decisions-this-design-rests-on)) |
 | What should happen to builder versions? | Evaluate retaining, migrating or phasing out the exception. | Compare real builder workloads with sandbox capacity and access requirements. | **Decided (Jim, Novrus):** keep the current route until the sandbox exists, then a database-tracked group for sharing, not trust |
 | How do component defaults work? | Preserve explicit pins and record the resolved selection. | Decide who sets defaults and how fresh submissions differ from reruns across Compose API. | **Decided (Jim, Novrus):** administrators for trusted code, owners for their own private code; runs record exact versions |
 | Who operates the service? | HPC owns dedicated host availability and maintenance. Compose and sandbox maintainers own their respective services. | Administrators must confirm capacity, responsibilities, incident response and the conditions for accepting user workloads. | **Decided (Jim, Novrus):** see "Reuse environments while isolating every execution"; incident ownership open |
 | What makes a registry entry trusted? | (new) | | **Decided (Jim, Novrus):** see "Define the trusted tier for registry entries" |
 | Which permissions do people hold? | (new) | | **Decided (Jim, Novrus):** five permissions, no user-facing sandbox role (see "Keep access narrow") |
-| Is the sandbox a tier behind the same API, or a second service (G7)? | (new) | | Open |
+| Is the sandbox a tier behind the same API, or a second service (G7)? | (new) | | ~~Open~~ **Decided (Novrus, 2026-12-20/21; for Jim's review):** the same service and the same backend (SLURM). The sandbox is a partition, not a second execution backend ([design §2](first-release-design.md#2-decisions-this-design-rests-on)) |
 
-**Suggested first discussion.** A researcher edits a small adapter between two registered components.
+~~**Suggested first discussion.** A researcher edits a small adapter between two registered components.
 Should Compose register each edit automatically, ask the researcher to register it or keep it with the run?
-Consider how they would repeat yesterday’s run after changing the adapter today. The
-[discussion handoff](FIRECRACKER_CLAUDE_HANDOFF.md) and [Claude Code prompt](CLAUDE_CODE_PROMPT.md)
-use this example to explore the tradeoffs.
+Consider how they would repeat yesterday’s run after changing the adapter today.~~ *Decided (Novrus,
+2026-12-20/21; for Jim's review):* keep it with the run. Rerunning yesterday's run then uses the same input, the
+same adapter bytes and the same environment version, whatever changed today
+([design §3](first-release-design.md#3-goals-non-goals-anti-goals)).
