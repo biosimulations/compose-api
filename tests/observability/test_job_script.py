@@ -373,3 +373,17 @@ def test_a_second_sigterm_while_the_end_is_recorded_does_not_cut_it_short(tmp_pa
     assert code == 143
     events = [e.event for e in _read(experiment / "events" / "job.jsonl")]
     assert events[-2:] == ["job.end", "span.end"], events
+
+
+def test_the_simulator_runs_with_no_network() -> None:
+    """``--net --network none``, Apptainer's only unprivileged network mode, so the simulator can reach nothing but
+    loopback (design/job-network-isolation: results and events are files under /experiment, which need none)."""
+    job = SimulationJob(
+        job_name="x", experiment_id="e", simulation_id=1, correlation_id=CORRELATION, experiment_dir="/experiment",
+        container="image.sif", file_suffix="omex", output_dir="output", end_time=10.0, log_file="job.out",
+        is_batch=False, partition="p", qos="q", time_limit_minutes=5,
+    )  # fmt: skip
+    script = simulation_job_script(job)
+    singularity_line = next(line for line in script.splitlines() if line.strip() == "singularity run \\")
+    flags = script[script.index(singularity_line) :].split("\\\n")[1:4]
+    assert [f.strip() for f in flags] == ["--compat", "--net --network none", '--workdir "$WORK"']

@@ -320,7 +320,7 @@ What it runs, and where:
 |---|---|---|
 | Lock | yes: locking a git source runs its build backend (Context, above) | an unprivileged Job (`build_k8s._scratch_job`), as the service user, scratch only, network open, with the installation token mounted for the git fetch: `contents: read`, only the request's private repositories (here v2ecoli), short-lived; the commit's code can read it |
 | Build | yes, the image's `%post` (installing the locked packages) | the clone runs unprivileged with the token; the build itself runs as root in a privileged init container (root on its node), with scratch and the definition only and no token; an unprivileged container copies the image into place (`simulation/build_k8s.py`) |
-| A run | yes | HPC: `singularity run --compat` as the service account, binding the run's `/experiment` and its work directory (`simulation/job_script.py`); the network is not cut |
+| A run | yes | HPC: `singularity run --compat --net --network none` as the service account, binding the run's `/experiment` and its work directory (`simulation/job_script.py`); no network (design/job-network-isolation, pending a cluster confirmation that unprivileged `--network none` is allowed) |
 
 The same holds for every administrator's version today (versions made by moving a pin); the flag makes it per commit.
 Its gates, kept by the administrator:

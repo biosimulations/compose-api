@@ -22,6 +22,13 @@ Besides running the simulator, the script makes the run observable (docs/plan-ob
   ``COMPOSE_CHECKPOINT_SECONDS``, how often compose-api's runner writes the results so far (0: only when finished).
 - **Its SLURM log is a dataset** (``job.out`` in the experiment directory, kind ``log``), announced without a size or
   checksum because SLURM keeps writing it after the trap.
+- **The simulator has no network** (docs/plan-builder-versions.md, "A run"): ``--net --network none`` gives it its
+  own loopback-only network namespace, the only network mode Apptainer lets an unprivileged user ask for
+  (docs: https://apptainer.org/docs/user/1.4/networking.html). Results and events are files under ``/experiment``,
+  which need none; a model named by a URL does (docs/guides/your-own-model.md's ``.omex``-bundling advice exists
+  because of this, not the other way around). This needs the cluster's Apptainer to allow it: **unverified here**
+  (``apptainer.conf``'s ``allow net users``/``allow net groups`` may gate even ``--network none`` on some
+  installations; confirm on the real node before this ships).
 
 Every line is one JSON object in process-bigraph's event schema (v1), so one ingester reads both files.
 """
@@ -156,6 +163,7 @@ PBG_ENV
 echo "Simulation @@JOB_NAME@@ running."
 singularity run \
     --compat \
+    --net --network none \
     --workdir "$WORK" \
     --env-file "$EVENTS/pbg.env" \
     --bind "$EXPERIMENT":/experiment \

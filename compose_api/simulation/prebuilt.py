@@ -13,7 +13,7 @@ From there everything is unchanged:
 - the definition's hash is the simulator version;
 - the image is fetched once into ``images/<hash>.sif``, by pulling the image itself
   (:func:`prebuilt_image_of` gives ``_download_or_build_container`` the source);
-- every job runs ``singularity run --compat <sif> run /experiment/<id>.<suffix> -o <out> -n <t>``.
+- every job runs ``singularity run --compat --net --network none <sif> run /experiment/<id>.<suffix> -o <out> -n <t>``.
 
 The image's ENTRYPOINT must answer that command.
 

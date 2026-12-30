@@ -1,7 +1,8 @@
 """The entry point of a composed environment's image: runtime contract 2 (docs/plan-environment-composition.md, step 2).
 
-compose-api's job runs ``singularity run --compat <image> run /experiment/<id>.<suffix> -o /experiment/output -n
-<interval>``, the command line prebuilt images already answer (``simulation/job_script.py``), and zips the output
+compose-api's job runs ``singularity run --compat --net --network none <image> run
+/experiment/<id>.<suffix> -o /experiment/output -n <interval>``, the command line prebuilt images already
+answer (``simulation/job_script.py``), and zips the output
 directory. This module answers it in place of pbest's ``main.py``, which pinned process-bigraph 1.0.5. It is written
 into every composed image as one file, so it imports the standard library and the environment's process-bigraph only,
 never compose-api.
