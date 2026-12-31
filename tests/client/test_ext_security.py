@@ -241,7 +241,10 @@ async def test_a_rejected_submission_is_never_replayed(
     first = await seed_session(settings, fake_tenant, store, access=REJECTED)
     _renewal(fake_tenant)
     async with stored_api(settings, fake_tenant, fake_compose_api.transport, store, session_kind) as api:
-        with pytest.raises(AuthError, match="was not submitted; the session was renewed, so run the command again"):
+        with pytest.raises(
+            AuthError,
+            match="POST /simulation/run was not carried out; the session was renewed, so run the command again",
+        ):
             await invoke(api, "submit", _archive())
     assert fake_compose_api.transport.paths() == ["/simulation/run"]
     assert fake_compose_api.created == 0
@@ -294,7 +297,7 @@ FAILURES: list[tuple[str, str, httpx.Response, type[Exception], str]] = [
     ("429-huge", "list", httpx.Response(429, headers={"Retry-After": "99999999"}), RateLimitedError, "wait a little"),
     ("503", "list", httpx.Response(503, text=DESCRIPTION_CANARY), NetworkError, "unavailable"),
     ("500", "status", httpx.Response(500, text=DESCRIPTION_CANARY), ServerError, "HTTP 500"),
-    ("submit-500", "submit", httpx.Response(500), UncertainOutcomeError, "may or may not have been created"),
+    ("submit-500", "submit", httpx.Response(500), UncertainOutcomeError, "may or may not have taken effect"),
     ("599", "list", httpx.Response(599), ServerError, "HTTP 599"),
     ("418", "list", httpx.Response(418), ApiError, "HTTP 418"),
     (
@@ -317,7 +320,7 @@ FAILURES: list[tuple[str, str, httpx.Response, type[Exception], str]] = [
         "submit",
         httpx.Response(200, text="{"),
         UncertainOutcomeError,
-        "may or may not have been created",
+        "may or may not have taken effect",
     ),
 ]
 
@@ -384,7 +387,7 @@ async def test_transport_failures_are_never_retried(
     async with stored_api(settings, fake_tenant, transport, store, session_kind) as api:
         with pytest.raises(UncertainOutcomeError if unknown_outcome else NetworkError, match=fragment) as caught:
             await _operation(api, operation)
-    assert ("may or may not have been created" in caught.value.message) is unknown_outcome
+    assert ("may or may not have taken effect" in caught.value.message) is unknown_outcome
     assert len(transport.requests) == 1
 
 
@@ -697,7 +700,7 @@ async def test_all_submissions_are_sent_exactly_once(
     expected_path = re.sub(r"\{[^}]+\}", lambda _: str(next(values)), path)
     assert request.url.path == expected_path
     if failure == "401":
-        assert "was not submitted" in str(caught.value)
+        assert f"POST {expected_path} was not carried out" in str(caught.value)
         assert len(fake_tenant.forms(FakeTenant.TOKEN)) == 1
     elif failure == "connect":
         assert "known not sent" in str(caught.value)
@@ -706,6 +709,88 @@ async def test_all_submissions_are_sent_exactly_once(
         assert caught.value.category == "uncertain"
     if failure != "401":
         assert fake_tenant.requests == []
+
+
+CANCEL = "DELETE /simulations/7"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["401", "500", "502", "unreadable"])
+async def test_a_failed_cancel_names_the_cancel_not_a_submission(
+    session_kind: str, fake_tenant: FakeTenant, failure: str
+) -> None:
+    """Cancelling is not replayable either, but nothing was submitted: every message names the cancel itself."""
+    settings, store = _settings(), MemoryCredentialStore()
+    await seed_session(settings, fake_tenant, store)
+    _renewal(fake_tenant)
+    transport = _mock(lambda _: httpx.Response(200 if failure == "unreadable" else int(failure), text="{"))
+    expected = AuthError if failure == "401" else UncertainOutcomeError
+    async with stored_api(settings, fake_tenant, transport, store, session_kind) as api:
+        with pytest.raises(expected) as caught:
+            await invoke(api, "cancel_simulation", 7)
+    [request] = transport.requests
+    assert f"{request.method} {request.url.path}" == CANCEL, "sent once, never replayed"
+    message = str(caught.value)
+    assert CANCEL in message
+    assert "submi" not in message and "created" not in message
+    if failure == "401":
+        assert f"{CANCEL} was not carried out; the session was renewed, so run the command again" in message
+    else:
+        assert "may or may not have taken effect" in message
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_with_a_rejected_environment_token_names_the_cancel(session_kind: str) -> None:
+    transport = _mock(lambda _: httpx.Response(401))
+    env = EnvironmentToken("rejected-environment-token")
+    api: Session = (
+        ComposeSession(API, tokens=env, transport=SyncOverAsyncTransport(transport))
+        if session_kind == "sync"
+        else AsyncComposeSession(API, tokens=env.as_async(), transport=transport)
+    )
+    try:
+        with pytest.raises(AuthError, match="COMPOSE_API_TOKEN") as caught:
+            await invoke(api, "cancel_simulation", 7)
+    finally:
+        await invoke(api, "close" if session_kind == "sync" else "aclose")
+    assert str(caught.value).endswith(f"; {CANCEL} was not carried out")
+    assert len(transport.requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (
+            httpx.Response(403, json={"detail": "Only the run's owner may cancel it."}),
+            "Only the run's owner may cancel it.",
+        ),
+        (httpx.Response(403, json={"detail": {"message": "structured"}}), None),
+        (httpx.Response(403, text="<html>ingress refusal</html>"), None),
+    ],
+    ids=["compose-api-reason", "not-a-string", "not-compose-api"],
+)
+async def test_a_refusal_keeps_compose_apis_reason_apart_from_its_message(
+    session_kind: str, answer: httpx.Response, reason: str | None
+) -> None:
+    """A 403 keeps compose-api's own reason on `api_message`, as a 400 or 404 does; its message stays the client's
+    words, so nothing a server or proxy sends reaches it."""
+    transport = _mock(lambda _: answer)
+    api: Session = (
+        ComposeSession(API, transport=SyncOverAsyncTransport(transport))
+        if session_kind == "sync"
+        else AsyncComposeSession(API, transport=transport)
+    )
+    try:
+        with pytest.raises(ForbiddenError) as caught:
+            await invoke(api, "cancel_simulation", 7)
+    finally:
+        await invoke(api, "close" if session_kind == "sync" else "aclose")
+    assert caught.value.api_message == reason
+    assert (
+        str(caught.value)
+        == f"the API refused {CANCEL} for this account (HTTP 403); signing in again will not change that"
+    )
 
 
 @pytest.mark.asyncio
@@ -736,7 +821,7 @@ async def test_environment_rejection_never_even_attempts_renewal(
             else:
                 await invoke(api, "simulators")
         if submission:
-            assert "submission was not sent" in str(caught.value)
+            assert "POST /simulation/run was not carried out" in str(caught.value)
     finally:
         await invoke(api, "close" if session_kind == "sync" else "aclose")
     assert len(transport.requests) == 1

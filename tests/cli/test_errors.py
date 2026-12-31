@@ -201,7 +201,7 @@ SCENARIOS: dict[str, Scenario] = {
         ["run", "{archive}"],
         ExitCode.FAILURE,
         "uncertain",
-        "do not submit again blindly",
+        "do not send it again blindly",
         api=_status(500),
         archive=b"zip",
     ),
