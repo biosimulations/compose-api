@@ -1,0 +1,21 @@
+description: >-
+  viva-copasi's ParameterEstimationStep recovers a broken parameter on the
+  repressilator (BIOMD0000000012, vendored as repressilator.xml). The reference
+  trace is simulated from the model's own Hill coefficient n = 2.0;
+  param_overrides breaks n to 1.0; the step fits n back against that reference
+  with COPASI's parameter-estimation task (basico.run_parameter_estimation). A
+  successful fit drives the objective and the re-simulation RMSD to ~0 and
+  recovers n ~ 2.0 (a failed fit leaves n ~ 1.0 and an RMSD of order the protein
+  counts). This is a self-contained recovery test: no external reference data,
+  the ground truth is the model's own parameter.
+document: document.pbg
+files: [repressilator.xml]
+interval: 1
+expect:
+  - {kind: rows, emitter: emitter, min: 1}
+  # re-simulation RMSD of the fitted model against the reference ~ 0
+  - {kind: scalar, emitter: emitter, field: "resim_rmsd", expected: 0.0, abs: 1.0e-3}
+  # COPASI fit objective (sum of squares) ~ 0
+  - {kind: scalar, emitter: emitter, field: "objective", expected: 0.0, abs: 1.0e-4}
+  # the broken Hill coefficient is recovered to its true value
+  - {kind: scalar, emitter: emitter, field: "fitted.Values[n]", expected: 2.0, rel: 1.0e-2}
